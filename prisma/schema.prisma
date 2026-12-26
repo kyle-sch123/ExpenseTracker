@@ -4,21 +4,56 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  // For best connection behaviour, point this at the Supabase connection
-  // pooler (port 6543). See README → "Scaling beyond free".
+  // Use the Supabase connection pooler (port 6543, ?pgbouncer=true).
+  // Migrations switch to its session mode by themselves: scripts/db-deploy.js.
   url      = env("DATABASE_URL")
 }
 
 model User {
-  id             String    @id @default(cuid())
-  phone          String    @unique
+  id             String   @id @default(cuid())
+  phone          String   @unique
   name           String?
-  role           String    @default("user")    // "user" | "admin"
-  status         String    @default("pending") // "pending" | "active" | "blocked"
-  welcomed       Boolean   @default(false)      // onboarding message sent once
-  dashboardToken String    @unique @default(uuid())
-  createdAt      DateTime  @default(now())
-  receipts       Receipt[]
+  role           String   @default("user") // "user" | "admin"
+  status         String   @default("pending") // "pending" | "active" | "blocked"
+  welcomed       Boolean  @default(false) // onboarding message sent once
+  dashboardToken String   @unique @default(uuid())
+  createdAt      DateTime @default(now())
+
+  currency      String    @default("ZAR") // everything is totalled in this
+  timezone      String    @default("Africa/Johannesburg")
+  monthlyIncome Float? // expected income, for "left to spend"
+  summaries     Boolean   @default(true) // weekly and monthly summaries
+  reminders     Boolean   @default(true) // bills, warranties, return dates
+  lastInboundAt DateTime? // WhatsApp only lets us message freely for 24h after this
+
+  householdId String?
+  household   Household? @relation("members", fields: [householdId], references: [id], onDelete: SetNull)
+
+  receipts    Receipt[]
+  budgets     Budget[]
+  recurring   Recurring[]
+  goals       Goal[]
+  categories  Category[]
+  rules       MerchantRule[]
+  debts       Debt[]
+  trips       Trip[]
+  notices     Notice[]
+  messageRefs MessageRef[]
+
+  @@index([householdId])
+}
+
+// People who share one ledger. Each member's new expenses are visible to all,
+// unless marked private.
+model Household {
+  id         String    @id @default(cuid())
+  name       String
+  inviteCode String    @unique
+  ownerId    String
+  createdAt  DateTime  @default(now())
+  members    User[]    @relation("members")
+  receipts   Receipt[]
+  budgets    Budget[]
 }
 
 // Durable multi-step WhatsApp conversation state (survives restarts)
@@ -35,7 +70,7 @@ model ProcessedMessage {
   createdAt DateTime @default(now())
 }
 
-// Per-user daily receipt-processing counter (protects shared Gemini quota)
+// Daily counters: receipts per user, and AI calls (phone = "ai:<model>")
 model UsageDaily {
   phone String
   date  String // "YYYY-MM-DD"
@@ -44,29 +79,57 @@ model UsageDaily {
   @@id([phone, date])
 }
 
+// Money in or out. Named Receipt because most rows start as a photo of one.
 model Receipt {
   id              String        @id @default(cuid())
+  type            String        @default("expense") // "expense" | "income"
+  source          String        @default("manual") // photo | pdf | text | voice | web | manual | recurring | import
   merchant        String
   merchantAddress String?
-  date            DateTime
+  date            DateTime // calendar day at midnight UTC
   time            String?
   subtotal        Float?
   tax             Float?
   tip             Float?
-  total           Float
+  total           Float // in `currency`; negative for a refund
   paymentMethod   String?
   currency        String        @default("ZAR")
+  fxRate          Float? // to the user's currency, when it differs
+  homeTotal       Float         @default(0) // total in the user's currency; every sum uses this
   category        String
+  tags            String[]      @default([])
+  note            String?
+  isBusiness      Boolean       @default(false)
+  taxCategory     String? // see config/tax.js
+  vatNumber       String?
+  invoiceNumber   String?
+  needsReview     Boolean       @default(false)
+  reviewReasons   String[]      @default([])
+  duplicateOfId   String?
+  warrantyUntil   DateTime?
+  returnBy        DateTime?
   imageUrl        String?
+  fileType        String? // MIME type of the stored slip
+  fileHash        String? // sha256, to spot the same photo sent twice
   rawJson         String?
   createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @default(now()) @updatedAt
   items           ReceiptItem[]
+  debts           Debt[]
+  messageRefs     MessageRef[]
   userId          String
   user            User          @relation(fields: [userId], references: [id])
+  householdId     String? // shared with this household
+  household       Household?    @relation(fields: [householdId], references: [id], onDelete: SetNull)
+  recurringId     String?
+  recurring       Recurring?    @relation(fields: [recurringId], references: [id], onDelete: SetNull)
 
   @@index([date])
   @@index([category])
   @@index([userId])
+  @@index([userId, date])
+  @@index([householdId, date])
+  @@index([userId, fileHash])
 }
 
 model ReceiptItem {
@@ -74,7 +137,191 @@ model ReceiptItem {
   receiptId String
   receipt   Receipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
   name      String
-  quantity  Int     @default(1)
+  quantity  Float   @default(1) // fractional for goods sold by weight
   unitPrice Float
   total     Float
+
+  @@index([receiptId])
+}
+
+// Links a message we sent to the expense it was about, so a reply to that
+// message can correct it.
+model MessageRef {
+  id        String   @id // Meta's message id
+  receiptId String
+  receipt   Receipt  @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model Category {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String // key: lower case, dashes for spaces
+  emoji     String   @default("🏷️")
+  color     String   @default("#9ca3af")
+  createdAt DateTime @default(now())
+
+  @@unique([userId, name])
+}
+
+// "Uber is always transport": learned from corrections or set by hand.
+model MerchantRule {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  match      String // merchantKey() of the merchant
+  merchant   String // name to show
+  category   String
+  isBusiness Boolean?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([userId, match])
+}
+
+// Belongs to one user or to one household, never both.
+model Budget {
+  id          String     @id @default(cuid())
+  userId      String?
+  user        User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  householdId String?
+  household   Household? @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  category    String // category key, or "total"
+  amount      Float // per month
+  rollover    Boolean    @default(false)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  @@unique([userId, category])
+  @@unique([householdId, category])
+}
+
+// Bills, subscriptions and regular income
+model Recurring {
+  id            String    @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type          String    @default("expense") // "expense" | "income"
+  merchant      String
+  amount        Float
+  currency      String    @default("ZAR")
+  category      String    @default("other")
+  paymentMethod String?
+  frequency     String    @default("monthly") // weekly | monthly | yearly
+  anchorDay     Int       @default(1) // day of month to keep after short months
+  nextDue       DateTime
+  autoLog       Boolean   @default(false) // log it on the day without asking
+  active        Boolean   @default(true)
+  lastPaidAt    DateTime?
+  createdAt     DateTime  @default(now())
+  receipts      Receipt[]
+
+  @@index([userId])
+  @@index([active, nextDue])
+}
+
+model Goal {
+  id          String      @id @default(cuid())
+  userId      String
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  target      Float
+  saved       Float       @default(0)
+  deadline    DateTime?
+  completedAt DateTime?
+  createdAt   DateTime    @default(now())
+  entries     GoalEntry[]
+
+  @@index([userId])
+}
+
+model GoalEntry {
+  id        String   @id @default(cuid())
+  goalId    String
+  goal      Goal     @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  amount    Float
+  createdAt DateTime @default(now())
+
+  @@index([goalId])
+}
+
+// Who owes whom. Positive: they owe the user. Negative: the user owes them.
+model Debt {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  receiptId String?
+  receipt   Receipt?  @relation(fields: [receiptId], references: [id], onDelete: SetNull)
+  person    String
+  amount    Float
+  note      String?
+  settledAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, settledAt])
+}
+
+// Travel logbook, with the fields SARS asks for on each business trip
+model Trip {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  date         DateTime
+  km           Float
+  origin       String?
+  destination  String?
+  reason       String?
+  isBusiness   Boolean  @default(true)
+  odometerFrom Float?
+  odometerTo   Float?
+  ratePerKm    Float
+  createdAt    DateTime @default(now())
+
+  @@index([userId, date])
+}
+
+// Outbox for alerts, reminders and summaries. The unique key makes each one go
+// out once; anything that cannot be sent now waits until the user writes again.
+model Notice {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind      String // budget | bill | weekly | monthly | warranty | goal
+  dedupeKey String
+  body      String
+  buttons   Json?
+  createdAt DateTime  @default(now())
+  expiresAt DateTime?
+  sentAt    DateTime?
+
+  @@unique([userId, dedupeKey])
+  @@index([sentAt])
+}
+
+// One row, rewritten by every /health ping. Keeps the database active.
+model Heartbeat {
+  id         String   @id
+  count      Int      @default(0)
+  lastPingAt DateTime
+}
+
+// Daily exchange rates, cached so each day/pair is fetched once
+model FxRate {
+  date  String // "YYYY-MM-DD"
+  base  String
+  quote String
+  rate  Float
+
+  @@id([date, base, quote])
+}
+
+// Marks scheduled jobs as done for a period, so two pings never run one twice
+model JobRun {
+  id        String   @id // e.g. "weekly:2026-12-21"
+  createdAt DateTime @default(now())
 }
