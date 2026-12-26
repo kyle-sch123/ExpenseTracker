@@ -9,12 +9,15 @@ import { UserError } from '../utils/errors.js';
 import { MAX_ROWS, readBankCsv, readDate } from '../utils/bankCsv.js';
 import { round2 } from '../utils/money.js';
 import { addDays, diffDays, fromYmd, isYmd, toYmd, todayIn } from '../utils/dates.js';
+import { inTurn } from '../utils/turns.js';
+import { cut, oneLine } from '../utils/text.js';
 import { builtInCategory, isIncomeCategory, matchCategory } from '../config/categories.js';
 import { findMerchant, findMerchantByStart, merchantKey, normalizeMerchant } from '../config/merchants.js';
 import { kindNamed, loanFor, ownAccounts, payoffsIn } from './accounts.js';
 import { customCategories } from './categories.js';
 import { nameKey, personIn } from './debts.js';
-import { checkRoom, maskCards, wholeSlip } from './expenses.js';
+import { maskCards, wholeSlip } from './expenses.js';
+import { checkRoom } from './room.js';
 import { isBillFor, matchPayments } from './recurring.js';
 
 const POSTING_DELAY_DAYS = 4; // banks can post a card payment a few days late
@@ -50,7 +53,7 @@ function nameIn(raw) {
   text = (rest !== text ? rest.replace(LEADING_BANK, '') : text).replace(/^[\s,.:;/-]+|[\s,.:;/-]+$/g, '');
   if (text.replace(/[^\p{L}]/gu, '').length < 3) return null;
   if (text === text.toUpperCase()) text = text.toLowerCase().replace(/(^|[\s\-/&(])\p{L}/gu, c => c.toUpperCase());
-  return text.slice(0, 80);
+  return cut(text, 80);
 }
 
 /** "POS PURCHASE CHECKERS SANDTON 5284*1234 05 JAN" → "Checkers" */
@@ -60,7 +63,7 @@ function tidyDescription(texts) {
     const name = nameIn(text);
     if (name) return name;
   }
-  return list.find(Boolean)?.replace(/\s+/g, ' ').trim().slice(0, 80) || 'Bank transaction';
+  return oneLine(list.find(Boolean), 80) || 'Bank transaction';
 }
 
 /** All texts in one line, without those that another one already contains. */
@@ -68,7 +71,7 @@ function fullDescription(texts) {
   const clean = texts.map(t => maskCards(t).replace(/\s+/g, ' ').trim()).filter(Boolean);
   const kept = clean.filter((t, i) => !clean.some((other, j) =>
     i !== j && normalizeMerchant(other).includes(normalizeMerchant(t)) && (other.length > t.length || j < i)));
-  return kept.join(' ').slice(0, 200);
+  return cut(kept.join(' '), 200);
 }
 
 const OWN_TRANSFER = /\b(?:transfer (?:to|from) (?:own|savings|cheque|current|credit card)|inter[- ]?account|own account)\b/i;
@@ -162,7 +165,7 @@ function categorise(description, merchant, income, custom, rules, hint) {
 /** One line of a statement as an expense or income. Money back from a shop is a negative expense. */
 function toRow({ date, amount, texts, mainTexts = texts, isFee, category }, custom, rules) {
   const full = fullDescription(mainTexts);
-  if (isFee) return { date, description: `Fee: ${full}`.slice(0, 200), merchant: 'Bank fee', type: 'expense', amount: round2(-amount), category: 'fees' };
+  if (isFee) return { date, description: cut(`Fee: ${full}`, 200), merchant: 'Bank fee', type: 'expense', amount: round2(-amount), category: 'fees' };
   const merchant = tidyDescription(texts);
   const isRefund = amount > 0 && REFUND.test(texts.join(' '));
   const type = amount > 0 && !isRefund ? 'income' : 'expense';
@@ -284,7 +287,7 @@ export async function previewCsv(user, text, { flipSigns, accountId } = {}) {
 export async function previewTransactions(user, transactions, { accountId } = {}) {
   const lines = (transactions || []).slice(0, MAX_ROWS).map(t => {
     const amount = Math.abs(Number(t.amount) || 0);
-    return { date: readDate(t.date), amount: t.direction === 'in' ? amount : -amount, texts: [String(t.description || '').slice(0, 300)], category: t.category };
+    return { date: readDate(t.date), amount: t.direction === 'in' ? amount : -amount, texts: [oneLine(t.description, 300)], category: t.category };
   });
   const usable = lines.filter(l => l.date && l.amount);
   return buildPreview(user, usable, { unreadable: lines.length - usable.length, accountId, accounts: await ownAccounts(user) });
@@ -295,11 +298,11 @@ export async function previewTransactions(user, transactions, { accountId } = {}
  * @returns {Promise<{ batchId: string, count: number, moved: number, bills: string[] }>}
  *   `moved` counts transfers between their own accounts; `bills` were paid by one of the rows
  */
-export async function commitImport(user, rows, { isPrivate = false, accountId } = {}) {
+export const commitImport = inTurn(async (user, rows, { isPrivate = false, accountId } = {}) => {
   if (!Array.isArray(rows) || !rows.length) throw new UserError('Choose at least one row to import.');
   if (rows.length > MAX_ROWS) throw new UserError(`Please import at most ${MAX_ROWS} rows at a time.`);
-  await checkRoom(user, rows.length);
-  const text = (value, max) => maskCards(String(value || '').slice(0, 500)).trim().slice(0, max);
+  await checkRoom(user, 'receipt', rows.length);
+  const text = (value, max) => cut(maskCards(oneLine(value, 500)), max);
   const [categories, accounts] = await Promise.all([customCategories(user.id), ownAccounts(user)]);
   const custom = new Set(categories.map(c => c.name));
   const account = statementAccount(accounts, accountId);
@@ -333,4 +336,4 @@ export async function commitImport(user, rows, { isPrivate = false, accountId } 
   for (const entry of data) if (entry.type === 'expense') entry.loanId = loanFor(accounts, entry.merchant, billNames.get(entry.recurringId))?.id || null;
   const [{ count }, { count: moved }] = await prisma.$transaction([prisma.receipt.createMany({ data }), prisma.transfer.createMany({ data: transfers }), ...updates]);
   return { batchId, count, moved, bills: bills.map(b => b.merchant) };
-}
+});

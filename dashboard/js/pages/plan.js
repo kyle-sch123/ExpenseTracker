@@ -214,7 +214,7 @@ function bills(url) {
       title: `${b.type === 'income' ? 'Mark received' : 'Mark paid'}: ${b.merchant}`, submitLabel: b.type === 'income' ? 'Log it as received' : 'Log it as paid', size: 'small',
       fields: [amount, date], extra: isPart,
       submit: async () => {
-        const result = await api(`/bills/${b.id}/pay`, { method: 'POST', body: { amount: parseAmount(amount.value), date: date.value, ...(!isPart.hidden && { isPart: isPart.checked }) } });
+        const result = await api(`/bills/${b.id}/pay`, { method: 'POST', body: { amount: parseAmount(amount.value), date: date.value, due: b.nextDue, ...(!isPart.hidden && { isPart: isPart.checked }) } });
         toast(`Logged ${b.merchant}, ${money(result.entry.total, result.entry.currency)}. ${billText(result.bill)}`);
         reload();
       },

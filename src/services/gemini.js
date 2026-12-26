@@ -5,6 +5,7 @@
 import prisma from '../db.js';
 import { settings } from '../config/settings.js';
 import { todayIn } from '../utils/dates.js';
+import { cut } from '../utils/text.js';
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES } from '../config/categories.js';
 
 const TIMEOUT_MS = 60_000;
@@ -170,7 +171,7 @@ export async function extractReceipt({ base64, mimeType, today, caption, custom 
     instruction: receiptInstruction(today),
     parts: [
       { inlineData: { mimeType, data: base64 } },
-      { text: caption ? `The sender's note with this document: """${caption.slice(0, 300)}"""` : 'Read this document.' },
+      { text: caption ? `The sender's note with this document: """${cut(caption, 300)}"""` : 'Read this document.' },
     ],
     schema: receiptSchema(categoryKeys(custom, 'expense')),
   });
@@ -267,7 +268,7 @@ function normalizeInterpretation({ intent, transcript, entries, query }) {
 export async function interpretText(text, { today, currency, custom = [] }) {
   return normalizeInterpretation(await askForJson({
     instruction: messageInstruction({ today, currency }),
-    parts: [{ text: `Message: """${text.slice(0, 4000)}"""` }],
+    parts: [{ text: `Message: """${cut(text, 4000)}"""` }],
     schema: messageSchema(categoryKeys(custom), false),
   }));
 }

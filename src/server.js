@@ -6,6 +6,7 @@ import apiRouter from './routes/api.js';
 import downloadRouter from './routes/downloads.js';
 import healthRouter from './routes/health.js';
 import whatsappRouter from './routes/whatsapp.js';
+import { readJson } from './middleware/json.js';
 import { UserError } from './utils/errors.js';
 
 const DASHBOARD = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dashboard');
@@ -66,7 +67,7 @@ export function createServer() {
   app.use(compression()); // many people here pay for data by the megabyte
 
   // Meta signs the exact bytes it sent, so the webhook keeps them.
-  app.use('/webhook', express.json({ limit: '3mb', verify: (req, _res, buffer) => { req.rawBody = buffer; } }), whatsappRouter);
+  app.use('/webhook', readJson({ limit: '3mb', verify: (req, _res, buffer) => { req.rawBody = buffer; } }), whatsappRouter);
   app.use('/api', apiRouter);
   app.use('/api', (_req, res) => res.status(404).json({ error: 'There is nothing at this address.' }));
   app.use('/download', downloadRouter);

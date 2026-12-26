@@ -1,5 +1,6 @@
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
+import { forget, inTurn, remember } from '../utils/turns.js';
 import {
   EXPENSE_CATEGORIES, INCOME_CATEGORIES, builtInCategory, categoryLabel, isIncomeCategory, matchCategory,
 } from '../config/categories.js';
@@ -15,9 +16,7 @@ function categoryKey(name) {
     .slice(0, 30);
 }
 
-export function customCategories(userId) {
-  return prisma.category.findMany({ where: { userId }, orderBy: { name: 'asc' } });
-}
+export const customCategories = userId => remember(`categories:${userId}`, () => prisma.category.findMany({ where: { userId }, orderBy: { name: 'asc' } }));
 
 /** Built-in and custom categories in one list, ready for a dropdown. */
 export async function listCategories(userId) {
@@ -41,31 +40,32 @@ export async function guessCategory(userId, name, { income = false } = {}) {
 
 /** True for a key that is stored as-is: built in, or one of the user's own. */
 export async function isValidCategory(userId, key) {
-  if (builtInCategory(key)) return true;
-  return Boolean(await prisma.category.findUnique({ where: { userId_name: { userId, name: String(key) } } }));
+  return Boolean(builtInCategory(key)) || (await customCategories(userId)).some(c => c.name === String(key));
 }
 
-export async function addCategory(userId, name, { emoji, color } = {}) {
+export const addCategory = inTurn(async (userId, name, { emoji, color } = {}) => {
   const key = categoryKey(name);
   if (!key) throw new UserError('Please give the category a name.');
   if (builtInCategory(key)) throw new UserError(`"${categoryLabel(key)}" already exists.`, { status: 409 });
-  const count = await prisma.category.count({ where: { userId } });
+  const count = (await customCategories(userId)).length;
   if (count >= 40) throw new UserError('You can have up to 40 of your own categories.');
   const data = {
     emoji: emoji || '🏷️',
     color: /^#[0-9a-f]{6}$/i.test(color || '') ? color : PALETTE[count % PALETTE.length],
   };
-  return prisma.category.upsert({
+  const category = await prisma.category.upsert({
     where: { userId_name: { userId, name: key } },
     update: emoji || color ? data : {},
     create: { userId, name: key, ...data },
   });
-}
+  forget();
+  return category;
+});
 
 /** Remove a custom category and move everything filed under it. */
-export async function removeCategory(userId, name, moveTo = 'other') {
+export const removeCategory = inTurn(async (userId, name, moveTo = 'other') => {
   const key = categoryKey(name);
-  const existing = await prisma.category.findUnique({ where: { userId_name: { userId, name: key } } });
+  const existing = (await customCategories(userId)).find(c => c.name === key);
   if (!existing) return null;
   if (moveTo === key || !(await isValidCategory(userId, moveTo))) moveTo = 'other';
   const [moved] = await prisma.$transaction([
@@ -75,5 +75,6 @@ export async function removeCategory(userId, name, moveTo = 'other') {
     prisma.budget.deleteMany({ where: { userId, category: key } }),
     prisma.category.delete({ where: { id: existing.id } }),
   ]);
+  forget();
   return { key, moved: moved.count, movedTo: moveTo };
-}
+});

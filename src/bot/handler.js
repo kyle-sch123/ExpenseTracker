@@ -6,6 +6,8 @@
 import { MAX_FILE_MB, settings } from '../config/settings.js';
 import { decodeText } from '../utils/csv.js';
 import { UserError } from '../utils/errors.js';
+import { answering } from '../utils/turns.js';
+import { cut } from '../utils/text.js';
 import { interpretText, interpretVoice } from '../services/gemini.js';
 import { previewCsv } from '../services/importer.js';
 import { answerQuestion, parseQuestion, queryFromAi } from '../services/questions.js';
@@ -26,7 +28,7 @@ const MAX_TEXT = 4000;
 const NUMBER_WORDS = /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|honderd|duisend|vyftig|twintig|tien)\b/i;
 
 /** Answer one message from an active user. Never throws. */
-export async function handleMessage(user, message) {
+export const handleMessage = (user, message) => answering(async () => {
   const ctx = await createContext(user, message);
   try {
     await respond(ctx, message);
@@ -35,7 +37,7 @@ export async function handleMessage(user, message) {
     await ctx.reply(explain(err)).catch(e => console.error('[Bot] Could not send the error reply:', e.message));
   }
   await ctx.finish();
-}
+});
 
 function explain(err) {
   if (err instanceof UserError) return `⚠️ ${err.message}`;
@@ -179,6 +181,6 @@ async function handleVoice(ctx, audio) {
     return;
   }
   const transcript = (heard.transcript || '').replace(/[*_~`]+/g, ' ').trim();
-  if (transcript) ctx.prefix = `🎙️ _${transcript.slice(0, 200)}_`;
+  if (transcript) ctx.prefix = `🎙️ _${cut(transcript, 200)}_`;
   await handleText(ctx, transcript || 'voice note', heard);
 }

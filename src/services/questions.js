@@ -4,6 +4,7 @@
 
 import { formatMoney, round2 } from '../utils/money.js';
 import { addDays, extractPeriod, formatDay, fromYmd, isYmd, monthRange, relativeDay, toYmd } from '../utils/dates.js';
+import { oneLine } from '../utils/text.js';
 import { categoryEmoji, categoryLabel, isIncomeCategory, matchCategory } from '../config/categories.js';
 import { findMerchant } from '../config/merchants.js';
 import { looksLikeQuestion, paymentMethod } from '../bot/quickAdd.js';
@@ -90,9 +91,9 @@ export function queryFromAi(ai, { today }) {
   };
   const query = { metric: ai.metric, ...(range(ai.from, ai.to) || defaultPeriod(today)) };
   if (ai.category) query.category = ai.category;
-  if (ai.merchant) query.merchant = String(ai.merchant).slice(0, 80);
-  if (ai.item) query.item = String(ai.item).slice(0, 80);
-  if (ai.payment_method) query.paymentMethod = String(ai.payment_method).slice(0, 40);
+  if (ai.merchant) query.merchant = oneLine(ai.merchant, 80);
+  if (ai.item) query.item = oneLine(ai.item, 80);
+  if (ai.payment_method) query.paymentMethod = oneLine(ai.payment_method, 40);
   if (ai.business_only) query.business = true;
   if (ai.metric === 'compare') query.compare = range(ai.compare_from, ai.compare_to);
   return query;

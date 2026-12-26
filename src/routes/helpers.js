@@ -1,14 +1,16 @@
 import { UserError } from '../utils/errors.js';
 import { round2 } from '../utils/money.js';
+import { answering } from '../utils/turns.js';
 import { toPay } from '../services/recurring.js';
 import {
   addDays, formatDay, fromYmd, isYmd, monthRange, taxYearOf, taxYearRange, toYmd, todayIn, weekStart, yearRange,
 } from '../utils/dates.js';
+import { cut } from '../utils/text.js';
 
 /** Send what the handler returns as JSON, and pass errors on. */
 export const route = handler => async (req, res, next) => {
   try {
-    const result = await handler(req, res);
+    const result = await answering(() => handler(req, res));
     if (!res.headersSent && !res.writableEnded) res.json(result ?? { ok: true });
   } catch (err) {
     next(err);
@@ -66,7 +68,7 @@ const flag = value => (value === undefined || value === '' ? undefined : value =
 export function readFilters(query, user) {
   const hasPeriod = ['from', 'to', 'month', 'year', 'taxyear', 'week'].some(key => query[key]);
   const { start, end } = hasPeriod ? readPeriod(query, user) : {};
-  const text = value => (value ? String(value).slice(0, 100) : undefined);
+  const text = value => (value ? cut(String(value), 100) : undefined);
   return {
     start, end,
     view: query.view === 'me' ? 'me' : 'all',

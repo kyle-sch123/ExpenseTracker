@@ -15,6 +15,11 @@ export function setSession(phone, step, data = {}) {
   return prisma.session.upsert({ where: { phone }, update: { step, data }, create: { phone, step, data } });
 }
 
+/** The same, unless a question was asked in the meantime. */
+export function keepSession(phone, step, data) {
+  return prisma.session.createMany({ data: [{ phone, step, data }], skipDuplicates: true });
+}
+
 export function clearSession(phone) {
   return prisma.session.deleteMany({ where: { phone } });
 }

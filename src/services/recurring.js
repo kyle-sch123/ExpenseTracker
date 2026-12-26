@@ -4,11 +4,14 @@
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
-import { addDays, addMonths, diffDays, fromYmd, isYmd, toYmd, todayIn } from '../utils/dates.js';
+import { addDays, addMonths, diffDays, formatDay, fromYmd, isYmd, toYmd, todayIn } from '../utils/dates.js';
+import { inTurn } from '../utils/turns.js';
+import { oneLine } from '../utils/text.js';
 import { findMerchant, merchantKey, normalizeMerchant } from '../config/merchants.js';
 import { isIncomeCategory } from '../config/categories.js';
 import { guessCategory, isValidCategory } from './categories.js';
 import { recentRate } from './fx.js';
+import { checkRoom } from './room.js';
 
 const UNITS = { weekly: 'week', monthly: 'month', yearly: 'year' };
 const TIMES_A_YEAR = { weekly: 52, monthly: 12, yearly: 1 };
@@ -48,7 +51,7 @@ async function clean(user, input, before = {}) {
   const data = {};
   const has = key => input[key] !== undefined;
   if (has('merchant')) {
-    data.merchant = String(input.merchant || '').trim().slice(0, 120);
+    data.merchant = oneLine(input.merchant, 120);
     if (!data.merchant) throw new UserError('Please give the bill a name.');
   }
   if (has('amount')) {
@@ -79,7 +82,7 @@ async function clean(user, input, before = {}) {
     data.currency = String(input.currency).toUpperCase();
     if (!/^[A-Z]{3}$/.test(data.currency)) throw new UserError('Please use a three-letter currency code, such as USD.');
   }
-  if (has('paymentMethod')) data.paymentMethod = input.paymentMethod ? String(input.paymentMethod).slice(0, 40) : null;
+  if (has('paymentMethod')) data.paymentMethod = oneLine(input.paymentMethod, 40) || null;
   if (has('autoLog')) data.autoLog = Boolean(input.autoLog);
   if (has('active')) data.active = Boolean(input.active);
   if (has('remaining')) {
@@ -110,7 +113,7 @@ function billKey(name) {
  * @param {Object} input - `total` is the price of something that is paid off in instalments
  * @param {{ isNew?: boolean }} [options] - isNew: it is meant as another bill, so an active one is left alone
  */
-export async function createRecurring(user, input, { isNew = false } = {}) {
+export const createRecurring = inTurn(async (user, input, { isNew = false } = {}) => {
   const data = await clean(user, { type: 'expense', frequency: 'monthly', interval: 1, ...input });
   if (!data.merchant || !data.amount) throw new UserError('A bill needs a name and an amount.');
   // 1000 in 3 payments is 1000, and not three times 333.33.
@@ -139,19 +142,20 @@ export async function createRecurring(user, input, { isNew = false } = {}) {
     });
     return { ...bill, earlier: existing };
   }
+  await checkRoom(user, 'recurring');
   const today = todayIn(user.timezone);
   return {
     ...await prisma.recurring.create({ data: { nextDue: fromYmd(today), anchorDay: Number(today.slice(8)), currency: user.currency, category: guess || unsorted, ...data, userId: user.id } }),
     earlier: null,
   };
-}
+});
 
 /** Put a bill back the way it was. */
-export async function restoreRecurring(user, before) {
+export const restoreRecurring = inTurn(async (user, before) => {
   const { id, userId, createdAt, homeAmount, ...data } = before;
   const bill = await ownRecurring(user, id);
   return prisma.recurring.update({ where: { id: bill.id }, data });
-}
+});
 
 export async function ownRecurring(user, id) {
   const bill = await prisma.recurring.findFirst({ where: { id: String(id), userId: user.id } });
@@ -159,7 +163,7 @@ export async function ownRecurring(user, id) {
   return bill;
 }
 
-export async function updateRecurring(user, id, input) {
+export const updateRecurring = inTurn(async (user, id, input) => {
   const before = await ownRecurring(user, id);
   const data = await clean(user, input, before);
   if (data.active && !before.active) {
@@ -172,13 +176,13 @@ export async function updateRecurring(user, id, input) {
   const isNextPeriod = data.nextDue && toYmd(data.nextDue) >= shiftDue(before, toYmd(before.nextDue));
   if (isNextPeriod || before.paidSoFar >= (data.amount ?? before.amount)) data.paidSoFar = 0;
   return prisma.recurring.update({ where: { id: before.id }, data });
-}
+});
 
-export async function deleteRecurring(user, id) {
+export const deleteRecurring = inTurn(async (user, id) => {
   const bill = await ownRecurring(user, id);
   await prisma.recurring.delete({ where: { id: bill.id } });
   return bill;
-}
+});
 
 /** Bills by due date. `homeAmount` is in the person's own currency: use it to add up. */
 export async function listRecurring(user, { includeInactive = false } = {}) {
@@ -251,8 +255,16 @@ export function matchBill(bills, { type, merchant, note, category, total, curren
   return alike.length === 1 ? alike[0] : null;
 }
 
-export async function matchRecurring(user, entry) {
-  return matchBill(await prisma.recurring.findMany({ where: { userId: user.id, active: true } }), entry);
+export const activeBills = user => prisma.recurring.findMany({ where: { userId: user.id, active: true } });
+
+/**
+ * Refuse to pay a bill again that was paid somewhere else in the meantime: in the chat
+ * while the dashboard was open, or by a second click.
+ * @param {string} [due] - "YYYY-MM-DD", the due date they saw
+ */
+export function checkOpen(bill, due) {
+  if (!bill.active && bill.remaining === 0) throw new UserError(`${bill.merchant} is paid already.`, { status: 409 });
+  if (due && toYmd(bill.nextDue) > due) throw new UserError(`${bill.merchant} is not due on ${formatDay(due)} any more. The next one is ${formatDay(bill.nextDue)}.`, { status: 409 });
 }
 
 /** Whether a bill is about this account: a credit card or a loan can be on the list of bills as well. */
@@ -386,7 +398,7 @@ export function planPayment(bill, payment, { isPart } = {}) {
  *   the bills afterwards with what to say about them
  */
 export async function matchPayments(user, entries, payoffs = new Map()) {
-  const all = entries.length || payoffs.size ? await prisma.recurring.findMany({ where: { userId: user.id, active: true } }) : [];
+  const all = entries.length || payoffs.size ? await activeBills(user) : [];
   const changes = new Map();
   const pay = (item, bill, payment) => {
     const { data, record, bill: after } = planPayment(bill, payment);
@@ -450,11 +462,11 @@ export async function undoPayments(entries) {
 }
 
 /** Skip one due date without logging anything. A single payment has no next one: it is off the list. */
-export async function skipRecurring(user, id) {
+export const skipRecurring = inTurn(async (user, id) => {
   const bill = await ownRecurring(user, id);
   const data = isOnce(bill) ? { active: false, remaining: 0 } : { nextDue: fromYmd(shiftDue(bill, toYmd(bill.nextDue))), paidSoFar: 0 };
   return prisma.recurring.update({ where: { id: bill.id }, data });
-}
+});
 
 /**
  * What is due from `start` up to (not including) `end`, repeats included.
@@ -537,7 +549,7 @@ export async function suggestRecurring(user, today = todayIn(user.timezone)) {
 }
 
 /** Track a suggested bill, or (accept = false) never suggest it again. */
-export async function answerSuggestion(user, key, accept, today) {
+export const answerSuggestion = inTurn(async (user, key, accept, today) => {
   const found = (await suggestRecurring(user, today)).find(s => s.key === key);
   if (!found) return null;
   const { key: _key, times, entryIds, lastPaidAt, ...input } = found;
@@ -549,4 +561,4 @@ export async function answerSuggestion(user, key, accept, today) {
     ]);
   }
   return bill;
-}
+});

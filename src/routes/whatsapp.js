@@ -7,7 +7,7 @@ import { handleMessage } from '../bot/handler.js';
 import { notRegisteredText, welcomeText } from '../bot/messages.js';
 import { verifyWhatsappSignature } from '../middleware/whatsappSignature.js';
 import {
-  answersStranger, changeAddress, findSender, markWelcomed, registerPending, touchInbound,
+  answersStranger, changeAddress, findSender, markWelcomed, registerPending, touchInbound, updateUser,
 } from '../services/userService.js';
 import { sendText } from '../services/whatsapp.js';
 
@@ -105,7 +105,7 @@ async function processMessage(message, sender) {
     return announceRequest(user);
   }
   if (!user.name && sender.name) {
-    user = await prisma.user.update({ where: { id: user.id }, data: { name: sender.name.slice(0, 80) } });
+    user = await updateUser(user, { name: sender.name });
   }
   if (!user.welcomed) {
     await sendText(user.phone, welcomeText(user));

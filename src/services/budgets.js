@@ -4,6 +4,7 @@ import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import { addMonths, daysInMonth, fromYmd, monthRange, toYmd, todayIn } from '../utils/dates.js';
+import { inTurn } from '../utils/turns.js';
 import { categoryEmoji, categoryLabel, isIncomeCategory } from '../config/categories.js';
 import { customCategories, isValidCategory } from './categories.js';
 
@@ -24,7 +25,7 @@ export function budgetName(category) {
  * @param {Object} [input.carry] - { carryFrom, carried }, to put an earlier budget back
  * @returns {Promise<Object>} the budget; `earlier` is how it was before
  */
-export async function setBudget(user, { category, amount, rollover, shared = Boolean(user.householdId), carry }) {
+export const setBudget = inTurn(async (user, { category, amount, rollover, shared = Boolean(user.householdId), carry }) => {
   const value = round2(Number(amount));
   if (!(value > 0) || value >= 100_000_000) throw new UserError('Please enter a budget amount above zero.');
   if (category !== 'total' && (isIncomeCategory(category) || !(await isValidCategory(user.id, category)))) {
@@ -46,12 +47,12 @@ export async function setBudget(user, { category, amount, rollover, shared = Boo
   }
   const saved = await prisma.budget.upsert({ where, update: data, create: { ...owner, category, ...data } });
   return { ...saved, earlier };
-}
+});
 
-export async function removeBudget(user, id) {
+export const removeBudget = inTurn(async (user, id) => {
   const { count } = await prisma.budget.deleteMany({ where: { id: String(id), ...ownedBy(user) } });
   if (!count) throw new UserError('That budget was not found.', { status: 404, code: 'NOT_FOUND' });
-}
+});
 
 /** Spending per month and category, for the budgets' owner. */
 async function spendingByMonth(budget, startYmd, end) {

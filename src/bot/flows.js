@@ -364,7 +364,7 @@ export async function handleAction(ctx, id) {
         const [entryId, amount, ...name] = value.split(':');
         await clearSession(ctx.user.phone);
         if (action === 'back') {
-          const claim = await claimEntry(ctx.user, await ownEntry(ctx.user, entryId), { person: name.join(':'), amount: Number(amount) });
+          const claim = await claimEntry(ctx.user, entryId, { person: name.join(':'), amount: Number(amount) });
           await ctx.reply(`↩️ Back to what it was: ${claim.person} pays back ${formatMoney(claim.amount, ctx.user.currency)}.`);
           return true;
         }

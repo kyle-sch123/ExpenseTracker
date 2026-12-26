@@ -11,6 +11,7 @@ import {
   extractDate, extractPeriod, formatDay, fromYmd, monthRange, relativeDay,
   taxYearOf, taxYearRange, toYmd,
 } from '../utils/dates.js';
+import { cut, oneLine } from '../utils/text.js';
 import {
   byCategory, byMerchant, forecast, insights, leftToSpend, loadEntries, previousPeriod, priceHistory, totals,
 } from '../services/analytics.js';
@@ -29,7 +30,7 @@ import { listRecurring } from '../services/recurring.js';
 import { applyRuleToPast, deleteRule, learnRule, listRules } from '../services/rules.js';
 import { taxYearOverview } from '../services/tax.js';
 import { addTrip, currentTaxYear, logbook, recordOdometer } from '../services/trips.js';
-import { resetToken } from '../services/userService.js';
+import { resetToken, updateUser } from '../services/userService.js';
 import { answerQuestion, findCategories } from '../services/questions.js';
 import { goalDeadline, nameOfPlace } from './corrections.js';
 import { extractAmount } from './quickAdd.js';
@@ -610,7 +611,7 @@ function invoiced(ctx, text) {
   const amount = extractAmount(text);
   const words = clean(amount ? amount.rest : text);
   const to = words.match(/\b(?:to|aan)\s+(.+?)(?:\s+for\b.*)?$/i);
-  const who = clean((to ? to[1] : words.replace(/\s+for\b.*$/i, '')).replace(/^(?:(?:for|an?|the|my)\s+)+/i, '')).slice(0, 40);
+  const who = oneLine((to ? to[1] : words.replace(/\s+for\b.*$/i, '')).replace(/^(?:(?:for|an?|the|my)\s+)+/i, ''), 40);
   const name = who ? who.charAt(0).toUpperCase() + who.slice(1) : 'Acme';
   return ctx.reply(`🧾 An invoice that is sent is not money yet, so I saved nothing.\nOnce ${who ? name : 'it'} ${who ? 'pays' : 'is paid'}, send *${name} paid me ${amount ? amount.amount : 15000}* and I count it as income.`);
 }
@@ -631,13 +632,12 @@ Reminders: *${user.reminders ? 'on' : 'off'}* (*${user.reminders ? 'stop' : 'sta
 *my data* sends you a copy of everything. *delete my data* erases it.`);
 }
 
-const update = (ctx, data) => prisma.user.update({ where: { id: ctx.user.id }, data });
 const NOT_A_NAME = /^(?:later|maybe|back|now|soon|today|tonight|tomorrow|please|pls|when|if|asap|on|at|after|before|in|a|an|the|crazy|old|stupid|lazy)\b|\b(?:later|please|back|asap|tomorrow|tonight)$/i;
 
 async function setIncome(ctx, text) {
   const amount = extractAmount(text);
   if (!amount) return false;
-  await update(ctx, { monthlyIncome: amount.amount });
+  await updateUser(ctx.user, { monthlyIncome: amount.amount });
   ctx.user.monthlyIncome = amount.amount;
   return ctx.reply(`💰 Monthly income set to *${money(ctx, amount.amount, 0)}*. Send *left* to see what you can still spend.`);
 }
@@ -783,28 +783,28 @@ const COMMANDS = [
   }],
   [/^(?:set\s+)?time ?zone\s+([a-z]+\/[a-z_/-]+)$/i, async (ctx, m) => {
     try { new Intl.DateTimeFormat('en', { timeZone: m[1] }); } catch { return ctx.reply('I don\'t know that time zone. Use a name such as *Africa/Johannesburg*.'); }
-    await update(ctx, { timezone: m[1] });
+    await updateUser(ctx.user, { timezone: m[1] });
     return ctx.reply(`🕐 Time zone set to *${m[1]}*.`);
   }],
   [onOrOff('(?:weekly\\s+|monthly\\s+)?summar(?:y|ies)'), async (ctx, m) => {
     const on = !m[1] && !m[2];
-    await update(ctx, { summaries: on });
+    await updateUser(ctx.user, { summaries: on });
     return ctx.reply(on ? '📊 Summaries are on: every Monday and on the 1st.' : '🔕 No more summaries. Send *start summary* to get them back.');
   }],
   [onOrOff('reminders?'), async (ctx, m) => {
     const on = !m[1] && !m[2];
-    await update(ctx, { reminders: on });
+    await updateUser(ctx.user, { reminders: on });
     return ctx.reply(on ? '🔔 Reminders are on.' : '🔕 No more reminders. Send *start reminders* to get them back.');
   }],
   [/^stop$/i, async ctx => {
-    await update(ctx, { reminders: false, summaries: false });
+    await updateUser(ctx.user, { reminders: false, summaries: false });
     return ctx.reply('🔕 I will only answer when you write to me. Send *start summary* or *start reminders* to change that.');
   }],
   // Only a name fits here: "call me on 082…" and "call me later" are not one.
   [new RegExp(`^(?:my name is|call me)\\s+(${NAME}(?:\\s${NAME})?)$`, 'iu'), async (ctx, m) => {
     if (/^call me\b/i.test(m[0]) && NOT_A_NAME.test(m[1])) return false;
-    await update(ctx, { name: clean(m[1]).slice(0, 40) });
-    return ctx.reply(`👋 Nice to meet you, ${clean(m[1]).slice(0, 40)}.`);
+    const { name } = await updateUser(ctx.user, { name: cut(m[1], 40) });
+    return ctx.reply(`👋 Nice to meet you, ${name}.`);
   }],
   [/^(?:export\s+)?(?:my data|all my data)$/i, myData],
   [/^(?:delete|erase|remove)\s+(?:all\s+)?my\s+(?:data|account)$|^forget me$/i, async ctx => {

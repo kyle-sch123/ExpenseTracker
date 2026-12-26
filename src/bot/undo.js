@@ -8,7 +8,7 @@ import { toYmd } from '../utils/dates.js';
 import { removeBudget, setBudget } from '../services/budgets.js';
 import { deleteAccount, deleteTransfer, listAccounts, restoreBalance, updateAccount, withCards } from '../services/accounts.js';
 import { claimEntry, deleteDebt, dropShares, reopenDebts } from '../services/debts.js';
-import { deleteBatch, deleteEntry, latestEntry, ownEntry, updateEntry } from '../services/expenses.js';
+import { deleteBatch, deleteEntry, latestEntry, updateEntry } from '../services/expenses.js';
 import { contribute, deleteGoal } from '../services/goals.js';
 import { joinParts } from '../services/parts.js';
 import { deleteRecurring, restoreRecurring } from '../services/recurring.js';
@@ -72,7 +72,7 @@ const REVERSE = {
   },
   async claim(ctx, { id, before }) {
     if (before) {
-      const { person, amount } = await claimEntry(ctx.user, await ownEntry(ctx.user, id), before);
+      const { person, amount } = await claimEntry(ctx.user, id, before);
       return `↩️ Back to what it was: ${person} pays back ${formatMoney(amount, ctx.user.currency)}.`;
     }
     return (await dropShares(ctx.user, id, { isClaim: true })).length ? '↩️ No longer claimed. It counts as your own spending again.' : null;

@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import prisma from '../db.js';
 import { settings } from '../config/settings.js';
 import { todayIn } from '../utils/dates.js';
+import { cleanName } from '../utils/text.js';
+import { inTurn } from '../utils/turns.js';
 import { deleteFiles } from './storage.js';
 import { leaveHousehold } from './household.js';
 import { queueNotice } from './notifications.js';
@@ -47,18 +49,23 @@ export function getUserByToken(token) {
 export async function registerPending({ phone, waUserId, name }) {
   const address = normalizeAddress(phone || waUserId);
   const { count } = await prisma.user.createMany({
-    data: [{ phone: address, waUserId: waUserId || null, name: name?.slice(0, 80) || null }], skipDuplicates: true,
+    data: [{ phone: address, waUserId: waUserId || null, name: cleanName(name) || null }], skipDuplicates: true,
   });
   return count ? prisma.user.findUnique({ where: { phone: address } }) : null;
 }
 
 /** Set someone's status, creating them if needed (for "invite"). */
-export async function setStatus(address, status, name) {
+export const setStatus = inTurn(async (address, status, name) => {
   const known = await findByAddress(address);
-  const data = { status, ...(name && { name: name.slice(0, 80) }) };
+  const data = { status, ...(cleanName(name) && { name: cleanName(name) }) };
   if (known) return prisma.user.update({ where: { id: known.id }, data });
   return prisma.user.create({ data: { phone: normalizeAddress(address), ...data } });
-}
+});
+
+/** Change what someone set for themselves: their name, income, time zone, messages. */
+export const updateUser = inTurn((user, { name, ...data }) => prisma.user.update({
+  where: { id: user.id }, data: { ...data, ...(name !== undefined && { name: cleanName(name) || null }) },
+}));
 
 /** Note that someone wrote to us, which opens WhatsApp's 24-hour window. */
 export function touchInbound(user, at) {
@@ -86,26 +93,26 @@ export function markWelcomed(user) {
 }
 
 /** A new token makes every earlier dashboard link stop working. */
-export function resetToken(user) {
-  return prisma.user.update({ where: { id: user.id }, data: { dashboardToken: randomUUID() } });
-}
+export const resetToken = user => updateUser(user, { dashboardToken: randomUUID() });
 
 /** Erase someone and everything stored about them, slips included. */
-export async function deleteUser(user) {
+export const deleteUser = inTurn(async (user) => {
   if (user.householdId) await leaveHousehold(user);
-  const slips = await prisma.receipt.findMany({
-    where: { userId: user.id, imageUrl: { not: null } }, select: { imageUrl: true },
-  });
+  const [slips, bills] = await Promise.all([
+    prisma.receipt.findMany({ where: { userId: user.id, imageUrl: { not: null } }, select: { imageUrl: true } }),
+    prisma.recurring.findMany({ where: { userId: user.id }, select: { id: true } }),
+  ]);
   await prisma.$transaction([
     prisma.receipt.deleteMany({ where: { userId: user.id } }),
     prisma.session.deleteMany({ where: { phone: user.phone } }),
     prisma.usageDaily.deleteMany({ where: { phone: { in: [user.phone, `msg:${user.phone}`, `wait:${user.phone}`] } } }),
+    prisma.jobRun.deleteMany({ where: { OR: [{ id: { contains: user.id } }, ...bills.map(b => ({ id: { startsWith: `bill:${b.id}:` } }))] } }),
     prisma.user.delete({ where: { id: user.id } }), // the rest goes with it
   ]);
   await deleteFiles(slips.map(s => s.imageUrl));
   // The admin account itself always exists, so the bot stays manageable.
   if (user.role === 'admin') await ensureAdmin();
-}
+});
 
 export function listUsers() {
   return prisma.user.findMany({ orderBy: [{ status: 'asc' }, { createdAt: 'asc' }] });

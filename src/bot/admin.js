@@ -3,6 +3,7 @@
 import prisma from '../db.js';
 import { settings } from '../config/settings.js';
 import { todayIn } from '../utils/dates.js';
+import { cleanName } from '../utils/text.js';
 import { deliverNotices, queueNotice, windowIsOpen } from '../services/notifications.js';
 import {
   deleteUser, findByAddress, isAdmin, listUsers, markWelcomed, normalizeAddress, setStatus,
@@ -119,7 +120,7 @@ export async function announceRequest(person) {
     await queueNotice(admin, {
       kind: 'access',
       dedupeKey: `access:${person.phone}`,
-      body: `👤 *${person.name || 'Someone'}* (${showAddress(person)}) wants to use the bot.\n\nOr send *approve ${person.phone}*.`,
+      body: `👤 *${cleanName(person.name) || 'Someone'}* (${showAddress(person)}) wants to use the bot.\n\nOr send *approve ${person.phone}*.`,
       buttons: [{ id: `adm:approve:${person.phone}`, title: '✅ Approve' }, { id: `adm:block:${person.phone}`, title: '🚫 Block' }],
       expiresAt: new Date(Date.now() + 30 * 86_400_000),
     });

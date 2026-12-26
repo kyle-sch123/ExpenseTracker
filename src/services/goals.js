@@ -6,12 +6,15 @@ import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { round2 } from '../utils/money.js';
 import { fromYmd, isYmd, toYmd } from '../utils/dates.js';
+import { inTurn } from '../utils/turns.js';
+import { oneLine } from '../utils/text.js';
 import { normalizeMerchant } from '../config/merchants.js';
+import { checkRoom } from './room.js';
 
 function clean({ name, target, deadline }) {
   const data = {};
   if (name !== undefined) {
-    data.name = String(name || '').trim().slice(0, 60);
+    data.name = oneLine(name, 60);
     if (!data.name) throw new UserError('Please give the goal a name.');
   }
   if (target !== undefined) {
@@ -49,12 +52,13 @@ export async function listGoals(user, today) {
   return goals.map(g => describeGoal(g, today)).sort((a, b) => Boolean(a.completedAt) - Boolean(b.completedAt));
 }
 
-export async function createGoal(user, input) {
+export const createGoal = inTurn(async (user, input) => {
   const data = clean({ ...input, name: input.name ?? '', target: input.target ?? 0 });
   const existing = await findGoal(user, data.name, { exact: true });
   if (existing) return updateGoal(user, existing.id, input);
+  await checkRoom(user, 'goal');
   return prisma.goal.create({ data: { ...data, userId: user.id } });
-}
+});
 
 async function ownGoal(user, id) {
   const goal = await prisma.goal.findFirst({ where: { id: String(id), userId: user.id } });
@@ -71,22 +75,22 @@ export async function findGoal(user, name, { exact = false } = {}) {
     || null;
 }
 
-export async function updateGoal(user, id, input) {
+export const updateGoal = inTurn(async (user, id, input) => {
   const goal = await ownGoal(user, id);
   const data = clean(input);
   const target = data.target ?? goal.target;
   data.completedAt = goal.saved >= target ? (goal.completedAt || new Date()) : null;
   return prisma.goal.update({ where: { id: goal.id }, data });
-}
+});
 
-export async function deleteGoal(user, id) {
+export const deleteGoal = inTurn(async (user, id) => {
   const goal = await ownGoal(user, id);
   await prisma.goal.delete({ where: { id: goal.id } });
   return goal;
-}
+});
 
 /** Add to a goal, or take out with a negative amount. */
-export async function contribute(user, id, amount) {
+export const contribute = inTurn(async (user, id, amount) => {
   const goal = await ownGoal(user, id);
   const value = round2(Number(amount));
   if (!Number.isFinite(value) || value === 0 || Math.abs(value) >= 100_000_000) throw new UserError('Please enter an amount.');
@@ -103,4 +107,4 @@ export async function contribute(user, id, amount) {
   if (!count) throw new UserError('There is not that much saved in this goal.');
   const result = await ownGoal(user, id);
   return { ...result, justCompleted: Boolean(result.completedAt) && !goal.completedAt };
-}
+});

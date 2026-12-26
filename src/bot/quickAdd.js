@@ -7,6 +7,7 @@
 
 import { addDays, extractDate, findAhead, findDate, nearestMonthDay } from '../utils/dates.js';
 import { parseNumber, round2 } from '../utils/money.js';
+import { cut } from '../utils/text.js';
 import { findMerchant, normalizeMerchant } from '../config/merchants.js';
 import { categoryLabel, isIncomeCategory, matchCategory } from '../config/categories.js';
 
@@ -816,7 +817,7 @@ function cleanName(text) {
   const words = squeeze(text).split(' ').filter(Boolean);
   while (words.length && FILLER.has(words[0].toLowerCase())) words.shift();
   while (words.length && FILLER.has(words[words.length - 1].toLowerCase())) words.pop();
-  return words.join(' ').replace(/^[^\p{L}\d\ue000-\ue009]+|[^\p{L}\d)!'+\ue000-\ue009]+$/gu, '').slice(0, 80);
+  return cut(words.join(' ').replace(/^[^\p{L}\d\ue000-\ue009]+|[^\p{L}\d)!'+\ue000-\ue009]+$/gu, ''), 80);
 }
 
 // ── Several at once ──────────────────────────────────────────────────────────

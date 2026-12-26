@@ -5,6 +5,7 @@
 import prisma from '../db.js';
 import { formatMoney } from '../utils/money.js';
 import { addDays, addMonths, formatDay, fromYmd, hourIn, monthRange, toYmd, todayIn, weekStart } from '../utils/dates.js';
+import { answering } from '../utils/turns.js';
 import { categoryEmoji } from '../config/categories.js';
 import { settings } from '../config/settings.js';
 import { byCategory, costOf, loadEntries, previousPeriod, totals } from './analytics.js';
@@ -54,10 +55,11 @@ async function remindBills(user, today) {
   // Bills that log themselves, including days the service was down.
   for (const { bill: { id }, date } of dueBetween(bills.filter(b => b.autoLog), addDays(today, -30), addDays(today, 1))) {
     const bill = await ownRecurring(user, id); // the payment before this one changed it
+    if (!bill.active || toYmd(bill.nextDue) > date) continue; // they were faster
     const { entry } = await createEntry(user, {
       type: bill.type, amount: toPay(bill), currency: bill.currency, merchant: bill.merchant,
       category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date,
-    }, { source: 'recurring', today, bill });
+    }, { source: 'recurring', today, bill, due: date });
     await queueNotice(user, {
       kind: 'bill', dedupeKey: `logged:${bill.id}:${date}`, expiresAt: fromYmd(addDays(today, 7)),
       body: `🔁 Logged ${entry.merchant}: ${formatMoney(entry.total, entry.currency)}`,
@@ -205,6 +207,7 @@ export async function cleanUp(now = new Date()) {
     prisma.notice.deleteMany({ where: { createdAt: { lt: ago(120) } } }),
     prisma.jobRun.deleteMany({ where: { createdAt: { lt: ago(400) } } }),
     prisma.usageDaily.deleteMany({ where: { date: { lt: addMonths(today, -13).slice(0, 7) } } }),
+    prisma.household.deleteMany({ where: { members: { none: {} }, createdAt: { lt: ago(1) } } }), // the last two left at the same moment
   ]);
 }
 
@@ -260,7 +263,7 @@ async function runAll(now) {
   await announceQuiet(users, now);
   for (const user of users) {
     // One person's trouble is not everyone's.
-    await runFor(user, now).catch(err => console.error(`[Jobs] ${user.id} failed:`, err.message));
+    await answering(() => runFor(user, now)).catch(err => console.error(`[Jobs] ${user.id} failed:`, err.message));
   }
 }
 

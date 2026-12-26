@@ -17,7 +17,7 @@ import { listAccounts, withCards } from '../services/accounts.js';
 import { claimEntry, dropShares, lastClaimant, splitEntry } from '../services/debts.js';
 import { divideEntry, joinParts, suggestParts } from '../services/parts.js';
 import { createRecurring, isOnce, listRecurring, rhythm, shiftDue } from '../services/recurring.js';
-import { applyRuleToPast } from '../services/rules.js';
+import { applyRuleToPast, deleteRule } from '../services/rules.js';
 import { clearSession, getSession, setSession } from '../services/conversationState.js';
 import { normalizeMerchant } from '../config/merchants.js';
 import { parseCorrection, readDeadline, readPlace } from './corrections.js';
@@ -27,6 +27,7 @@ import { REVIEW_TEXT, accountLine, asSlip, batchCard, billNote, cardLines, divid
 const paragraphs = (...parts) => parts.flat().filter(Boolean).join('\n\n');
 
 const NEARLY_USED = 0.1; // of the limit of a credit card is left
+const MOST_AT_ONCE = 100; // expenses in one message
 
 // Paid from something they do not keep here: it did not leave the bank, and this is how to follow it too.
 const FOLLOW = {
@@ -72,6 +73,7 @@ export async function askWhatFor(ctx, entry) {
  */
 export async function saveEntries(ctx, entries, { source = 'text', people = null, note = null } = {}) {
   const { user, today, custom } = ctx;
+  if (entries.length > MOST_AT_ONCE) throw new UserError(`That is ${entries.length} at once, and I take up to ${MOST_AT_ONCE} in one message, so I saved nothing yet. Please send it in shorter parts.`);
 
   // "netflix 199 monthly" sets up a bill; it does not say it was paid today.
   const bills = entries.filter(e => e.recurring);
@@ -250,7 +252,7 @@ export async function answerSlip(ctx, { id }, text) {
 const owes = names => `${names.join(' and ')} ${names.length === 1 ? 'owes' : 'each owe'}`;
 
 export async function splitNote(ctx, entry, people, ways) {
-  const { share, names } = await splitEntry(ctx.user, entry, people, ways);
+  const { share, names } = await splitEntry(ctx.user, entry.id, people, ways);
   await ctx.done('split', { id: entry.id });
   return `🤝 Split: ${owes(names)} you *${formatMoney(share, ctx.user.currency)}*. Send *owed* to see who owes what.`;
 }
@@ -274,7 +276,7 @@ export async function claimFor(ctx, entry, { person, amount, drop }) {
     await setSession(user.phone, 'claim', { id: entry.id, amount });
     return ctx.reply(`Who pays *${entry.merchant}* back? For example your employer, a client or the medical aid.`);
   }
-  const claim = await claimEntry(user, entry, { person: who, amount });
+  const claim = await claimEntry(user, entry.id, { person: who, amount });
   const id = await ctx.reply(paragraphs(about, `${claimNote(claim, entry, user)}\n_Send *claims* for the list, and *${claim.person} paid* once the money is in._`), [
     { id: claim.replaced ? `claim:back:${entry.id}:${claim.replaced.amount}:${claim.replaced.person}` : `claim:drop:${entry.id}`, title: '↩️ Undo' },
     { id: 'cmd:claims', title: '🧾 All claims' },
@@ -318,7 +320,7 @@ async function followCaption(ctx, entry, { action, ...said }) {
   if (action === 'claim') {
     const person = said.person || await lastClaimant(user);
     if (!person) return { note: '🧾 Who pays it back? Send for example *claim from Acme*.' };
-    return { note: claimNote(await claimEntry(user, entry, { person, amount: said.amount }), entry, user) };
+    return { note: claimNote(await claimEntry(user, entry.id, { person, amount: said.amount }), entry, user) };
   }
   const read = readPart(entry, said);
   if (read?.patch) return { entry: (await updateEntry(user, entry.id, read.patch, { today, learn: false })).entry };
@@ -659,7 +661,7 @@ export async function handleEntryAction(ctx, id) {
         return true;
       }
       case 'norule':
-        await prisma.merchantRule.deleteMany({ where: { id: a, userId: user.id } });
+        await deleteRule(user.id, a);
         await ctx.reply('👍 Only this one, then.');
         await clearSession(user.phone);
         return true;

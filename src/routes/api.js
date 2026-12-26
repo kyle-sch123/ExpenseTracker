@@ -3,15 +3,17 @@
 import express, { Router } from 'express';
 import prisma from '../db.js';
 import { limitWrites, requireAuth } from '../middleware/auth.js';
+import { readJson } from '../middleware/json.js';
 import { MAX_FILE_MB, settings } from '../config/settings.js';
 import { TAX_CATEGORIES } from '../config/tax.js';
 import { PAYMENT_METHODS } from '../bot/quickAdd.js';
 import { UserError } from '../utils/errors.js';
 import { decodeText } from '../utils/csv.js';
-import { addDays, addMonths, fromYmd, toYmd, todayIn } from '../utils/dates.js';
+import { addDays, addMonths, fromYmd, isYmd, toYmd, todayIn } from '../utils/dates.js';
 import { fileTypeOf } from '../utils/fileType.js';
 import { MB, takeTurns } from '../utils/limiter.js';
 import { round2 } from '../utils/money.js';
+import { oneLine } from '../utils/text.js';
 import {
   ACCOUNT_KINDS, accountJson, addTransfer, createAccount, deleteAccount, deleteTransfer, listAccounts, listTransfers, ownAccounts, withCards,
   payOff, setBalance, together, transferJson, updateAccount,
@@ -21,7 +23,7 @@ import { budgetStatus, removeBudget, setBudget } from '../services/budgets.js';
 import { addCategory, listCategories, removeCategory } from '../services/categories.js';
 import { addDebt, claimEntry, deleteDebt, dropShares, knownPeople, openDebts, settleDebt, splitEntry } from '../services/debts.js';
 import {
-  changeCurrency, checkRoom, createEntry, deleteBatch, deleteEntry, ownEntry, resolveReview, updateEntry, visibleTo,
+  changeCurrency, createEntry, deleteBatch, deleteEntry, ownEntry, resolveReview, updateEntry, visibleTo,
 } from '../services/expenses.js';
 import { buildPersonalData } from '../services/exporter.js';
 import { contribute, createGoal, deleteGoal, listGoals, updateGoal } from '../services/goals.js';
@@ -40,7 +42,7 @@ import { SLIP_TYPES, processSlip } from '../services/slips.js';
 import { signedUrl } from '../services/storage.js';
 import { taxYearOverview } from '../services/tax.js';
 import { addTrip, deleteTrip, logbook, recordOdometer } from '../services/trips.js';
-import { checkDailyLimit, deleteUser, isAdmin, resetToken } from '../services/userService.js';
+import { checkDailyLimit, deleteUser, isAdmin, resetToken, updateUser } from '../services/userService.js';
 import { createTicket } from './downloads.js';
 import { billJson, entryJson, readFilters, readPage, readPeriod, readTaxYear, route } from './helpers.js';
 
@@ -59,9 +61,8 @@ router.use(requireAuth);
 router.use(limitWrites);
 // The database takes no NUL characters.
 router.use((req, _res, next) => next(req.url.includes('%00') ? new UserError('That address could not be read.') : undefined));
-const readJson = limit => express.json({ limit, reviver: (_key, value) => (typeof value === 'string' ? value.replaceAll('\u0000', '') : value) });
-router.use('/import/commit', readJson('3mb'));
-router.use(readJson('200kb'));
+router.use('/import/commit', readJson({ limit: '3mb' }));
+router.use(readJson({ limit: '200kb' }));
 
 const today = req => todayIn(req.user.timezone);
 
@@ -95,7 +96,7 @@ router.get('/me', route(req => profile(req.user)));
 router.patch('/me', route(async req => {
   const { name, monthlyIncome, timezone, summaries, reminders, currency } = req.body || {};
   const data = {};
-  if (name !== undefined) data.name = String(name || '').trim().slice(0, 80) || null;
+  if (name !== undefined) data.name = name;
   if (monthlyIncome !== undefined) {
     data.monthlyIncome = monthlyIncome === null || monthlyIncome === '' ? null : Number(monthlyIncome);
     if (data.monthlyIncome !== null && !(data.monthlyIncome >= 0 && data.monthlyIncome < 100_000_000)) throw new UserError('Please enter a valid income.');
@@ -108,7 +109,7 @@ router.patch('/me', route(async req => {
   if (reminders !== undefined) data.reminders = Boolean(reminders);
   let user = req.user;
   if (currency !== undefined) user = await changeCurrency(user, currency);
-  if (Object.keys(data).length) user = await prisma.user.update({ where: { id: user.id }, data });
+  if (Object.keys(data).length) user = await updateUser(user, data);
   return profile(user);
 }));
 
@@ -220,7 +221,6 @@ router.post('/receipts', route(async (req, res) => {
   // Set by the server only.
   const { filePath, fileHash, fileType, rawJson, isUnread, reviewReasons, ...input } = req.body || {};
   if (!input.merchant) throw new UserError('Please enter a shop or description.');
-  await checkRoom(req.user);
   const result = await createEntry(req.user, fromForm(input), { source: 'web', today: today(req), findDuplicates: req.query.check === 'true' });
   res.status(201);
   return outcome(req, result);
@@ -311,18 +311,16 @@ router.post('/receipts/:id/parts', route(async req => {
 router.delete('/receipts/:id/parts', route(async req => ({ entry: entryJson(await joinParts(req.user, req.params.id), req.user) })));
 
 router.post('/receipts/:id/split', route(async req => {
-  const entry = await ownEntry(req.user, req.params.id);
   const people = (Array.isArray(req.body?.people) ? req.body.people : []).map(p => String(p)).slice(0, 20);
-  return splitEntry(req.user, entry, people, req.body?.ways ? Number(req.body.ways) : undefined);
+  return splitEntry(req.user, req.params.id, people, req.body?.ways ? Number(req.body.ways) : undefined);
 }));
 
 /** An employer, a client or the medical aid pays this back. */
 const withDebts = async (req, id) => ({ entry: entryJson(await prisma.receipt.findUnique({ where: { id }, include: { items: true, debts: true } }), req.user) });
 router.post('/receipts/:id/claim', route(async req => {
   const { person, amount } = req.body || {};
-  const entry = await ownEntry(req.user, req.params.id);
-  await claimEntry(req.user, entry, { person, amount });
-  return withDebts(req, entry.id);
+  await claimEntry(req.user, req.params.id, { person, amount });
+  return withDebts(req, req.params.id);
 }));
 router.delete('/receipts/:id/claim', route(async req => {
   const { id } = await ownEntry(req.user, req.params.id);
@@ -377,11 +375,11 @@ router.delete('/bills/:id', route(async req => { await deleteRecurring(req.user,
 router.post('/bills/:id/skip', route(async req => billJson(await skipRecurring(req.user, req.params.id))));
 router.post('/bills/:id/pay', route(async req => {
   const bill = await ownRecurring(req.user, req.params.id);
-  const { amount, date, isPart } = req.body || {};
+  const { amount, date, due, isPart } = req.body || {};
   return outcome(req, await createEntry(req.user, {
     type: bill.type, amount: amount ?? toPay(bill), currency: bill.currency, merchant: bill.merchant,
     category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date,
-  }, { source: 'web', today: today(req), bill, ...(typeof isPart === 'boolean' && { isPart }) }));
+  }, { source: 'web', today: today(req), bill, ...(isYmd(due) && { due }), ...(typeof isPart === 'boolean' && { isPart }) }));
 }));
 
 // ── Accounts ─────────────────────────────────────────────────────────────────
@@ -467,7 +465,7 @@ router.post('/odometer', route(req => recordOdometer(req.user, req.body?.reading
 
 router.get('/categories', route(async req => ({ categories: await listCategories(req.user.id) })));
 router.post('/categories', route(async (req, res) => {
-  await addCategory(req.user.id, req.body?.name, { emoji: String(req.body?.emoji || '').slice(0, 16) || undefined, color: req.body?.color });
+  await addCategory(req.user.id, req.body?.name, { emoji: oneLine(req.body?.emoji, 16) || undefined, color: req.body?.color });
   res.status(201);
   return { categories: await listCategories(req.user.id) };
 }));
@@ -481,7 +479,7 @@ router.get('/rules', route(async req => ({ rules: await listRules(req.user.id) }
 router.post('/rules', route(async (req, res) => {
   const { merchant, category, isBusiness, applyToPast } = req.body || {};
   if (!(await listCategories(req.user.id)).some(c => c.key === category && c.type === 'expense')) throw new UserError('Please choose a spending category.');
-  const rule = await learnRule(req.user.id, String(merchant || '').trim().slice(0, 120), category, { isBusiness });
+  const rule = await learnRule(req.user.id, oneLine(merchant, 120), category, { isBusiness });
   if (!rule) throw new UserError('Please enter the name of a shop.');
   res.status(201);
   return { rule, changed: applyToPast ? await applyRuleToPast(req.user.id, rule) : 0 };

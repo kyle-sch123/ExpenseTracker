@@ -9,9 +9,11 @@ import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import { todayIn } from '../utils/dates.js';
+import { inTurn } from '../utils/turns.js';
 import { isIncomeCategory } from '../config/categories.js';
 import { isValidCategory } from './categories.js';
 import { cleanTags, cleanText, ownEntry } from './expenses.js';
+import { checkRoom } from './room.js';
 import { budgetAlerts } from './budgets.js';
 import { countShares } from './debts.js';
 
@@ -59,13 +61,14 @@ async function readParts(user, entry, input) {
  *   With the ids of slip lines, those lines go along; the amount is theirs unless given.
  * @returns {Promise<{ entry: Object, parts: Object[], alerts: string[] }>} the rest, and the new parts
  */
-export async function divideEntry(user, id, input, { today = todayIn(user.timezone) } = {}) {
+export const divideEntry = inTurn(async (user, id, input, { today = todayIn(user.timezone) } = {}) => {
   const entry = await ownEntry(user, id);
   if (!entry.total) throw new UserError('Fill in the amount of this slip first.');
   const wanted = await readParts(user, entry, input);
   const [earlier, shares] = await Promise.all([
     entry.slipId ? prisma.receipt.count({ where: { userId: user.id, slipId: entry.slipId } }) : 0,
     prisma.debt.findMany({ where: { userId: user.id, receiptId: entry.id } }),
+    checkRoom(user, 'receipt', wanted.length),
   ]);
 
   // VAT, a tip and what others owe are spread in proportion.
@@ -110,7 +113,7 @@ export async function divideEntry(user, id, input, { today = todayIn(user.timezo
   const alerts = [];
   if (entry.type === 'expense') for (const part of added) alerts.push(...await budgetAlerts(user, part, today));
   return { entry: saved.find(s => s.id === entry.id), parts: added, alerts };
-}
+});
 
 /** All parts of someone's divided slip, the main one first. */
 export const slipParts = (user, { slipId }) => prisma.receipt.findMany({
@@ -121,7 +124,7 @@ export const slipParts = (user, { slipId }) => prisma.receipt.findMany({
  * Make one entry of a divided slip again, in the category of its main part.
  * @param {string[]} [only] - put just these parts back into entry `id`, to undo one division
  */
-export async function joinParts(user, id, only = null) {
+export const joinParts = inTurn(async (user, id, only = null) => {
   const { slipId } = await ownEntry(user, id);
   const all = slipId ? await slipParts(user, { slipId }) : [];
   const main = only ? all.find(p => p.id === id) : all[0];
@@ -155,7 +158,7 @@ export async function joinParts(user, id, only = null) {
   ]);
   if (debts.length) await countShares([entry.id]);
   return ownEntry(user, entry.id);
-}
+});
 
 /** Lines the slip reader would file elsewhere, as parts to offer. Empty when it is not worth the trouble. */
 export function suggestParts(entry) {

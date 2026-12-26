@@ -4,10 +4,12 @@
 import prisma from '../db.js';
 import { ownAccounts } from '../services/accounts.js';
 import { customCategories } from '../services/categories.js';
-import { setSession } from '../services/conversationState.js';
+import { keepSession, setSession } from '../services/conversationState.js';
 import { claimNotices, releaseNotices } from '../services/notifications.js';
 import { sendButtons, sendDocument, sendLink, sendList, sendText, showTyping } from '../services/whatsapp.js';
 import { todayIn } from '../utils/dates.js';
+import { hasChanged } from '../utils/turns.js';
+import { cut } from '../utils/text.js';
 
 const MAX_BODY = 1024; // for messages with buttons
 
@@ -69,8 +71,10 @@ export async function createContext(user, message = {}) {
   ctx.document = file => { ctx.replied = true; return sendDocument(user.phone, file); };
   ctx.typing = () => showTyping(ctx.messageId);
 
-  /** Notices with their own buttons go out as separate messages, after the reply. */
+  /** What comes after the reply. Notices with their own buttons go out as separate messages. */
   ctx.finish = async () => {
+    // A message that only looked something up: "undo" still means what was done before it.
+    if (ctx.last && !hasChanged()) await keepSession(user.phone, 'done', ctx.last).catch(err => console.error('[Bot] Could not keep the undo note:', err.message));
     for (const notice of ctx.later || []) {
       await sendButtons(user.phone, notice.body, notice.buttons).catch(async err => {
         console.error('[Notices] Delivery failed:', err.message);
@@ -81,7 +85,7 @@ export async function createContext(user, message = {}) {
 
   /** Note what this message did, so a following "undo" takes back exactly that (undo.js). */
   // The words are kept too: "it was 3500" sends them again with the new amount (flows.js).
-  ctx.done = (kind, data = {}) => setSession(user.phone, 'done', { kind, ...data, ...(ctx.said && { said: ctx.said.slice(0, 300) }) });
+  ctx.done = (kind, data = {}) => setSession(user.phone, 'done', { kind, ...data, ...(ctx.said && { said: cut(ctx.said, 300) }) });
 
   /** Remember which entries a message was about, so a reply to it can change them. */
   ctx.remember = async (messageIds, entries) => {

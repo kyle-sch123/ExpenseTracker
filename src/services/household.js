@@ -4,11 +4,16 @@
 import { customAlphabet } from 'nanoid';
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
+import { cleanName } from '../utils/text.js';
+import { inTurn } from '../utils/turns.js';
 import { isValidCategory } from './categories.js';
 import { queueNotice } from './notifications.js';
 
 const MAX_MEMBERS = 10;
 const newCode = customAlphabet('23456789ABCDEFGHJKMNPQRSTUVWXYZ', 8); // no look-alikes
+
+/** Someone as they are now: they may have joined or left a moment ago. */
+const asNow = ({ id }) => prisma.user.findUniqueOrThrow({ where: { id } });
 
 export async function getHousehold(user) {
   if (!user.householdId) return null;
@@ -19,26 +24,26 @@ export async function getHousehold(user) {
 }
 
 export function memberName(member) {
-  return member?.name?.trim() || `+${String(member?.phone || '').slice(-4).padStart(8, '•')}`;
+  return cleanName(member?.name) || `+${String(member?.phone || '').slice(-4).padStart(8, '•')}`;
 }
 
-export async function createHousehold(user, name) {
-  if (user.householdId) throw new UserError('You are already in a household. Leave it first to start a new one.', { status: 409 });
+export const createHousehold = inTurn(async (user, name) => {
+  if ((await asNow(user)).householdId) throw new UserError('You are already in a household. Leave it first to start a new one.', { status: 409 });
   const household = await prisma.household.create({
-    data: { name: String(name || '').trim().slice(0, 40) || 'Our household', inviteCode: newCode(), ownerId: user.id },
+    data: { name: cleanName(name, 40) || 'Our household', inviteCode: newCode(), ownerId: user.id },
   });
   await prisma.user.update({ where: { id: user.id }, data: { householdId: household.id } });
   return household;
-}
+});
 
 export function findByCode(code) {
   const clean = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   return clean ? prisma.household.findUnique({ where: { inviteCode: clean }, include: { members: true } }) : null;
 }
 
-export async function joinHousehold(user, code) {
-  if (user.householdId) throw new UserError('You are already in a household. Leave it first to join another.', { status: 409 });
-  const household = await findByCode(code);
+export const joinHousehold = inTurn(async (user, code) => {
+  const [{ householdId }, household] = await Promise.all([asNow(user), findByCode(code)]);
+  if (householdId) throw new UserError('You are already in a household. Leave it first to join another.', { status: 409 });
   if (!household) throw new UserError('That invite code does not work. Ask for a new one.', { status: 404 });
   if (household.members.length >= MAX_MEMBERS) throw new UserError('That household is full.', { status: 409 });
   if (household.members.some(m => m.currency !== user.currency)) {
@@ -50,7 +55,7 @@ export async function joinHousehold(user, code) {
     body: `👋 *${memberName(user)}* joined ${household.name} and sees everything you share. Not expected? Remove them under Settings on your dashboard.`,
   });
   return household;
-}
+});
 
 /** The shared budgets that the last one out can keep: not those for something they have a budget of their own for. */
 async function budgetsToKeep(user, household) {
@@ -65,10 +70,12 @@ async function budgetsToKeep(user, household) {
 
 /**
  * Leaving takes your own expenses with you. The last one out closes it, and keeps its budgets.
+ * @param {string} [from] - only this household: when someone else removes them
  * @returns {Promise<Object>} the household as it was; `others` are the members who stay, `budgets` how many shared budgets it had
  */
-export async function leaveHousehold(user) {
-  const household = await getHousehold(user);
+export const leaveHousehold = inTurn(async (user, from) => {
+  const household = await getHousehold(await asNow(user));
+  if (from && household?.id !== from) throw notMember();
   if (!household) throw new UserError('You are not in a household.', { status: 404 });
   const others = household.members.filter(m => m.id !== user.id);
   const budgets = await prisma.budget.count({ where: { householdId: household.id } });
@@ -88,7 +95,9 @@ export async function leaveHousehold(user) {
       : prisma.household.delete({ where: { id: household.id } }),
   ]);
   return { ...household, others, budgets };
-}
+});
+
+const notMember = () => new UserError('That person is not in your household.', { status: 404 });
 
 function requireOwner(user, household) {
   if (!household) throw new UserError('You are not in a household.', { status: 404 });
@@ -99,21 +108,21 @@ export async function removeMember(user, memberId) {
   const household = await getHousehold(user);
   requireOwner(user, household);
   const member = household.members.find(m => m.id === memberId);
-  if (!member || member.id === user.id) throw new UserError('That person is not in your household.', { status: 404 });
-  await leaveHousehold({ ...member, householdId: household.id });
+  if (!member || member.id === user.id) throw notMember();
+  await leaveHousehold(member, household.id);
   return member;
 }
 
-export async function renewCode(user) {
+export const renewCode = inTurn(async (user) => {
   const household = await getHousehold(user);
   requireOwner(user, household);
   return prisma.household.update({ where: { id: household.id }, data: { inviteCode: newCode() } });
-}
+});
 
-export async function renameHousehold(user, name) {
+export const renameHousehold = inTurn(async (user, name) => {
   const household = await getHousehold(user);
   requireOwner(user, household);
-  const clean = String(name || '').trim().slice(0, 40);
-  if (!clean) throw new UserError('Please enter a name.');
-  return prisma.household.update({ where: { id: household.id }, data: { name: clean } });
-}
+  const data = { name: cleanName(name, 40) };
+  if (!data.name) throw new UserError('Please enter a name.');
+  return prisma.household.update({ where: { id: household.id }, data });
+});

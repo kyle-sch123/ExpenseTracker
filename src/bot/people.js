@@ -7,6 +7,7 @@ import { findMerchant } from '../config/merchants.js';
 import { extractAmount, parseQuickAdd } from './quickAdd.js';
 import { formatDay } from '../utils/dates.js';
 import { round2 } from '../utils/money.js';
+import { cut } from '../utils/text.js';
 import { setSession } from '../services/conversationState.js';
 import { addDebt, nameKey, openDebts, settleDebt } from '../services/debts.js';
 import { accountNote, saveEntries } from './entries.js';
@@ -37,7 +38,7 @@ async function claims(ctx) {
     `🧾 *Still to be paid back: ${money(ctx, people.reduce((n, p) => n + p.sum, 0))}*`,
     people.map(p => `• *${p.person}*: ${money(ctx, p.sum)} for ${plural(p.open.length, 'expense')}, since ${formatDay(p.since, { today: ctx.today })}`).join('\n'),
     `_Send *${people[0].person} paid* once the money is in._`,
-  ].join('\n\n'), people.map(p => ({ id: `cmd:report claim ${p.person}`, title: `📄 ${p.person}`.slice(0, 20).trim() }))
+  ].join('\n\n'), people.map(p => ({ id: `cmd:report claim ${p.person}`, title: cut(`📄 ${p.person}`, 20).trim() }))
     .filter((button, i, all) => all.findIndex(b => b.title === button.title) === i).slice(0, 3));
 }
 

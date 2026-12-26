@@ -7,20 +7,22 @@ import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { round2 } from '../utils/money.js';
 import { addDays, fromYmd, isYmd, toYmd, todayIn } from '../utils/dates.js';
+import { forget, inTurn } from '../utils/turns.js';
+import { cut } from '../utils/text.js';
 import { EXPENSE_CATEGORIES, isIncomeCategory } from '../config/categories.js';
 import { TAX_CATEGORIES } from '../config/tax.js';
 import { findMerchant, merchantKey } from '../config/merchants.js';
-import { guessCategory, isValidCategory } from './categories.js';
+import { customCategories, guessCategory, isValidCategory } from './categories.js';
 import { findRule, learnRule } from './rules.js';
 import { getRate, recentRate } from './fx.js';
 import { chooseAccount, followPayment, loanFor, ownAccounts } from './accounts.js';
 import { deleteFiles } from './storage.js';
-import { isLatestPayment, matchRecurring, ownRecurring, planPayment, takeBack, undoPayments } from './recurring.js';
+import { checkRoom } from './room.js';
+import { activeBills, checkOpen, isLatestPayment, matchBill, ownRecurring, planPayment, takeBack, undoPayments } from './recurring.js';
 import { countShares, readClaim, rescaleDebts } from './debts.js';
 import { budgetAlerts } from './budgets.js';
 
 const MAX_AMOUNT = 100_000_000;
-const MAX_ENTRIES = 50_000; // per person, so nobody fills up the free database for everyone
 const GENERIC_MERCHANTS = new Set(['manual expense', 'unknown merchant', 'income', 'expense']);
 // "Groceries 500" names a category, not a shop, so there is nothing to learn from it.
 const CATEGORY_NAMES = new Set(EXPENSE_CATEGORIES.flatMap(c => [merchantKey(c.label), merchantKey(c.key)]));
@@ -42,7 +44,7 @@ export function maskCards(text) {
 export function cleanText(value, max) {
   if (value === null || value === undefined) return null;
   const text = maskCards(String(value).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s{2,}/g, ' ').trim());
-  return text ? text.slice(0, max) : null;
+  return cut(text, max) || null;
 }
 
 function cleanAmount(value, name = 'amount') {
@@ -65,7 +67,7 @@ function cleanDay(value, name = 'date') {
 export function cleanTags(tags) {
   const list = Array.isArray(tags) ? tags : String(tags || '').split(/[,\s]+/);
   return [...new Set(list
-    .map(t => String(t).toLowerCase().replace(/^#/, '').replace(/[^\p{L}\d_-]/gu, '').slice(0, 30))
+    .map(t => String(t).toLowerCase().replace(/^#/, '').replace(/[^\p{L}\d_-]/gu, '')).map(t => cut(t, 30))
     .filter(Boolean))].slice(0, 10);
 }
 
@@ -103,12 +105,6 @@ async function revalue(user, before, data) {
   const reviewReasons = before.reviewReasons.filter(r => r !== 'no-rate');
   if (currency !== user.currency && !value.fxRate) reviewReasons.push('no-rate');
   return { ...value, reviewReasons, needsReview: reviewReasons.length > 0 };
-}
-
-/** Refuse more entries than anyone needs. */
-export async function checkRoom(user, extra = 1) {
-  if (await prisma.receipt.count({ where: { userId: user.id } }) + extra <= MAX_ENTRIES) return;
-  throw new UserError(`An account holds up to ${MAX_ENTRIES.toLocaleString('en-US')} entries. Please export and delete old ones first.`, { status: 409 });
 }
 
 // ── Who can see what ─────────────────────────────────────────────────────────
@@ -177,12 +173,13 @@ async function findDuplicate(user, { fileHash, merchant, total, currency, catego
  * @param {string}  [options.today]    - "YYYY-MM-DD" the message was sent
  * @param {boolean} [options.findDuplicates]
  * @param {Object}  [options.bill]     - the bill this pays; otherwise one is looked for by name
+ * @param {string}  [options.due]      - the due date they saw on that bill, so nobody pays it twice
  * @param {boolean} [options.isPart]   - whether it is only a part of that bill, when that was said
  * @returns {Promise<{ entry, duplicate, bill, alerts: string[] }>}
  */
-export async function createEntry(user, input, {
-  source = 'manual', batchId = null, today, findDuplicates = false, bill: paidBill = null, isPart,
-} = {}) {
+export const createEntry = inTurn(async (user, input, {
+  source = 'manual', batchId = null, today, findDuplicates = false, bill: paidBill = null, due, isPart,
+} = {}) => {
   today ||= todayIn(user.timezone);
   const type = input.type === 'income' ? 'income' : 'expense';
   const total = cleanAmount(input.amount ?? input.total);
@@ -191,23 +188,27 @@ export async function createEntry(user, input, {
   const currency = /^[A-Z]{3}$/.test(code) ? code : user.currency;
   const ymd = input.date ? cleanDay(input.date) : today;
   const merchant = cleanText(input.merchant, 120) || (type === 'income' ? 'Income' : 'Manual expense');
+  const paymentMethod = cleanText(input.paymentMethod, 40);
+
+  // Everything to look up, at the same time: the database may be far away. The bill is
+  // read again, because a payment just before this one may have changed it.
+  const [rule, { fxRate, homeTotal }, bills, accounts] = await Promise.all([
+    type === 'expense' && !input.categoryIsExplicit ? findRule(user.id, merchant) : null,
+    convert(user, total, currency, ymd),
+    paidBill ? ownRecurring(user, paidBill.id) : activeBills(user),
+    ownAccounts(user),
+    customCategories(user.id),
+    checkRoom(user, 'receipt'),
+  ]);
 
   // A correction made earlier for this shop beats a guess, not a choice.
-  let category = input.category || null;
-  let isBusiness = Boolean(input.isBusiness) || input.taxCategory === 'business';
-  if (type === 'expense' && !input.categoryIsExplicit) {
-    const rule = await findRule(user.id, merchant);
-    if (rule) {
-      category = rule.category;
-      isBusiness ||= rule.isBusiness === true;
-    }
-  }
+  let category = rule?.category || input.category || null;
+  const isBusiness = Boolean(input.isBusiness) || input.taxCategory === 'business' || rule?.isBusiness === true;
   category ||= await guessCategory(user.id, merchant, { income: type === 'income' });
   if (type === 'income' && !isIncomeCategory(category)) category = 'other-income';
   if (!category || !(await isValidCategory(user.id, category))) category = 'other';
 
   const reviewReasons = [...(input.reviewReasons || [])];
-  const { fxRate, homeTotal } = await convert(user, total, currency, ymd);
   if (currency !== user.currency && !fxRate) reviewReasons.push('no-rate');
 
   const duplicate = findDuplicates && type === 'expense'
@@ -215,15 +216,14 @@ export async function createEntry(user, input, {
     : null;
   if (duplicate) reviewReasons.push('duplicate');
 
-  // Read again: a payment just before this one may have changed it.
-  const bill = paidBill ? await ownRecurring(user, paidBill.id) : await matchRecurring(user, { type, merchant, note: input.note, category, total, currency, ymd });
+  const bill = paidBill ? bills : matchBill(bills, { type, merchant, note: input.note, category, total, currency, ymd });
+  if (paidBill) checkOpen(bill, due);
   const payment = bill && planPayment(bill, { total, currency, ymd }, { isPart });
 
   const claim = input.claimFrom && type === 'expense' ? readClaim(user, { person: input.claimFrom, amount: input.claimAmount }, homeTotal) : null;
   const items = cleanItems(input.items);
-  const paymentMethod = cleanText(input.paymentMethod, 40);
-  const accountId = await chooseAccount(user, { accountId: input.accountId, paymentMethod });
-  const loan = type === 'expense' ? loanFor(await ownAccounts(user), merchant, bill?.merchant) : null;
+  const accountId = chooseAccount(accounts, { accountId: input.accountId, paymentMethod });
+  const loan = type === 'expense' ? loanFor(accounts, merchant, bill?.merchant) : null;
   const saving = prisma.receipt.create({
     data: {
       type,
@@ -257,7 +257,7 @@ export async function createEntry(user, input, {
       imageUrl: input.filePath || null,
       fileType: input.fileType || null,
       fileHash: input.fileHash || null,
-      rawJson: input.rawJson ? maskCards(input.rawJson).slice(0, 100_000) : null,
+      rawJson: input.rawJson ? cut(maskCards(input.rawJson), 100_000) : null,
       batchId: batchId || nanoid(12),
       userId: user.id,
       householdId: input.isPrivate ? null : user.householdId,
@@ -265,13 +265,14 @@ export async function createEntry(user, input, {
       ...(claim && { paidBack: claim.amount, debts: { create: { ...claim, isClaim: true, note: merchant, userId: user.id } } }),
       ...(items.length && { items: { create: items } }),
     },
-    include: { items: true },
+    ...(items.length && { include: { items: true } }),
   });
-  const [entry] = await prisma.$transaction([saving, ...(bill ? [prisma.recurring.update({ where: { id: bill.id }, data: payment.data })] : [])]);
+  const [saved] = bill ? await prisma.$transaction([saving, prisma.recurring.update({ where: { id: bill.id }, data: payment.data })]) : [await saving];
+  const entry = { items: [], ...saved };
 
   const alerts = type === 'expense' ? await budgetAlerts(user, entry, today) : [];
   return { entry, duplicate, bill: payment?.bill || null, alerts };
-}
+});
 
 // ── Change ───────────────────────────────────────────────────────────────────
 
@@ -309,7 +310,7 @@ async function changePayment(user, before, data) {
   const known = before.recurring;
   const undone = known ? takeBack(known, before.billChange) : null;
   const update = (bill, changes) => prisma.recurring.update({ where: { id: bill.id }, data: changes });
-  const other = known && isAlike ? null : await matchRecurring(user, payment);
+  const other = known && isAlike ? null : matchBill(await activeBills(user), payment);
   if (other && other.id !== known?.id) {
     const plan = planPayment(other, payment);
     return { id: other.id, record: plan.record, bill: plan.bill, updates: [...(known ? [update(known, undone)] : []), update(other, plan.data)] };
@@ -326,7 +327,7 @@ async function changePayment(user, before, data) {
  * category is remembered for the shop unless `learn` is false.
  * @returns {Promise<{ entry, before, learned: Object|null, bill: Object|null, shares: Object|null, alerts: string[] }>}
  */
-export async function updateEntry(user, id, patch, { learn = true, today } = {}) {
+export const updateEntry = inTurn(async (user, id, patch, { learn = true, today } = {}) => {
   const before = await ownEntry(user, id);
   const data = {};
   const has = key => patch[key] !== undefined;
@@ -358,11 +359,11 @@ export async function updateEntry(user, id, patch, { learn = true, today } = {})
   if (has('tax')) data.tax = optionalAmount(patch.tax, 'VAT amount');
   if (has('tip')) data.tip = optionalAmount(patch.tip, 'tip');
   if (has('paymentMethod')) data.paymentMethod = cleanText(patch.paymentMethod, 40);
-  if (has('accountId')) data.accountId = await chooseAccount(user, patch);
-  else if (has('paymentMethod') && data.paymentMethod !== before.paymentMethod) data.accountId = await followPayment(user, before, data.paymentMethod);
+  if (has('accountId')) data.accountId = chooseAccount(await ownAccounts(user), patch);
+  else if (has('paymentMethod') && data.paymentMethod !== before.paymentMethod) data.accountId = followPayment(await ownAccounts(user), before, data.paymentMethod);
   if (has('note')) data.note = cleanText(patch.note, 500);
   if (has('tags')) data.tags = cleanTags(patch.tags);
-  if (has('addTags')) data.tags = cleanTags([...before.tags, ...patch.addTags]);
+  if (has('addTags')) data.tags = cleanTags([...before.tags, ...cleanTags(patch.addTags)]);
   if (has('isBusiness')) data.isBusiness = Boolean(patch.isBusiness);
   if (has('taxCategory')) {
     data.taxCategory = TAX_CATEGORIES.some(t => t.key === patch.taxCategory) ? patch.taxCategory : null;
@@ -430,10 +431,10 @@ export async function updateEntry(user, id, patch, { learn = true, today } = {})
   const moved = data.total !== undefined || data.category || data.date;
   const alerts = moved && entry.type === 'expense' ? await budgetAlerts(user, entry, today || todayIn(user.timezone)) : [];
   return { entry, before, learned, bill: payment?.bill || null, shares, alerts };
-}
+});
 
 /** Someone says a part payment is all there is to pay this time. Returns the bill, or null when it moved on already. */
-export async function payInFull(user, id) {
+export const payInFull = inTurn(async (user, id) => {
   const entry = await ownEntry(user, id);
   const { recurring: bill, billChange, currency, date } = entry;
   if (!bill?.paidSoFar || !isLatestPayment(bill, billChange)) return null;
@@ -444,10 +445,10 @@ export async function payInFull(user, id) {
     prisma.recurring.update({ where: { id: bill.id }, data: { ...undone, ...plan.data } }),
   ]);
   return plan.bill;
-}
+});
 
 /** Settle a flagged entry: "ok" and "keep" clear the flag, "delete" removes it. */
-export async function resolveReview(user, id, action) {
+export const resolveReview = inTurn(async (user, id, action) => {
   if (action === 'delete') {
     await deleteEntry(user, id);
     return null;
@@ -458,7 +459,7 @@ export async function resolveReview(user, id, action) {
     data: { needsReview: false, reviewReasons: [], duplicateOfId: null },
     include: { items: true },
   });
-}
+});
 
 // ── Delete ───────────────────────────────────────────────────────────────────
 
@@ -477,20 +478,20 @@ async function removeAll(entries, transfers = []) {
   await deleteFiles(files.filter(file => !inUse.some(e => e.imageUrl === file)));
 }
 
-export async function deleteEntry(user, id) {
+export const deleteEntry = inTurn(async (user, id) => {
   const entry = await ownEntry(user, id);
   await removeAll([entry]);
   return entry;
-}
+});
 
 /** Delete everything logged by one message or one import. */
-export async function deleteBatch(user, batchId) {
+export const deleteBatch = inTurn(async (user, batchId) => {
   if (!batchId) return { entries: [], moved: 0 };
   const where = { userId: user.id, batchId: String(batchId) };
   const [entries, transfers] = await Promise.all([prisma.receipt.findMany({ where }), prisma.transfer.findMany({ where })]);
   if (entries.length || transfers.length) await removeAll(entries, transfers);
   return { entries, moved: transfers.length };
-}
+});
 
 /** The entry someone most likely means by "undo" or "it was 50". */
 export function latestEntry(user, { withinHours = 24 } = {}) {
@@ -547,9 +548,10 @@ export async function repairExchangeRates(users) {
  * Re-value everything after someone changes their main currency: entries at the
  * rate of their own day; income, budgets, goals, debts and accounts at today's rate.
  */
-export async function changeCurrency(user, currency) {
+export const changeCurrency = inTurn(async (user, currency) => {
   const code = String(currency || '').toUpperCase();
   if (!/^[A-Z]{3}$/.test(code)) throw new UserError('Please use a three-letter currency code, such as ZAR or USD.');
+  user = await prisma.user.findUniqueOrThrow({ where: { id: user.id } }); // a second click must not convert again
   if (code === user.currency) return user;
   if (user.householdId) throw new UserError('Leave your household first: everyone in it uses the same currency.');
   const rate = await recentRate(user.currency, code);
@@ -574,6 +576,7 @@ export async function changeCurrency(user, currency) {
     prisma.receipt.updateMany({ where: own, data: { fxRate: null, homeTotal: 0 } }),
     prisma.$executeRaw`UPDATE "Receipt" SET "homeTotal" = "total" WHERE "userId" = ${user.id} AND "currency" = ${code}`,
   ]);
+  forget();
   await repairExchangeRates([updated]);
   if (owed.length) {
     await prisma.$executeRaw`
@@ -583,4 +586,4 @@ export async function changeCurrency(user, currency) {
     await countShares([...new Set(owed.map(d => d.receiptId))]);
   }
   return updated;
-}
+});

@@ -4,6 +4,7 @@
 import { addDays, extractDate, formatDay } from '../utils/dates.js';
 import { normalizeMerchant } from '../config/merchants.js';
 import { UserError } from '../utils/errors.js';
+import { cut } from '../utils/text.js';
 import {
   accountKind, addTransfer, createAccount, deleteAccount, deleteTransfer, findAccount, kindNamed, listAccounts, ownAccounts, payOff, setBalance, together,
   withCards,
@@ -149,7 +150,7 @@ async function holdOrAsk(ctx, text) {
   const name = amount && named(tidy(amount.rest));
   if (!name) return answer;
   return ctx.reply(`Is *${name}* an account that holds ${money(ctx, amount.amount)}, or is that what you paid?`, [
-    { id: `acct:new:${amount.amount}:${name.slice(0, 40)}`, title: '🏦 It is an account' }, { id: `log:${ctx.said || text}`.slice(0, 256), title: '💸 I paid it' },
+    { id: `acct:new:${amount.amount}:${cut(name, 40)}`, title: '🏦 It is an account' }, { id: cut(`log:${ctx.said || text}`, 256), title: '💸 I paid it' },
   ]);
 }
 
@@ -188,7 +189,7 @@ async function record(ctx, accounts, { amount, date, from, to, purpose, note }) 
   if (!to && main?.id !== from?.id) to = main;
   if (from && from.id === to?.id && from.id) throw new UserError('That is the same account twice. For example: *moved 500 from savings to bank*');
   const count = isCash
-    ? { id: `count:cash:${amount}:${purpose || 'Cash'}`.slice(0, 256), title: '💸 Count as spent' }
+    ? { id: cut(`count:cash:${amount}:${purpose || 'Cash'}`, 256), title: '💸 Count as spent' }
     : { id: `count:out:${amount}:${to ? `${to.name}${to.kind === 'card' ? ' payment' : ''}` : 'Transfer'}`, title: '💸 Count as spent' };
 
   if (!from?.id && !to?.id) {
@@ -221,7 +222,7 @@ function take(text, words) {
 
 /** A place that money was moved to or from, and that is no account, category or kind of account: ask, and save nothing. */
 function askWhere(ctx, place, amount) {
-  const name = named(tidy(place)).slice(0, 40);
+  const name = cut(named(tidy(place)), 40);
   return ctx.reply(`🤔 I don't know *${name}* as one of your accounts, so I saved nothing.\nIs it an account of yours? Send *balance ${name.toLowerCase()} 5000* with what is in it, and then this again. If you paid somebody, tap below.`, [
     { id: `log:${name} ${amount}`, title: '💸 I paid it' },
   ]);

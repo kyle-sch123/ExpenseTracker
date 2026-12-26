@@ -5,10 +5,13 @@ import prisma from '../db.js';
 import { todayIn, toYmd } from '../utils/dates.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
+import { inTurn } from '../utils/turns.js';
+import { oneLine } from '../utils/text.js';
 import { moveThroughMain } from './accounts.js';
+import { checkRoom } from './room.js';
 
 const tidyName = name => {
-  const clean = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  const clean = oneLine(name, 40);
   return clean.charAt(0).toUpperCase() + clean.slice(1);
 };
 /** One person, whatever way they are called: "my brother", "Brother". */
@@ -18,16 +21,17 @@ export const nameKey = name => tidyName(name).toLowerCase().replace(/^(?:my|the|
  * Positive: they owe the user. Negative: the user owes them.
  * @param {boolean} [debt.moved] - the money itself left or reached the main account, as with a loan
  */
-export async function addDebt(user, { person, amount, note, receiptId, moved = false }) {
+export const addDebt = inTurn(async (user, { person, amount, note, receiptId, moved = false }) => {
   const name = tidyName(person);
   const value = round2(Number(amount));
   if (!name) throw new UserError('Who is this with?');
   if (!Number.isFinite(value) || value === 0) throw new UserError('Please enter an amount.');
+  await checkRoom(user, 'debt');
   const debt = await prisma.debt.create({
-    data: { userId: user.id, person: name, amount: value, note: note ? String(note).slice(0, 200) : null, receiptId: receiptId || null },
+    data: { userId: user.id, person: name, amount: value, note: oneLine(note, 200) || null, receiptId: receiptId || null },
   });
   return { ...debt, transfer: moved ? await moveThroughMain(user, -value, `${value > 0 ? 'Lent to' : 'Borrowed from'} ${name}`) : null };
-}
+});
 
 /** Who the note of such a transfer is about. Null for any other note. */
 export const personIn = note => note?.match(/^(?:Lent to|Borrowed from|Paid back) (.+)$/)?.[1] || note?.match(/^(.+) paid back$/)?.[1] || null;
@@ -70,14 +74,21 @@ export async function countShares(receiptIds) {
 
 const NO_RATE = 'There is no exchange rate for this expense yet, so I cannot work out what they owe. Please try again later.';
 
+/** An expense as it is now, with who pays what of it back. */
+async function sharedEntry(user, id) {
+  const entry = await prisma.receipt.findFirst({ where: { id: String(id), userId: user.id }, include: { debts: true } });
+  if (!entry) throw new UserError('That expense was not found.', { status: 404, code: 'NOT_FOUND' });
+  if (!entry.homeTotal) throw new UserError(NO_RATE);
+  return entry;
+}
+
 /** Share an expense: each of the others owes an equal part of it. */
-export async function splitEntry(user, entry, people, ways = people.length + 1) {
+export const splitEntry = inTurn(async (user, id, people, ways = people.length + 1) => {
   const names = [...new Set(people.map(tidyName).filter(Boolean))];
   if (!names.length) throw new UserError('Who are you splitting with? For example: split with Sam');
   if (ways < names.length + 1 || ways > 50) throw new UserError('That number of people does not add up.');
-  if (!entry.homeTotal) throw new UserError(NO_RATE);
+  const [{ debts: all, ...entry }] = await Promise.all([sharedEntry(user, id), checkRoom(user, 'debt', names.length)]);
   // Only what is left after a claim is there to share.
-  const all = await prisma.debt.findMany({ where: { receiptId: entry.id } });
   const share = round2((entry.homeTotal - add(all.filter(d => d.isClaim))) / ways);
   if (!(share * entry.homeTotal > 0)) throw new UserError('Someone already pays back all of this, so there is nothing to split.');
   // Splitting again replaces the earlier split, except for what was paid of it.
@@ -91,7 +102,7 @@ export async function splitEntry(user, entry, people, ways = people.length + 1) 
   ]);
   await countShares([entry.id]);
   return { share, names: open.map(d => d.person) };
-}
+});
 
 /** Check who pays something back and how much of it, by default all of it. */
 export function readClaim(user, { person, amount }, most) {
@@ -108,9 +119,8 @@ export function readClaim(user, { person, amount }, most) {
  * Someone else pays an expense back: an employer, a client, the medical aid.
  * Claiming again replaces an open claim, which comes back as `replaced`.
  */
-export async function claimEntry(user, entry, claim) {
-  if (!entry.homeTotal) throw new UserError(NO_RATE);
-  const all = await prisma.debt.findMany({ where: { receiptId: entry.id } });
+export const claimEntry = inTurn(async (user, id, claim) => {
+  const [{ debts: all, ...entry }] = await Promise.all([sharedEntry(user, id), checkRoom(user, 'debt')]);
   const isOpenClaim = d => d.isClaim && !d.settledAt;
   const { person, amount } = readClaim(user, claim, entry.type === 'expense' ? round2(entry.homeTotal - add(all.filter(d => !isOpenClaim(d)))) : 0);
   const earlier = all.find(isOpenClaim);
@@ -120,16 +130,16 @@ export async function claimEntry(user, entry, claim) {
   ]);
   await countShares([entry.id]);
   return { person, amount, replaced: earlier ? { person: earlier.person, amount: earlier.amount } : null };
-}
+});
 
 /** Take back an open claim, or the open shares of a split. Returns how many there were. */
-export async function dropShares(user, receiptId, { isClaim }) {
+export const dropShares = inTurn(async (user, receiptId, { isClaim }) => {
   const where = { userId: user.id, receiptId: String(receiptId), isClaim, settledAt: null };
   const dropped = await prisma.debt.findMany({ where });
   await prisma.debt.deleteMany({ where });
   if (dropped.length) await countShares([String(receiptId)]);
   return dropped.map(({ person, amount }) => ({ person, amount }));
-}
+});
 
 /** Who paid something back most recently, for "claim this" without a name. */
 export async function lastClaimant(user) {
@@ -204,7 +214,7 @@ function payOldest(entries, sign, paid) {
  * @returns {Promise<{ person: string, settled: number, left: number, over: number, undo: Object, transfer: Object|null }>}
  *   `over` is what was paid on top of what was open; `undo` is for reopenDebts()
  */
-export async function settleDebt(user, person, amount) {
+export const settleDebt = inTurn(async (user, person, amount) => {
   const balance = (await openDebts(user)).find(p => nameKey(p.person) === nameKey(person));
   if (!balance) throw new UserError(`There is nothing open with ${tidyName(person)}.`, { status: 404 });
   const open = Math.abs(balance.amount);
@@ -229,10 +239,10 @@ export async function settleDebt(user, person, amount) {
     undo: { ids, ...(cut && { added: added.id, cut: cut.id }) },
     transfer: await moveThroughMain(user, paid * sign, sign > 0 ? `${balance.person} paid back` : `Paid back ${balance.person}`),
   };
-}
+});
 
 /** Undo a settlement: open again what was settled, and make whole what was cut in two. */
-export async function reopenDebts(user, { ids, added, cut }) {
+export const reopenDebts = inTurn(async (user, { ids, added, cut }) => {
   await prisma.debt.updateMany({ where: { userId: user.id, id: { in: [...ids, added].filter(Boolean) } }, data: { settledAt: null } });
   const halves = added ? await prisma.debt.findMany({ where: { userId: user.id, id: { in: [added, cut] }, settledAt: null } }) : [];
   if (halves.length < 2) return;
@@ -240,11 +250,11 @@ export async function reopenDebts(user, { ids, added, cut }) {
     prisma.debt.update({ where: { id: cut }, data: { amount: add(halves) } }),
     prisma.debt.delete({ where: { id: added } }),
   ]);
-}
+});
 
-export async function deleteDebt(user, id) {
+export const deleteDebt = inTurn(async (user, id) => {
   const debt = await prisma.debt.findFirst({ where: { id: String(id), userId: user.id } });
   if (!debt) throw new UserError('That entry was not found.', { status: 404, code: 'NOT_FOUND' });
   await prisma.debt.delete({ where: { id: debt.id } });
   if (debt.receiptId) await countShares([debt.receiptId]);
-}
+});

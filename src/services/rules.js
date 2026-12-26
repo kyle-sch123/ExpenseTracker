@@ -2,6 +2,7 @@
 
 import prisma from '../db.js';
 import { findMerchant, merchantKey } from '../config/merchants.js';
+import { inTurn } from '../utils/turns.js';
 
 export async function findRule(userId, merchant) {
   const match = merchantKey(merchant);
@@ -13,7 +14,7 @@ export async function findRule(userId, merchant) {
  * Save "merchant → category". Called when someone corrects a category, so the
  * next receipt from the same shop is filed the same way.
  */
-export async function learnRule(userId, merchant, category, { isBusiness } = {}) {
+export const learnRule = inTurn(async (userId, merchant, category, { isBusiness } = {}) => {
   const match = merchantKey(merchant);
   if (!match || !category || ['manual expense', 'unknown merchant'].includes(match)) return null;
   const data = { category, merchant: findMerchant(merchant, { isName: true })?.name || merchant };
@@ -23,19 +24,19 @@ export async function learnRule(userId, merchant, category, { isBusiness } = {})
     update: data,
     create: { userId, match, ...data },
   });
-}
+});
 
 export function listRules(userId) {
   return prisma.merchantRule.findMany({ where: { userId }, orderBy: { merchant: 'asc' } });
 }
 
-export async function deleteRule(userId, id) {
+export const deleteRule = inTurn(async (userId, id) => {
   const { count } = await prisma.merchantRule.deleteMany({ where: { id, userId } });
   return count > 0;
-}
+});
 
 /** Re-file past expenses from the rule's merchant. Returns how many changed. */
-export async function applyRuleToPast(userId, rule) {
+export const applyRuleToPast = inTurn(async (userId, rule) => {
   const receipts = await prisma.receipt.findMany({
     where: { userId, type: 'expense', NOT: { category: rule.category } },
     select: { id: true, merchant: true },
@@ -44,4 +45,4 @@ export async function applyRuleToPast(userId, rule) {
   if (!ids.length) return 0;
   const { count } = await prisma.receipt.updateMany({ where: { id: { in: ids } }, data: { category: rule.category } });
   return count;
-}
+});

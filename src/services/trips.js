@@ -5,15 +5,18 @@ import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { round2 } from '../utils/money.js';
 import { fromYmd, isYmd, taxYearOf, taxYearRange, todayIn, toYmd } from '../utils/dates.js';
+import { inTurn } from '../utils/turns.js';
+import { oneLine } from '../utils/text.js';
 import { isRateKnown, ratePerKm } from '../config/tax.js';
+import { checkRoom } from './room.js';
 
-const text = (value, max = 120) => (value ? String(value).replace(/\s+/g, ' ').trim().slice(0, max) || null : null);
+const text = (value, max = 120) => oneLine(value, max) || null;
 
 const yearOf = trip => taxYearOf(toYmd(trip.date));
 // Looked up when reading, so trips from before a new rate was known get it too.
 const withRate = trip => ({ ...trip, ratePerKm: ratePerKm(yearOf(trip)) });
 
-export async function addTrip(user, input) {
+export const addTrip = inTurn(async (user, input) => {
   const date = input.date ? String(input.date).slice(0, 10) : todayIn(user.timezone);
   if (!isYmd(date)) throw new UserError('Please enter a valid date.');
   const reading = value => (value === undefined || value === null || value === '' ? null : Number(value));
@@ -21,6 +24,7 @@ export async function addTrip(user, input) {
   const to = reading(input.odometerTo);
   const km = input.km ? Number(input.km) : (from !== null && to !== null ? to - from : NaN);
   if (!(km > 0) || km > 5000) throw new UserError('Please enter the distance in kilometres.');
+  await checkRoom(user, 'trip');
   return withRate(await prisma.trip.create({
     data: {
       userId: user.id,
@@ -34,14 +38,14 @@ export async function addTrip(user, input) {
       odometerTo: to,
     },
   }));
-}
+});
 
-export async function deleteTrip(user, id) {
+export const deleteTrip = inTurn(async (user, id) => {
   const { count } = await prisma.trip.deleteMany({ where: { id: String(id), userId: user.id } });
   if (!count) throw new UserError('That trip was not found.', { status: 404, code: 'NOT_FOUND' });
-}
+});
 
-export async function recordOdometer(user, reading, date = todayIn(user.timezone)) {
+export const recordOdometer = inTurn(async (user, reading, date = todayIn(user.timezone)) => {
   const value = Number(reading);
   if (!(value > 0) || value > 5_000_000) throw new UserError('Please enter the odometer reading in kilometres.');
   if (!isYmd(date)) throw new UserError('Please enter a valid date.');
@@ -51,7 +55,7 @@ export async function recordOdometer(user, reading, date = todayIn(user.timezone
     update: { reading: value },
     create: { userId: user.id, date: day, reading: value },
   });
-}
+});
 
 /** Trips and totals for a period, with what the business part is worth. */
 export async function logbook(user, { start, end }) {

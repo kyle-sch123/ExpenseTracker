@@ -3,6 +3,7 @@
 import { settings, dashboardUrl } from '../config/settings.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import { formatDay, relativeDay } from '../utils/dates.js';
+import { cleanName } from '../utils/text.js';
 import { categoryEmoji, categoryLabel } from '../config/categories.js';
 import { accountKind } from '../services/accounts.js';
 
@@ -297,5 +298,5 @@ export const showAddress = user => (/^\d+$/.test(user.phone) ? `+${user.phone}` 
 
 export function userListText(users) {
   const icon = { active: '✅', pending: '⏳', blocked: '🚫' };
-  return `👥 *Users (${users.length})*\n\n${users.map(u => `${icon[u.status] || '•'} ${showAddress(u)}${u.name ? ` ${u.name}` : ''}${u.role === 'admin' ? ' (admin)' : ''}`).join('\n')}`;
+  return `👥 *Users (${users.length})*\n\n${users.map(u => `${icon[u.status] || '•'} ${showAddress(u)}${u.name ? ` ${cleanName(u.name)}` : ''}${u.role === 'admin' ? ' (admin)' : ''}`).join('\n')}`;
 }

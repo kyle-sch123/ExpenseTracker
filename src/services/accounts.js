@@ -8,8 +8,11 @@ import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { round2 } from '../utils/money.js';
 import { addDays, addMonths, fromYmd, isYmd, nearestMonthDay, toYmd, todayIn } from '../utils/dates.js';
+import { forget, inTurn, remember } from '../utils/turns.js';
+import { oneLine } from '../utils/text.js';
 import { normalizeMerchant } from '../config/merchants.js';
 import { matchPayments, undoPayments } from './recurring.js';
+import { checkRoom } from './room.js';
 
 // `owed`: a balance below zero is normal, so "3500" means 3500 to pay back.
 export const ACCOUNT_KINDS = [
@@ -51,7 +54,9 @@ function readAmount(value) {
 // ── Which account? ───────────────────────────────────────────────────────────
 
 /** Someone's accounts without their current balance, the main one first. */
-export const ownAccounts = user => prisma.account.findMany({ where: { userId: user.id }, orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }] });
+export const ownAccounts = user => remember(`accounts:${user.id}`, () => prisma.account.findMany({
+  where: { userId: user.id }, orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
+}));
 
 /** The account that a way of paying belongs to, or null. */
 export function accountFor(accounts, paymentMethod) {
@@ -63,9 +68,8 @@ export function accountFor(accounts, paymentMethod) {
  * The account for a new or changed entry.
  * @param {string|null} [accountId] - the one they chose; null for none; undefined to go by the payment method
  */
-export async function chooseAccount(user, { accountId, paymentMethod }) {
+export function chooseAccount(accounts, { accountId, paymentMethod }) {
   if (accountId === null || accountId === '') return null;
-  const accounts = await ownAccounts(user);
   if (accountId === undefined) return accountFor(accounts, paymentMethod)?.id || null;
   const chosen = accounts.find(a => a.id === accountId);
   if (!chosen) throw notFound();
@@ -73,8 +77,7 @@ export async function chooseAccount(user, { accountId, paymentMethod }) {
 }
 
 /** Where an entry belongs after its payment method changed. An account they picked themselves stays. */
-export async function followPayment(user, before, paymentMethod) {
-  const accounts = await ownAccounts(user);
+export function followPayment(accounts, before, paymentMethod) {
   const wasAutomatic = (accountFor(accounts, before.paymentMethod)?.id || null) === before.accountId;
   const meant = accounts.find(a => a.payments.includes(paymentMethod));
   if (!wasAutomatic) return meant?.id || before.accountId;
@@ -207,12 +210,12 @@ async function readAccount(user, input, accounts, before) {
     if (!ACCOUNT_KINDS.some(k => k.key === data.kind)) throw new UserError('Please choose what kind of account it is.');
   }
   if (input.name !== undefined || !before) {
-    data.name = String(input.name || '').replace(/\s+/g, ' ').trim().slice(0, 40) || (before ? '' : accountKind(data.kind).label);
+    data.name = oneLine(input.name, 40) || (before ? '' : accountKind(data.kind).label);
     if (!data.name) throw new UserError('Please give the account a name.');
     if (accounts.some(a => a.id !== before?.id && a.name.toLowerCase() === data.name.toLowerCase())) throw new UserError(`You already have an account called ${data.name}.`, { status: 409 });
   }
   if (input.payments !== undefined) {
-    data.payments = [...new Set((Array.isArray(input.payments) ? input.payments : []).map(p => String(p).trim().slice(0, 40)).filter(Boolean))].slice(0, 20);
+    data.payments = [...new Set((Array.isArray(input.payments) ? input.payments : []).map(p => oneLine(p, 40)).filter(Boolean))].slice(0, 20);
   } else if (!before) {
     const taken = accounts.flatMap(a => a.payments);
     data.payments = (accountKind(data.kind).payments || []).filter(p => !taken.includes(p));
@@ -244,7 +247,7 @@ const keepUnique = (user, { id, isMain, payments }) => [
 const said = (user, balance) => ({ balance, balanceAt: new Date(), balanceDay: fromYmd(todayIn(user.timezone)) });
 
 /** @param {{ name?, kind?, balance?, payments?, isMain?, interest?, monthly?, creditLimit?, statementDay?, dueDay? }} input */
-export async function createAccount(user, input) {
+export const createAccount = inTurn(async (user, input) => {
   const accounts = await ownAccounts(user);
   if (accounts.length >= MAX_ACCOUNTS) throw new UserError(`You can keep up to ${MAX_ACCOUNTS} accounts.`);
   const data = await readAccount(user, input, accounts, null);
@@ -253,11 +256,12 @@ export async function createAccount(user, input) {
   const isMain = input.isMain ?? (EVERYDAY.includes(data.kind) && (!main || (data.kind === 'bank' && main.kind !== 'bank')));
   const account = await prisma.account.create({ data: { ...data, isMain: Boolean(isMain), ...said(user, readAmount(input.balance ?? 0)), userId: user.id } });
   await prisma.$transaction(keepUnique(user, account));
+  forget();
   return account;
-}
+});
 
 /** Change its name, kind or use. A new balance goes through setBalance(). */
-export async function updateAccount(user, id, input) {
+export const updateAccount = inTurn(async (user, id, input) => {
   const accounts = await ownAccounts(user);
   const before = accounts.find(a => a.id === String(id));
   if (!before) throw notFound();
@@ -267,31 +271,34 @@ export async function updateAccount(user, id, input) {
     prisma.account.update({ where: { id: before.id }, data }),
     ...keepUnique(user, { id: before.id, ...data }),
   ]);
+  forget();
   return account;
-}
+});
 
 /**
  * Say what an account holds right now.
  * @returns {Promise<{ account: Object, before: Object, expected: number, difference: number }>}
  *   `difference` is what must have come in or gone out without being logged
  */
-export async function setBalance(user, id, balance) {
+export const setBalance = inTurn(async (user, id, balance) => {
   const amount = readAmount(balance);
   const before = (await listAccounts(user)).find(a => a.id === String(id));
   if (!before) throw notFound();
   const account = await prisma.account.update({ where: { id: before.id }, data: said(user, amount) });
+  forget();
   return { account: { ...account, moved: 0, current: account.balance }, before, expected: before.current, difference: round2(amount - before.current) };
-}
+});
 
 /** Undo setBalance(). */
-export async function restoreBalance(user, { id, balance, balanceAt, balanceDay }) {
+export const restoreBalance = inTurn(async (user, { id, balance, balanceAt, balanceDay }) => {
   const { count } = await prisma.account.updateMany({ where: { id, userId: user.id }, data: { balance, balanceAt: new Date(balanceAt), balanceDay: new Date(balanceDay) } });
   if (!count) throw notFound();
+  forget();
   return (await listAccounts(user)).find(a => a.id === id);
-}
+});
 
 /** Entries stay; they just no longer belong to an account. */
-export async function deleteAccount(user, id) {
+export const deleteAccount = inTurn(async (user, id) => {
   const accounts = await ownAccounts(user);
   const account = accounts.find(a => a.id === String(id));
   if (!account) throw notFound();
@@ -301,8 +308,9 @@ export async function deleteAccount(user, id) {
     prisma.transfer.deleteMany({ where: { userId: user.id, fromId: null, toId: null } }),
     ...(heir ? [prisma.account.update({ where: { id: heir.id }, data: { isMain: true } })] : []),
   ]);
+  forget();
   return account;
-}
+});
 
 // ── Transfers ────────────────────────────────────────────────────────────────
 
@@ -316,10 +324,10 @@ export const payoffsIn = (transfers, accounts) => new Map(transfers.map(t => [t,
  *   `from` and `to` are account ids; leave one out for money that came from or went to somewhere else
  * @returns {Promise<Object>} the transfer, and in `bill` what it did to the bill of a card it paid off
  */
-export async function addTransfer(user, { from, to, amount, date, note }) {
+export const addTransfer = inTurn(async (user, { from, to, amount, date, note }) => {
   const value = readAmount(amount);
   if (!(value > 0)) throw new UserError('Please enter how much moved.');
-  const accounts = await ownAccounts(user);
+  const [accounts] = await Promise.all([ownAccounts(user), checkRoom(user, 'transfer')]);
   const own = id => {
     if (!id) return null;
     const account = accounts.find(a => a.id === String(id));
@@ -333,23 +341,23 @@ export async function addTransfer(user, { from, to, amount, date, note }) {
   if (!isYmd(day) || day < '1990-01-01' || day > '2100-01-01') throw new UserError('Please enter a valid date.');
   const data = {
     userId: user.id, fromId: source?.id || null, toId: target?.id || null, amount: value, date: fromYmd(day),
-    note: note ? String(note).replace(/\s+/g, ' ').trim().slice(0, 200) || null : null,
+    note: oneLine(note, 200) || null,
   };
   const { updates, bills } = await matchPayments(user, [], payoffsIn([data], accounts));
   const [transfer] = await prisma.$transaction([prisma.transfer.create({ data, include: { from: true, to: true } }), ...updates]);
   return { ...transfer, bill: bills[0] || null };
-}
+});
 
 export const listTransfers = (user, { take = 50 } = {}) => prisma.transfer.findMany({
   where: { userId: user.id }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }], take, include: { from: { select: { name: true } }, to: { select: { name: true } } },
 });
 
-export async function deleteTransfer(user, id) {
+export const deleteTransfer = inTurn(async (user, id) => {
   const transfer = await prisma.transfer.findFirst({ where: { id: String(id), userId: user.id }, include: { from: true, to: true } });
   if (!transfer) throw new UserError('That transfer was not found.', { status: 404, code: 'NOT_FOUND' });
   await prisma.$transaction([...await undoPayments([transfer]), prisma.transfer.delete({ where: { id: transfer.id } })]);
   return transfer;
-}
+});
 
 /** Money paid back or lent goes through the main account, if there is one. Positive: it came in. */
 export async function moveThroughMain(user, amount, note) {

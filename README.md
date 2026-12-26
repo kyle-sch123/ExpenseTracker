@@ -137,7 +137,7 @@ In a household everyone sees what the others share, but only the person who logg
 | | Limit | Good to know |
 |---|---|---|
 | Render | 750 hours a month for **all** free services together | Enough to keep one awake. With a second one awake too, both stop before the month ends. |
-| Supabase | Two active free projects per person | A paused one can be restored for a while. |
+| Supabase | Two active free projects per person | A paused one can be restored for up to a year. |
 | WhatsApp | 1,000 free replies a month | One message per answer. Reminders stop at 90%, answers at 100%, and everything you send is still saved. `MAX_WHATSAPP_MESSAGES_PER_MONTH` changes that; more than 1,000 costs money. |
 | Gemini | A number of requests per day | Short messages never use it. `MAX_RECEIPTS_PER_DAY` and `MAX_AI_MESSAGES_PER_DAY` limit each person, `MAX_AI_CALLS_PER_DAY` everyone together. |
 
