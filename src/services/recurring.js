@@ -7,6 +7,7 @@ import { round2 } from '../utils/money.js';
 import { addDays, addMonths, diffDays, fromYmd, isYmd, toYmd, todayIn } from '../utils/dates.js';
 import { findMerchant, merchantKey } from '../config/merchants.js';
 import { isIncomeCategory } from '../config/categories.js';
+import { isValidCategory } from './categories.js';
 
 export const FREQUENCIES = ['weekly', 'monthly', 'yearly'];
 
@@ -27,7 +28,7 @@ export function monthlyCost({ amount, frequency }) {
   return amount;
 }
 
-function clean(input, before = {}) {
+async function clean(user, input, before = {}) {
   const data = {};
   const has = key => input[key] !== undefined;
   if (has('merchant')) {
@@ -50,7 +51,11 @@ function clean(input, before = {}) {
     data.anchorDay = Number(input.anchorDay) || Number(ymd.slice(8));
   }
   if (has('type')) data.type = input.type === 'income' ? 'income' : 'expense';
-  if (has('category')) data.category = String(input.category || 'other');
+  if (has('category')) data.category = await isValidCategory(user.id, input.category) ? String(input.category) : 'other';
+  if (has('currency') && input.currency) {
+    data.currency = String(input.currency).toUpperCase();
+    if (!/^[A-Z]{3}$/.test(data.currency)) throw new UserError('Please use a three-letter currency code, such as USD.');
+  }
   if (has('paymentMethod')) data.paymentMethod = input.paymentMethod ? String(input.paymentMethod).slice(0, 40) : null;
   if (has('autoLog')) data.autoLog = Boolean(input.autoLog);
   if (has('active')) data.active = Boolean(input.active);
@@ -67,19 +72,18 @@ function clean(input, before = {}) {
 
 /** Add a bill, or update the one with the same name. `earlier` is how that one was. */
 export async function createRecurring(user, input) {
-  const data = clean({ type: 'expense', frequency: 'monthly', ...input });
+  const data = await clean(user, { type: 'expense', frequency: 'monthly', ...input });
   if (!data.merchant || !data.amount) throw new UserError('A bill needs a name and an amount.');
   if (!input.category && data.type === 'expense') data.category = findMerchant(data.merchant, { isName: true })?.category || 'other';
   const existing = (await prisma.recurring.findMany({ where: { userId: user.id, type: data.type } }))
     .find(r => merchantKey(r.merchant) === merchantKey(data.merchant));
-  const currency = input.currency || existing?.currency || user.currency;
   if (existing) {
-    const bill = await prisma.recurring.update({ where: { id: existing.id }, data: { active: true, ...data, currency } });
+    const bill = await prisma.recurring.update({ where: { id: existing.id }, data: { active: true, ...data } });
     return { ...bill, earlier: existing };
   }
   const today = todayIn(user.timezone);
   return {
-    ...await prisma.recurring.create({ data: { nextDue: fromYmd(today), anchorDay: Number(today.slice(8)), ...data, currency, userId: user.id } }),
+    ...await prisma.recurring.create({ data: { nextDue: fromYmd(today), anchorDay: Number(today.slice(8)), currency: user.currency, ...data, userId: user.id } }),
     earlier: null,
   };
 }
@@ -99,7 +103,7 @@ export async function ownRecurring(user, id) {
 
 export async function updateRecurring(user, id, input) {
   const before = await ownRecurring(user, id);
-  return prisma.recurring.update({ where: { id: before.id }, data: clean(input, before) });
+  return prisma.recurring.update({ where: { id: before.id }, data: await clean(user, input, before) });
 }
 
 export async function deleteRecurring(user, id) {

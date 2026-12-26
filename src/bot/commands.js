@@ -265,7 +265,7 @@ async function addBill(ctx, text) {
 export async function payBills(ctx, bills, { amount, date = ctx.today } = {}) {
   await saveEntries(ctx, bills.map(bill => ({
     type: bill.type, amount: amount ?? bill.amount, currency: bill.currency, merchant: bill.merchant,
-    category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date,
+    category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date, bill,
   })));
 }
 
@@ -276,6 +276,9 @@ async function paid(ctx, text) {
   const name = clean(amount ? amount.rest : rest).replace(/^(?:the|my|for)\s+|\s+(?:bill|debit order|subscription|for|of)$/gi, '');
   const bill = name && await findRecurring(ctx.user, name);
   if (!bill || merchantKey(bill.merchant) !== merchantKey(name)) return false;
+  if (!amount && bill.lastPaidAt && toYmd(bill.lastPaidAt) === (date || ctx.today)) {
+    return ctx.reply(`👍 You already logged ${bill.merchant} for ${relativeDay(bill.lastPaidAt, ctx.today, { inline: true })}. Send *paid ${bill.merchant.toLowerCase()} ${bill.amount}* to log it again.`);
+  }
   return payBills(ctx, [bill], { amount: amount?.amount, date: date || ctx.today });
 }
 
@@ -436,7 +439,7 @@ export function parseTrip(input, today) {
   if (!km) return null;
   let text = clean(`${rest.slice(0, km.index)} ${rest.slice(km.index + km[0].length)}`).replace(/\s{2,}/g, ' ');
   const isBusiness = !/\b(?:private|personal)\b/i.test(text);
-  text = text.replace(/\b(?:private|personal|business|work|trip|drive)\b/gi, ' ').replace(/\s{2,}/g, ' ').trim();
+  text = text.replace(/\b(?:private|personal|business|work|trip|drive|drove|travell?ed)\b/gi, ' ').replace(/\s{2,}/g, ' ').trim();
   const trip = { km: Number(km[1].replace(',', '.')), date: date || today, isBusiness };
   const route = text.match(/^(?:from\s+(.+?)\s+)?to\s+(.+?)(?:\s+(?:for|because|re|about)\s+(.+)|\s*[:,-]\s*(.+))?$/i);
   if (route) {
@@ -684,7 +687,7 @@ const COMMANDS = [
   [/^split\s+(.*\d.*?)\s+(?:with|between me and|between)\s+(.+)$/i, (ctx, m) => (/^\d{1,2}\s*ways?$/i.test(m[1]) ? false : splitNew(ctx, m[1], m[2]))],
   [/^(.*\d.*?)\s+split\s+with\s+(.+)$/i, (ctx, m) => splitNew(ctx, m[1], m[2])],
 
-  [/^(?:trip|drove|drive|travell?ed)\s*:?\s+(.+)$/i, (ctx, m) => trip(ctx, m[1])],
+  [/^((?:(?:private|personal|business|work)\s+)?(?:trip|drove|drive|travell?ed)\s*:?\s+.+)$/i, (ctx, m) => trip(ctx, m[1])],
   [/^(\d+(?:[.,]\d+)?\s*km\b.*)$/i, (ctx, m) => trip(ctx, m[1])],
   [/^(?:trips|logbook|log ?book|mileage|travel logbook)$/i, showLogbook],
   [/^odo(?:meter)?\s*(?:is|reading)?\s*:?\s*([\d\s.,]+)(?:\s*km)?(?:\s+(?:on\s+)?(.+))?$/i, async (ctx, m) => {

@@ -25,11 +25,13 @@ const earning = entries => entries.filter(e => e.type === 'income');
 /** VAT in the user's currency. */
 const vatOf = e => (e.tax || 0) * (e.fxRate || 1);
 
+// Prisma passes % and _ on as wildcards, so they are escaped here.
+const like = text => ({ contains: String(text).replace(/[\\%_]/g, '\\$&'), mode: 'insensitive' });
+
 /** Filters shared by the dashboard, the exports and chat questions. */
 export function buildWhere(user, filters = {}) {
   const { start, end, view, type, category, merchant, item, search, paymentMethod, tag, business, review, member, source } = filters;
   const and = [visibleTo(user, view)];
-  const like = text => ({ contains: String(text), mode: 'insensitive' });
   if (start || end) and.push({ date: { ...(start && { gte: start }), ...(end && { lt: end }) } });
   if (type) and.push({ type });
   if (category) and.push({ category: Array.isArray(category) ? { in: category } : category });
@@ -239,7 +241,7 @@ export async function insights(user, { today, view }) {
 /** What a product cost at each shop over time, from slip lines. */
 export async function priceHistory(user, item) {
   const lines = await prisma.receiptItem.findMany({
-    where: { name: { contains: String(item), mode: 'insensitive' }, total: { gt: 0 }, receipt: { ...visibleTo(user), type: 'expense' } },
+    where: { name: like(item), total: { gt: 0 }, receipt: { ...visibleTo(user), type: 'expense' } },
     include: { receipt: { select: { merchant: true, date: true, currency: true } } },
     orderBy: { receipt: { date: 'desc' } },
     take: 200,

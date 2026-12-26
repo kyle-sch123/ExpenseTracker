@@ -117,10 +117,11 @@ async function askGemini(ctx, text) {
 async function useInterpretation(ctx, read, source) {
   const entries = read.entries.filter(e => Number.isFinite(Number(e.amount)) && Number(e.amount) !== 0);
   if (entries.length) {
-    await saveEntries(ctx, entries.map(({ payment_method: paymentMethod, repeats, ...e }) => ({
-      ...e, merchant: e.merchant || e.note, paymentMethod, date: e.date && e.date <= ctx.today ? e.date : ctx.today,
-      ...(repeats && repeats !== 'none' && {
-        recurring: { frequency: repeats, ...(e.date > ctx.today && { date: e.date, day: Number(e.date.slice(8)) }) },
+    await saveEntries(ctx, entries.map(e => ({
+      type: e.type, amount: e.amount, currency: e.currency, merchant: e.merchant || e.note, category: e.category,
+      note: e.merchant ? e.note : null, paymentMethod: e.payment_method, date: e.date && e.date <= ctx.today ? e.date : ctx.today,
+      ...(e.repeats && e.repeats !== 'none' && {
+        recurring: { frequency: e.repeats, ...(e.date > ctx.today && { date: e.date, day: Number(e.date.slice(8)) }) },
       }),
     })), { source });
     return true;

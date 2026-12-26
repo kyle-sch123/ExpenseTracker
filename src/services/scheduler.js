@@ -12,7 +12,7 @@ import { budgetStatus, describeBudget } from './budgets.js';
 import { customCategories } from './categories.js';
 import { createEntry, repairExchangeRates } from './expenses.js';
 import { deliverNotices, queueNotice } from './notifications.js';
-import { dueBetween, listRecurring, suggestRecurring } from './recurring.js';
+import { dueBetween, listRecurring, ownRecurring, suggestRecurring } from './recurring.js';
 
 const MORNING = 7;
 const SUMMARY_HOUR = 8;
@@ -40,11 +40,12 @@ export async function remindBills(user, today) {
   const bills = await listRecurring(user);
 
   // Bills that log themselves, including days the service was down.
-  for (const { bill, date } of dueBetween(bills.filter(b => b.autoLog), addDays(today, -30), addDays(today, 1))) {
+  for (const { bill: { id }, date } of dueBetween(bills.filter(b => b.autoLog), addDays(today, -30), addDays(today, 1))) {
+    const bill = await ownRecurring(user, id); // the payment before this one changed it
     const { entry } = await createEntry(user, {
       type: bill.type, amount: bill.amount, currency: bill.currency, merchant: bill.merchant,
       category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date,
-    }, { source: 'recurring', today });
+    }, { source: 'recurring', today, bill });
     await queueNotice(user, {
       kind: 'bill', dedupeKey: `logged:${bill.id}:${date}`, expiresAt: fromYmd(addDays(today, 7)),
       body: `🔁 Logged ${entry.merchant}: ${formatMoney(entry.total, entry.currency)}`,
@@ -194,54 +195,60 @@ export async function cleanUp(now = new Date()) {
 
 // ── Entry point ──────────────────────────────────────────────────────────────
 
-let running = false;
-
-/** Do whatever is due now. Safe to call as often as you like. */
-export async function runDueJobs(now = new Date()) {
-  if (running) return;
-  running = true;
-  try {
-    await once(`daily:${toYmd(now)}`, async () => {
-      await cleanUp(now);
-      await repairExchangeRates();
+async function runFor(user, now) {
+  const today = todayIn(user.timezone, now);
+  const hour = hourIn(user.timezone, now);
+  if (hour >= MORNING) {
+    await once(`day:${user.id}:${today}`, async () => {
+      await remindBills(user, today);
+      await remindDates(user, today);
     });
-    const users = await prisma.user.findMany({ where: { status: 'active' } });
-    for (const user of users) {
-      const today = todayIn(user.timezone, now);
-      const hour = hourIn(user.timezone, now);
-      if (hour >= MORNING) {
-        await once(`day:${user.id}:${today}`, async () => {
-          await remindBills(user, today);
-          await remindDates(user, today);
-        });
-      }
-      const monday = weekStart(today);
-      // Until Wednesday, in case the service was down on Monday.
-      if (user.summaries && (today > monday || hour >= SUMMARY_HOUR) && today <= addDays(monday, 2)) {
-        await once(`week:${user.id}:${monday}`, async () => {
-          const body = await weeklySummary(user, today);
-          if (body) await queueNotice(user, { kind: 'weekly', dedupeKey: `weekly:${monday}`, body, expiresAt: fromYmd(addDays(monday, 6)) });
-          await offerRecurring(user, today);
-        });
-      }
-      if (user.summaries && Number(today.slice(8)) <= 3 && hour >= SUMMARY_HOUR) {
-        await once(`month:${user.id}:${today.slice(0, 7)}`, async () => {
-          const body = await monthlySummary(user, today);
-          if (body) await queueNotice(user, { kind: 'monthly', dedupeKey: `monthly:${today.slice(0, 7)}`, body, expiresAt: fromYmd(`${today.slice(0, 7)}-15`) });
-        });
-      }
-      await deliverNotices(user, { now });
-    }
-  } catch (err) {
-    console.error('[Jobs] Run failed:', err.message);
-  } finally {
-    running = false;
+  }
+  const monday = weekStart(today);
+  // Until Wednesday, in case the service was down on Monday.
+  if (user.summaries && (today > monday || hour >= SUMMARY_HOUR) && today <= addDays(monday, 2)) {
+    await once(`week:${user.id}:${monday}`, async () => {
+      const body = await weeklySummary(user, today);
+      if (body) await queueNotice(user, { kind: 'weekly', dedupeKey: `weekly:${monday}`, body, expiresAt: fromYmd(addDays(monday, 6)) });
+      await offerRecurring(user, today);
+    });
+  }
+  if (user.summaries && Number(today.slice(8)) <= 3 && hour >= SUMMARY_HOUR) {
+    await once(`month:${user.id}:${today.slice(0, 7)}`, async () => {
+      const body = await monthlySummary(user, today);
+      if (body) await queueNotice(user, { kind: 'monthly', dedupeKey: `monthly:${today.slice(0, 7)}`, body, expiresAt: fromYmd(`${today.slice(0, 7)}-15`) });
+    });
+  }
+  await deliverNotices(user, { now });
+}
+
+async function runAll(now) {
+  await once(`daily:${toYmd(now)}`, async () => {
+    await cleanUp(now);
+    await repairExchangeRates();
+  });
+  for (const user of await prisma.user.findMany({ where: { status: 'active' } })) {
+    // One person's trouble is not everyone's.
+    await runFor(user, now).catch(err => console.error(`[Jobs] ${user.id} failed:`, err.message));
   }
 }
 
+let running = null;
+
+/** Do whatever is due now. Safe to call as often as you like: a call during a run joins it. */
+export function runDueJobs(now = new Date()) {
+  running ||= runAll(now)
+    .catch(err => console.error('[Jobs] Run failed:', err.message))
+    .finally(() => { running = null; });
+  return running;
+}
+
+/** The run that is going on, if any, to wait for before stopping. */
+export const currentRun = () => running;
+
 /** Run jobs every few minutes for as long as the service is up. */
 export function startScheduler() {
-  const timer = setInterval(runDueJobs, Math.max(1, settings.keepAliveMinutes || 5) * 60_000);
+  const timer = setInterval(() => runDueJobs(), Math.max(1, settings.keepAliveMinutes || 5) * 60_000);
   timer.unref();
   return () => clearInterval(timer);
 }

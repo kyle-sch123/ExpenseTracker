@@ -58,7 +58,7 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
 
   const batchId = nanoid(12);
   const results = [];
-  for (const e of single) results.push(await createEntry(user, e, { source, batchId, today }));
+  for (const { bill, ...e } of single) results.push(await createEntry(user, e, { source, batchId, today, bill }));
   const saved = results.map(r => r.entry);
   const notes = [...results.map(r => billNote(r.bill, today)), ...new Set(results.flatMap(r => r.alerts)), ...billNotes];
 

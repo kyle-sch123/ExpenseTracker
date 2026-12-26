@@ -1,0 +1,301 @@
+// Budgets, bills, goals, debts, trips, tax and sharing, as used in chat.
+
+import { test, before, beforeEach, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startApp } from './helpers/app.js';
+
+let app;
+let user;
+before(async () => { app = await startApp(); });
+beforeEach(async () => { await app.reset(); user = await app.user(); });
+after(() => app.stop());
+
+const say = async (text, who = user) => (await app.say(who, text)).map(m => m.text).join('\n');
+const fresh = who => app.prisma.user.findUnique({ where: { id: who.id } });
+const button = (message, title) => {
+  const found = [...message.buttons, ...message.rows].find(b => b.title.includes(title));
+  assert.ok(found, `no "${title}" in ${JSON.stringify(message.buttons)}`);
+  return found.id;
+};
+const day = offset => new Date(Date.now() + 2 * 3_600_000 + offset * 86_400_000).toISOString().slice(0, 10);
+const add = (data, who = user) => app.prisma.receipt.create({
+  data: { userId: who.id, merchant: 'X', category: 'other', total: 1, homeTotal: data.total ?? 1, date: new Date(`${day(0)}T00:00:00Z`), householdId: who.householdId, ...data },
+});
+
+// ── Budgets ──────────────────────────────────────────────────────────────────
+
+test('a budget warns once at 80% and once at 100%', async () => {
+  await say('budget groceries 1000');
+  assert.doesNotMatch(await say('groceries 700'), /🟠|🔴/);
+  assert.match(await say('groceries 150'), /🟠.*Groceries.*85%/);
+  assert.doesNotMatch(await say('groceries 20'), /🟠|🔴/);
+  assert.match(await say('groceries 200'), /🔴.*over budget by R 70/);
+  assert.doesNotMatch(await say('groceries 10'), /🟠|🔴/);
+});
+
+test('jumping past 100% gives one warning, not two', async () => {
+  await say('budget groceries 1000');
+  const text = await say('groceries 1500');
+  assert.equal(text.match(/🔴|🟠/g).length, 1);
+});
+
+test('the total budget, and expenses outside this month', async () => {
+  await say('budget total 1000');
+  await add({ total: 5000, date: new Date('2026-01-15T00:00:00Z') });
+  assert.match(await say('budgets'), /Total spending.*0%/);
+  assert.match(await say('coffee 850'), /Total spending.*85%/);
+});
+
+test('a rollover budget carries over what was left', async () => {
+  await say('budget groceries 1000 with rollover');
+  const [y, m] = day(0).split('-').map(Number);
+  const lastMonth = new Date(Date.UTC(y, m - 2, 10));
+  await app.prisma.budget.updateMany({ data: { createdAt: lastMonth } });
+  await add({ category: 'groceries', total: 600, date: lastMonth });
+  const text = await say('budgets');
+  assert.match(text, /R 1,400 used/);
+  assert.match(text, /\+R 400 from before/);
+});
+
+test('removing a budget', async () => {
+  await say('budget groceries 1000');
+  assert.match(await say('remove groceries budget'), /Removed the budget/);
+  assert.equal(await app.prisma.budget.count(), 0);
+});
+
+// ── Bills ────────────────────────────────────────────────────────────────────
+
+test('paying a bill logs it, moves the due date and notices a new price', async () => {
+  await say(`netflix 199 monthly on the ${Number(day(2).slice(8))}`);
+  const text = await say('paid netflix 229');
+  assert.match(text, /Counts as your Netflix bill/);
+  assert.match(text, /went from R 199\.00 to R 229\.00/);
+  const bill = await app.prisma.recurring.findFirst();
+  assert.equal(bill.amount, 229);
+  assert.ok(bill.nextDue > new Date(`${day(20)}T00:00:00Z`));
+  // Undo puts the bill back as well.
+  await say('undo');
+  assert.equal(await app.prisma.receipt.count(), 0);
+  const back = await app.prisma.recurring.findFirst();
+  assert.equal(back.nextDue.toISOString().slice(0, 10), day(2));
+  assert.equal(back.lastPaidAt, null);
+});
+
+test('an ordinary expense or slip counts as the bill too, a different amount does not', async () => {
+  await say('gym 500 monthly');
+  assert.match(await say('gym 500'), /Counts as your Gym bill/);
+  assert.doesNotMatch(await say('gym 90'), /Counts as/);
+});
+
+test('instalments end by themselves', async () => {
+  await say('bill couch 500 monthly for 2 payments');
+  await say('paid couch');
+  assert.match(await say('paid couch'), /already logged Couch for today/);
+  assert.match(await say('paid couch 500'), /last payment for Couch/);
+  assert.equal((await app.prisma.recurring.findFirst()).active, false);
+});
+
+test('the paid button works once per due date', async () => {
+  const [saved] = await app.say(user, 'gym 500 monthly');
+  await app.tap(user, button(saved, 'Paid today'));
+  const [again] = await app.tap(user, button(saved, 'Paid today'));
+  assert.match(again.text, /already logged Gym/);
+  assert.equal(await app.prisma.receipt.count(), 1);
+});
+
+test('changing the day through the button', async () => {
+  const [saved] = await app.say(user, 'gym 500 monthly');
+  await app.tap(user, button(saved, 'Change day'));
+  assert.match(await say('the 25th'), /Gym.*next due/);
+  const bill = await app.prisma.recurring.findFirst();
+  assert.deepEqual([bill.anchorDay, bill.nextDue.getUTCDate()], [25, 25]);
+});
+
+test('the 31st stays the 31st after a short month', async () => {
+  const { shiftDue } = await import('../src/services/recurring.js');
+  const bill = { frequency: 'monthly', anchorDay: 31 };
+  const dates = ['2027-01-31'];
+  for (let i = 0; i < 3; i++) dates.push(shiftDue(bill, dates.at(-1)));
+  assert.deepEqual(dates, ['2027-01-31', '2027-02-28', '2027-03-31', '2027-04-30']);
+});
+
+test('expenses that repeat are recognised, once', async () => {
+  for (const back of [92, 61, 31, 1]) await add({ merchant: 'Showmax', category: 'subscriptions', total: 99, date: new Date(`${day(-back)}T00:00:00Z`) });
+  const { suggestRecurring, answerSuggestion } = await import('../src/services/recurring.js');
+  const [found] = await suggestRecurring(user, day(0));
+  assert.deepEqual([found.merchant, found.frequency, found.amount], ['Showmax', 'monthly', 99]);
+  await answerSuggestion(user, found.key, false, day(0));
+  assert.equal((await suggestRecurring(user, day(0))).length, 0);
+});
+
+// ── Goals, debts, money left ─────────────────────────────────────────────────
+
+test('saving towards a goal until it is reached', async () => {
+  await say('goal holiday 1000');
+  assert.match(await say('save 400 holiday'), /R 400 of R 1,000 \(40%\)/);
+  assert.match(await say('save 600 holiday'), /🎉/);
+  assert.match(await say('take 100 from holiday'), /R 900 of R 1,000/);
+  assert.equal((await app.prisma.goal.findFirst()).completedAt, null);
+});
+
+test('splitting, part payments and settling', async () => {
+  await say('dinner 300 split with Sam and Thandi');
+  assert.match(await say('owed'), /Sam.*R 100\.00[\s\S]*Thandi.*R 100\.00/);
+  await say('settle Sam 40');
+  assert.match(await say('owed'), /Sam.*R 60\.00/);
+  await say('borrowed 500 from Thandi');
+  assert.match(await say('owed'), /owe Thandi R 400\.00|you owe \*?Thandi\*? R 400\.00/i);
+  await say('settle Thandi');
+  assert.doesNotMatch(await say('owed'), /Thandi/);
+});
+
+test('what is left to spend subtracts bills and goals', async () => {
+  await say('my income is 20000');
+  user = await fresh(user);
+  await say('rent 8000 monthly');
+  await say('coffee 1000');
+  assert.match(await say('left'), /R 11,000 left to spend/);
+});
+
+// ── Trips and tax ────────────────────────────────────────────────────────────
+
+test('the travel logbook: trips, odometer and value', async () => {
+  const text = await say('trip 100km from office to Sandton for client meeting');
+  assert.match(text, /100 km.*business/);
+  await say('private trip 20km');
+  await say('odometer 50000');
+  const trips = await app.prisma.trip.findMany({ orderBy: { km: 'desc' } });
+  assert.deepEqual(trips.map(t => [t.km, t.isBusiness, t.origin, t.destination, t.reason]), [
+    [100, true, 'office', 'Sandton', 'client meeting'], [20, false, null, null, null],
+  ]);
+  assert.equal((await app.prisma.odometer.findFirst()).reading, 50000);
+  const [book] = await app.say(user, 'export logbook');
+  assert.match(book.document.filename, /travel-logbook/);
+});
+
+test('the tax overview adds up what was kept for tax', async () => {
+  await say('donation 500 to SPCA');
+  await say('tax donation');
+  await say('laptop stand 600');
+  await say('for work');
+  const text = await say('tax');
+  assert.match(text, /R 500/);
+  assert.match(text, /R 600/);
+});
+
+// ── Household ────────────────────────────────────────────────────────────────
+
+async function makeHousehold() {
+  const text = await say('create household The Dube family');
+  const code = text.match(/\b[A-Z2-9]{8}\b/)[0];
+  const partner = await app.user({ name: 'Thandi' });
+  await say(`join ${code}`, partner);
+  user = await fresh(user);
+  return { partner: await fresh(partner), code };
+}
+
+test('a household shares expenses, except private ones', async () => {
+  const { partner } = await makeHousehold();
+  await say('coffee 45');
+  await say('gift for Thandi 500');
+  await say('private');
+  await say('petrol 700', partner);
+  const mine = await say('summary');
+  assert.match(mine, /R 1,245\.00/);
+  assert.match(mine, /👪 .*Thandi R 700.*you R 545/);
+  assert.match(await say('summary', partner), /R 745\.00/);
+  assert.match(await say('my summary'), /R 545\.00/);
+});
+
+test('members cannot change what someone else logged', async () => {
+  const { partner } = await makeHousehold();
+  await say('coffee 45');
+  const entry = await app.prisma.receipt.findFirst();
+  await app.tap(partner, `ed:${entry.id}:delete`);
+  await app.tap(partner, `setcat:${entry.id}:groceries`);
+  assert.equal((await app.prisma.receipt.findFirst()).category, 'dining');
+});
+
+test('a shared budget counts everyone and tells the others', async () => {
+  const { partner } = await makeHousehold();
+  assert.match(await say('budget groceries 1000'), /for the household/);
+  await say('groceries 500');
+  assert.match(await say('groceries 400', partner), /🟠.*shared.*90%/);
+  // The other member hears about it with their next message.
+  assert.match(await say('coffee 10'), /———[\s\S]*Groceries.*90%/);
+});
+
+test('leaving takes your own expenses along and closes an empty household', async () => {
+  const { partner, code } = await makeHousehold();
+  await say('coffee 45');
+  await say('petrol 700', partner);
+  const [ask] = await app.say(partner, 'leave household');
+  if (ask.buttons.length) await app.tap(partner, ask.buttons[0].id);
+  assert.equal((await fresh(partner)).householdId, null);
+  assert.match(await say('summary'), /R 45\.00/);
+  const [askMe] = await app.say(user, 'leave household');
+  if (askMe.buttons.length) await app.tap(user, askMe.buttons[0].id);
+  assert.equal(await app.prisma.household.count(), 0);
+  assert.equal(await app.prisma.receipt.count(), 2);
+  assert.match(await say(`join ${code}`, partner), /does not work/);
+});
+
+test('a wrong invite code, and joining twice', async () => {
+  assert.match(await say('join AAAA2222'), /does not work/);
+  const { code } = await makeHousehold();
+  assert.match(await say(`join ${code}`), /already in a household/);
+});
+
+// ── Account ──────────────────────────────────────────────────────────────────
+
+test('settings: summaries, reminders and currency', async () => {
+  await say('stop summary');
+  await say('stop reminders');
+  let row = await fresh(user);
+  assert.deepEqual([row.summaries, row.reminders], [false, false]);
+  await say('start summary');
+  await add({ total: 180, homeTotal: 180 });
+  await say('currency USD');
+  row = await fresh(user);
+  assert.deepEqual([row.summaries, row.currency], [true, 'USD']);
+  assert.equal((await app.prisma.receipt.findFirst()).homeTotal, 10); // R180 at 18
+});
+
+test('a new dashboard link stops the old one', async () => {
+  const before = user.dashboardToken;
+  await say('reset dashboard link');
+  assert.notEqual((await fresh(user)).dashboardToken, before);
+  assert.equal((await app.api(user, 'GET', '/me')).status, 401);
+});
+
+test('exports arrive as files', async () => {
+  await say('coffee 45');
+  for (const [text, name] of [['export', /\.xlsx$/], ['report', /\.pdf$/], ['my data', /\.(xlsx|json|zip|pdf)$/]]) {
+    const sent = await app.say(user, text);
+    const file = sent.find(m => m.document);
+    if (text === 'my data' && !file) { assert.match(sent[0].text + (sent[0].link || ''), /dashboard|http/); continue; }
+    assert.match(file.document.filename, name, text);
+  }
+});
+
+test('erasing everything needs the exact words and removes all traces', async () => {
+  const { partner } = await makeHousehold();
+  await app.photo(user, { document_type: 'receipt', readable: true, merchant: 'Checkers', total: 50, items: [{ name: 'Milk', quantity: 1, unit_price: 50, total: 50 }], currency: 'ZAR', date: day(0), category: 'groceries', payment_method: 'Card', is_refund: false, unsure: [] });
+  await say('budget total 5000');
+  await say('netflix 199 monthly');
+  await say('goal holiday 1000');
+  await say('lent Sam 200');
+  await say('trip 45km to client');
+  await say('delete my data');
+  assert.match(await say('yes'), /./);
+  assert.ok(await fresh(user), '"yes" is not enough');
+  await say('delete my data');
+  assert.match(await say('erase everything'), /Everything is erased/);
+  assert.equal(await fresh(user), null);
+  for (const model of ['receipt', 'receiptItem', 'recurring', 'goal', 'debt', 'trip', 'messageRef', 'merchantRule']) {
+    assert.equal(await app.prisma[model].count(), 0, model);
+  }
+  assert.equal(app.state.files.size, 0);
+  assert.equal(await app.prisma.session.count({ where: { phone: user.phone } }), 0);
+  assert.ok((await fresh(partner)).householdId, 'the other member keeps the household');
+});

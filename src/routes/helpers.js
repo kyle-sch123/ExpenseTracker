@@ -88,7 +88,7 @@ export function entryJson(entry, user) {
   };
 }
 
-export const billJson = bill => ({ ...bill, nextDue: day(bill.nextDue), lastPaidAt: day(bill.lastPaidAt) });
+export const billJson = ({ earlier, ...bill }) => ({ ...bill, nextDue: day(bill.nextDue), lastPaidAt: day(bill.lastPaidAt) });
 
 /** Paging: page=1&limit=50 */
 export function readPage(query) {

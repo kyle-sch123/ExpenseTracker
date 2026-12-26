@@ -4,7 +4,7 @@ import { settings } from './config/settings.js';
 import prisma from './db.js';
 import { drain } from './routes/whatsapp.js';
 import { startKeepAlive } from './services/heartbeat.js';
-import { startScheduler } from './services/scheduler.js';
+import { currentRun, startScheduler } from './services/scheduler.js';
 import { ensureBucket } from './services/storage.js';
 import { ensureAdmin } from './services/userService.js';
 
@@ -32,6 +32,7 @@ async function shutdown(signal) {
   setTimeout(() => process.exit(1), 25_000).unref();
   await new Promise(resolve => { server.close(resolve); server.closeIdleConnections(); });
   await drain();
+  await currentRun();
   await prisma.$disconnect();
   process.exit(0);
 }

@@ -16,6 +16,7 @@ export async function startApp({ port = 0 } = {}) {
   const { createServer } = await import('../../src/server.js');
   const { drain } = await import('../../src/routes/whatsapp.js');
   const { ensureAdmin } = await import('../../src/services/userService.js');
+  const { currentRun } = await import('../../src/services/scheduler.js');
   const server = createServer().listen(port, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -27,6 +28,7 @@ export async function startApp({ port = 0 } = {}) {
 
     /** Empty every table and forget what was sent. */
     async reset() {
+      await currentRun(); // started by an earlier /health
       const tables = await prisma.$queryRaw`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'`;
       await prisma.$executeRawUnsafe(`TRUNCATE ${tables.map(t => `"${t.tablename}"`).join(', ')} CASCADE`);
       Object.assign(state, { sent: [], typing: [], aiAnswers: [], aiRequests: [], problems: [], failSends: 0 });
@@ -88,6 +90,7 @@ export async function startApp({ port = 0 } = {}) {
     },
 
     async stop() {
+      await currentRun();
       server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));
       await prisma.$disconnect();

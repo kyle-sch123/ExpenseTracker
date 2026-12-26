@@ -148,9 +148,10 @@ export async function findDuplicate(user, { fileHash, merchant, total, currency,
  * @param {string}  [options.batchId]  - groups entries that are undone together
  * @param {string}  [options.today]    - "YYYY-MM-DD" the message was sent
  * @param {boolean} [options.findDuplicates]
+ * @param {Object}  [options.bill]     - the bill this pays; otherwise one is looked for by name
  * @returns {Promise<{ entry, duplicate, bill, alerts: string[] }>}
  */
-export async function createEntry(user, input, { source = 'manual', batchId = null, today, findDuplicates = false } = {}) {
+export async function createEntry(user, input, { source = 'manual', batchId = null, today, findDuplicates = false, bill: paidBill = null } = {}) {
   today ||= todayIn(user.timezone);
   const type = input.type === 'income' ? 'income' : 'expense';
   const total = cleanAmount(input.amount ?? input.total);
@@ -182,7 +183,7 @@ export async function createEntry(user, input, { source = 'manual', batchId = nu
     : null;
   if (duplicate) reviewReasons.push('duplicate');
 
-  const recurring = input.recurringId ? null : await matchRecurring(user, { type, merchant, total, currency, ymd });
+  const recurring = paidBill || await matchRecurring(user, { type, merchant, total, currency, ymd });
 
   const items = cleanItems(input.items);
   const entry = await prisma.receipt.create({
@@ -220,7 +221,7 @@ export async function createEntry(user, input, { source = 'manual', batchId = nu
       batchId: batchId || nanoid(12),
       userId: user.id,
       householdId: input.isPrivate ? null : user.householdId,
-      recurringId: input.recurringId || recurring?.id || null,
+      recurringId: recurring?.id || null,
       ...(items.length && { items: { create: items } }),
     },
     include: { items: true },

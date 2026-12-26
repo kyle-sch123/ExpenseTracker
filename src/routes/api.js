@@ -190,7 +190,8 @@ const outcome = (req, { entry, duplicate, bill, alerts, learned }) => ({
 const fromForm = body => ({ ...body, categoryIsExplicit: Boolean(body?.category) });
 
 router.post('/receipts', route(async (req, res) => {
-  const { filePath, fileHash, fileType, rawJson, isUnread, recurringId, ...input } = req.body || {};
+  // Set by the server only.
+  const { filePath, fileHash, fileType, rawJson, isUnread, reviewReasons, ...input } = req.body || {};
   if (!input.merchant) throw new UserError('Please enter a shop or description.');
   const result = await createEntry(req.user, fromForm(input), { source: 'web', today: today(req), findDuplicates: req.query.check === 'true' });
   res.status(201);
@@ -320,7 +321,7 @@ router.post('/bills/:id/pay', route(async req => {
   return outcome(req, await createEntry(req.user, {
     type: bill.type, amount: amount ?? bill.amount, currency: bill.currency, merchant: bill.merchant,
     category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date,
-  }, { source: 'web', today: today(req) }));
+  }, { source: 'web', today: today(req), bill }));
 }));
 
 // ── Goals, debts, travel ─────────────────────────────────────────────────────
@@ -343,7 +344,11 @@ router.get('/debts', route(async req => ({
     entries: p.entries.map(({ id, amount, note, receiptId, createdAt }) => ({ id, amount, note, receiptId, date: toYmd(createdAt) })),
   })),
 })));
-router.post('/debts', route(async (req, res) => { res.status(201); return addDebt(req.user, req.body || {}); }));
+router.post('/debts', route(async (req, res) => {
+  const { person, amount, note } = req.body || {};
+  res.status(201);
+  return addDebt(req.user, { person, amount, note });
+}));
 router.post('/debts/settle', route(req => settleDebt(req.user, req.body?.person, req.body?.amount)));
 router.delete('/debts/:id', route(async req => { await deleteDebt(req.user, req.params.id); }));
 

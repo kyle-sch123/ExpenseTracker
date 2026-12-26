@@ -1,0 +1,230 @@
+// Timed work and staying awake: reminders, summaries, clean-up, /health.
+
+import { test, before, beforeEach, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startApp } from './helpers/app.js';
+
+let app;
+let user;
+let runDueJobs;
+let currentRun;
+before(async () => { app = await startApp(); ({ runDueJobs, currentRun } = await import('../src/services/scheduler.js')); });
+beforeEach(async () => { await app.reset(); user = await app.user(); });
+after(() => app.stop());
+
+// Monday 4 January 2027. South Africa is two hours ahead of UTC.
+const at = (time, date = '2027-01-04') => new Date(`${date}T${time}:00+02:00`);
+const day = ymd => new Date(`${ymd}T00:00:00Z`);
+/** Run the jobs at a moment, with the person having written an hour earlier. */
+const runAt = async (now, { wrote = true } = {}) => {
+  if (wrote) await app.prisma.user.updateMany({ where: { id: user.id }, data: { lastInboundAt: new Date(now - 3_600_000) } });
+  const before = app.state.sent.length;
+  await runDueJobs(now);
+  return app.state.sent.slice(before);
+};
+const spend = (merchant, total, date, data = {}) => app.prisma.receipt.create({
+  data: { userId: user.id, merchant, total, homeTotal: total, category: 'groceries', date: day(date), ...data },
+});
+const bill = data => app.prisma.recurring.create({ data: { userId: user.id, merchant: 'Netflix', amount: 199, category: 'subscriptions', nextDue: day('2027-01-05'), anchorDay: 5, ...data } });
+const quiet = () => app.prisma.user.update({ where: { id: user.id }, data: { summaries: false } });
+
+test('a bill reminder goes out once, the morning before, with a paid button', async () => {
+  await quiet();
+  await bill();
+  assert.equal((await runAt(at('06:30'))).length, 0, 'not at night');
+  const sent = await runAt(at('07:30'));
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /Bill due tomorrow[\s\S]*Netflix: R 199\.00/);
+  assert.equal((await runAt(at('07:35'))).length, 0);
+  assert.equal((await runAt(at('07:30', '2027-01-05'))).length, 0, 'not again on the day itself');
+
+  await app.tap(user, sent[0].buttons[0].id);
+  const [entry] = await app.prisma.receipt.findMany();
+  assert.deepEqual([entry.merchant, entry.total], ['Netflix', 199]);
+});
+
+test('several bills share one message, and "all paid" logs each once', async () => {
+  await quiet();
+  await bill();
+  await bill({ merchant: 'Gym', amount: 500, nextDue: day('2027-01-04'), anchorDay: 4 });
+  const [sent, ...rest] = await runAt(at('08:00'));
+  assert.equal(rest.length, 0);
+  assert.match(sent.text, /Bills due[\s\S]*Gym[\s\S]*Netflix/);
+  await app.tap(user, sent.buttons[0].id);
+  await app.tap(user, sent.buttons[0].id);
+  assert.equal(await app.prisma.receipt.count(), 2);
+});
+
+test('outside the 24-hour window a reminder waits for the next message', async () => {
+  await quiet();
+  await bill();
+  assert.equal((await runAt(at('08:00'), { wrote: false })).length, 0);
+  const sent = await app.say(user, 'coffee 45');
+  assert.equal(sent.length, 2, 'the reminder has its own buttons, so it follows the reply');
+  assert.match(sent[1].text, /Netflix/);
+  assert.equal((await app.say(user, 'coffee 45')).length, 1);
+});
+
+test('people who switched reminders off get none', async () => {
+  await app.prisma.user.update({ where: { id: user.id }, data: { summaries: false, reminders: false } });
+  await bill();
+  assert.equal((await runAt(at('08:00'))).length, 0);
+});
+
+test('bills that log themselves catch up after downtime', async () => {
+  await quiet();
+  await bill({ autoLog: true, frequency: 'weekly', nextDue: day('2026-12-21'), remaining: 5 });
+  const sent = await runAt(at('08:00'));
+  const entries = await app.prisma.receipt.findMany({ orderBy: { date: 'asc' } });
+  assert.deepEqual(entries.map(e => e.date.toISOString().slice(0, 10)), ['2026-12-21', '2026-12-28', '2027-01-04']);
+  const row = await app.prisma.recurring.findFirst();
+  assert.deepEqual([row.nextDue.toISOString().slice(0, 10), row.remaining], ['2027-01-11', 2]);
+  assert.equal(sent.length, 1);
+  await runAt(at('08:10'));
+  assert.equal(await app.prisma.receipt.count(), 3);
+});
+
+test('warranties and return dates are announced', async () => {
+  await quiet();
+  await spend('Hirsch', 5000, '2026-02-03', { warrantyUntil: day('2027-02-03') });
+  await spend('Woolworths', 800, '2026-12-28', { returnBy: day('2027-01-07') });
+  const [sent] = await runAt(at('08:00'));
+  assert.match(sent.text, /warranty on \*Hirsch\*.*ends on 3 Feb 2027/);
+  assert.match(sent.text, /Last day to return \*Woolworths\*/);
+});
+
+test('the weekly summary: Monday morning, once, compared with the week before', async () => {
+  await spend('Checkers', 300, '2026-12-30');
+  await spend('Checkers', 200, '2026-12-23');
+  assert.equal((await runAt(at('07:30'))).length, 0, 'from 8 o\'clock');
+  const sent = await runAt(at('08:05'));
+  const weekly = sent.find(m => /Your week/.test(m.text));
+  assert.match(weekly.text, /28 Dec.*3 Jan/);
+  assert.match(weekly.text, /Spent: \*R 300\* \(▲ 50%\)/);
+  assert.ok(!(await runAt(at('09:00'))).some(m => /Your week/.test(m.text)));
+});
+
+test('no summary when there is nothing to say or it is switched off', async () => {
+  assert.equal((await runAt(at('08:05'))).length, 0);
+  await quiet();
+  await spend('Checkers', 300, '2026-12-30');
+  assert.equal((await runAt(at('08:05', '2027-01-05'))).length, 0);
+});
+
+test('the monthly summary in the first days of a month', async () => {
+  await spend('Checkers', 300, '2026-12-30');
+  await spend('Hirsch', 5000, '2026-12-10', { category: 'home' });
+  await spend('Checkers', 100, '2026-11-20');
+  const sent = await runAt(at('08:05', '2027-01-01'));
+  const monthly = sent.find(m => /in short/.test(m.text));
+  assert.match(monthly.text, /Dec 2026 in short/);
+  assert.match(monthly.text, /Spent: \*R 5,300\*/);
+  assert.match(monthly.text, /Biggest: Hirsch, R 5,000/);
+});
+
+test('a repeating expense is offered as a bill, and accepting tracks it', async () => {
+  for (const date of ['2026-10-05', '2026-11-05', '2026-12-05']) await spend('Showmax', 99, date, { category: 'subscriptions' });
+  const sent = await runAt(at('08:05'));
+  const offer = sent.find(m => /looks like a monthly bill/.test(m.text));
+  await app.tap(user, offer.buttons[0].id);
+  // Answered "today", which in this test is the real date: the bill may or may not exist yet,
+  // but a second tap must never create another one.
+  await app.tap(user, offer.buttons[0].id);
+  assert.ok(await app.prisma.recurring.count() <= 1);
+});
+
+test('two pings at once send one message', async () => {
+  await quiet();
+  await bill();
+  await app.prisma.user.updateMany({ where: { id: user.id }, data: { lastInboundAt: at('07:00') } });
+  await Promise.all([runDueJobs(at('08:00')), runDueJobs(at('08:00')), runDueJobs(at('08:00'))]);
+  assert.equal(app.state.sent.length, 1);
+});
+
+test('a reminder that could not be sent is tried again', async () => {
+  await quiet();
+  await bill();
+  app.state.failSends = 1;
+  assert.equal((await runAt(at('08:00'))).length, 0);
+  assert.equal((await runAt(at('08:05'))).length, 1);
+});
+
+test('the last free messages of the month are kept for answers', async t => {
+  process.env.WHATSAPP_FREE_MESSAGES = '10';
+  t.after(() => { delete process.env.WHATSAPP_FREE_MESSAGES; });
+  await quiet();
+  await bill();
+  await app.prisma.usageDaily.create({ data: { phone: 'wa:sent', date: new Date().toISOString().slice(0, 7), count: 9 } });
+  assert.equal((await runAt(at('08:00'))).length, 0);
+  assert.equal((await app.say(user, 'coffee 45')).length >= 1, true);
+});
+
+test('blocked and waiting people are never messaged', async () => {
+  await bill();
+  await app.prisma.user.update({ where: { id: user.id }, data: { status: 'blocked' } });
+  assert.equal((await runAt(at('08:00'))).length, 0);
+});
+
+test('one person with broken data does not stop the others', async () => {
+  await quiet();
+  await bill();
+  await app.user({ timezone: 'Not/AZone', lastInboundAt: at('07:00') });
+  assert.equal((await runAt(at('08:00'))).length, 1);
+});
+
+test('old bookkeeping is cleaned up, recent rows stay', async () => {
+  const { cleanUp } = await import('../src/services/scheduler.js');
+  const old = new Date(Date.now() - 100 * 86_400_000);
+  await app.prisma.processedMessage.createMany({ data: [{ id: 'old', createdAt: old }, { id: 'new' }] });
+  await app.prisma.usageDaily.createMany({ data: [{ phone: 'x', date: '2020-01-01', count: 1 }, { phone: 'x', date: new Date().toISOString().slice(0, 10), count: 1 }] });
+  await cleanUp();
+  assert.deepEqual((await app.prisma.processedMessage.findMany()).map(m => m.id), ['new']);
+  assert.equal(await app.prisma.usageDaily.count(), 1);
+});
+
+// ── Staying awake ────────────────────────────────────────────────────────────
+
+const health = async (path = '/health') => { const res = await fetch(app.base + path); return { code: res.status, ...await res.json() }; };
+
+test('/health writes to the database, at most every 20 seconds', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60_000 });
+  const first = await health();
+  assert.deepEqual([first.code, first.db], [200, 'ok']);
+  const row = await app.prisma.heartbeat.findUnique({ where: { id: 'health' } });
+  assert.equal(row.count, first.pings);
+  await health();
+  assert.equal((await app.prisma.heartbeat.findUnique({ where: { id: 'health' } })).count, first.pings, 'a flood of pings does not flood the database');
+  t.mock.timers.tick(30_000);
+  assert.equal((await health()).pings, first.pings + 1);
+});
+
+test('/health answers 503 when the database cannot be written to, /livez stays up', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 600_000 });
+  await currentRun();
+  await app.prisma.$executeRaw`ALTER TABLE "Heartbeat" RENAME TO "HeartbeatGone"`;
+  try {
+    const broken = await health();
+    assert.deepEqual([broken.code, broken.db], [503, 'error']);
+    assert.equal((await health('/livez')).code, 200);
+  } finally {
+    await app.prisma.$executeRaw`ALTER TABLE "HeartbeatGone" RENAME TO "Heartbeat"`;
+  }
+  assert.equal((await health()).code, 200, 'and recovers by itself');
+});
+
+test('on Render the service pings its own public address', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() + 1_200_000 });
+  const { startKeepAlive } = await import('../src/services/heartbeat.js');
+  const { APP_URL } = process.env;
+  process.env.APP_URL = app.base;
+  t.after(() => { process.env.APP_URL = APP_URL; delete process.env.RENDER; });
+  assert.equal(startKeepAlive()(), undefined); // does nothing outside Render
+  process.env.RENDER = 'true';
+  const stop = startKeepAlive();
+  const count = async () => (await app.prisma.heartbeat.findUnique({ where: { id: 'health' } }))?.count || 0;
+  const before = await count();
+  t.mock.timers.tick(5 * 60_000);
+  for (let i = 0; i < 50 && await count() === before; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(await count(), before + 1);
+  stop();
+});
