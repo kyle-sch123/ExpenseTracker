@@ -1,3 +1,4 @@
+import compression from 'compression';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,6 +59,7 @@ export function createServer() {
   app.disable('x-powered-by');
   app.use(securityHeaders());
   app.use(healthRouter);
+  app.use(compression()); // many people here pay for data by the megabyte
 
   // Meta signs the exact bytes it sent, so the webhook keeps them.
   app.use('/webhook', express.json({ limit: '3mb', verify: (req, _res, buffer) => { req.rawBody = buffer; } }), whatsappRouter);

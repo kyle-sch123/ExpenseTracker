@@ -11,7 +11,7 @@ import { sendText, sentThisMonth } from '../services/whatsapp.js';
 import { adminHelpText, showAddress, userListText, welcomeText } from './messages.js';
 
 /** Split "approve +27 82 123 4567 Sam" into an address and a name. */
-export function parseTarget(text) {
+function parseTarget(text) {
   const hidden = text.match(/^([A-Z]{2}\.[A-Za-z0-9.]+)\s*(.*)$/);
   if (hidden) return { address: hidden[1], name: hidden[2].trim() || null };
   const typed = text.match(/^(\+?[\d][\d\s()-]{6,}\d)(?=\D|$)\s*(.*)$/);

@@ -2,8 +2,9 @@
 //
 //   TEST_DATABASE_URL=postgresql://user:password@localhost:5432/tracker_test npm test
 //
-// Every test empties the tables, so this refuses anything that is not a local
-// database with "test" in its name.
+// Tests empty their tables, so this refuses anything that is not a local database
+// with "test" in its name. Each test file works in its own copy of it, which is why
+// the database user needs the right to create databases.
 
 import 'dotenv/config';
 import { spawnSync } from 'node:child_process';
@@ -30,4 +31,4 @@ const run = args => spawnSync(process.execPath, args, { cwd: ROOT, env, stdio: '
 
 const only = process.argv.slice(2);
 const files = only.length ? only : globSync('test/**/*.test.js', { cwd: ROOT }).sort();
-process.exit(run(['scripts/db-deploy.js']) || run(['--test', '--test-reporter=spec', '--test-concurrency=1', ...files]));
+process.exit(run(['scripts/db-deploy.js']) || run(['--test', '--test-reporter=spec', ...files]));

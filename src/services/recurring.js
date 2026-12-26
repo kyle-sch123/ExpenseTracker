@@ -8,8 +8,9 @@ import { addDays, addMonths, diffDays, fromYmd, isYmd, toYmd, todayIn } from '..
 import { findMerchant, merchantKey } from '../config/merchants.js';
 import { isIncomeCategory } from '../config/categories.js';
 import { isValidCategory } from './categories.js';
+import { recentRate } from './fx.js';
 
-export const FREQUENCIES = ['weekly', 'monthly', 'yearly'];
+const FREQUENCIES = ['weekly', 'monthly', 'yearly'];
 
 // How many days before the due date a payment still counts as that bill.
 const EARLY_DAYS = { weekly: 3, monthly: 10, yearly: 30 };
@@ -22,7 +23,8 @@ export function shiftDue({ frequency, anchorDay }, ymd, step = 1) {
   return addMonths(ymd, (frequency === 'yearly' ? 12 : 1) * step, anchorDay);
 }
 
-export function monthlyCost({ amount, frequency }) {
+/** What a bill from listRecurring costs a month, in the person's own currency. */
+export function monthlyCost({ homeAmount: amount, frequency }) {
   if (frequency === 'weekly') return round2(amount * 52 / 12);
   if (frequency === 'yearly') return round2(amount / 12);
   return amount;
@@ -90,7 +92,7 @@ export async function createRecurring(user, input) {
 
 /** Put a bill back the way it was. */
 export async function restoreRecurring(user, before) {
-  const { id, userId, createdAt, ...data } = before;
+  const { id, userId, createdAt, homeAmount, ...data } = before;
   const bill = await ownRecurring(user, id);
   return prisma.recurring.update({ where: { id: bill.id }, data });
 }
@@ -112,11 +114,17 @@ export async function deleteRecurring(user, id) {
   return bill;
 }
 
-export function listRecurring(user, { includeInactive = false } = {}) {
-  return prisma.recurring.findMany({
+/** Bills by due date. `homeAmount` is in the person's own currency: use it to add up. */
+export async function listRecurring(user, { includeInactive = false } = {}) {
+  const bills = await prisma.recurring.findMany({
     where: { userId: user.id, ...(!includeInactive && { active: true }) },
     orderBy: { nextDue: 'asc' },
   });
+  const rates = new Map([[user.currency, 1]]);
+  for (const { currency } of bills) {
+    if (!rates.has(currency)) rates.set(currency, await recentRate(currency, user.currency) || 1);
+  }
+  return bills.map(b => ({ ...b, homeAmount: round2(b.amount * rates.get(b.currency)) }));
 }
 
 /** Find an active bill by (part of) its name. */
@@ -256,7 +264,7 @@ export async function suggestRecurring(user, today = todayIn(user.timezone)) {
       break;
     }
   }
-  return suggestions.sort((a, b) => monthlyCost(b) - monthlyCost(a));
+  return suggestions.sort((a, b) => b.amount - a.amount);
 }
 
 /** Track a suggested bill, or (accept = false) never suggest it again. */

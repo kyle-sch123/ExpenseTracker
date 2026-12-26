@@ -3,7 +3,7 @@
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
-import { addMonths, daysInMonth, diffDays, fromYmd, monthRange, toYmd } from '../utils/dates.js';
+import { addMonths, daysInMonth, fromYmd, monthRange, toYmd } from '../utils/dates.js';
 import { categoryEmoji, categoryLabel, isIncomeCategory } from '../config/categories.js';
 import { customCategories, isValidCategory } from './categories.js';
 
@@ -165,9 +165,4 @@ export async function budgetAlerts(user, entry, today) {
     }
   }
   return alerts;
-}
-
-/** Days left in the month, today included. */
-export function daysLeftInMonth(today) {
-  return diffDays(addMonths(monthStart(today), 1), today);
 }

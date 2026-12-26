@@ -10,7 +10,7 @@ export function round2(n) {
   return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 }
 
-export function currencySymbol(currency) {
+function currencySymbol(currency) {
   const code = String(currency || 'ZAR').toUpperCase();
   return SYMBOLS[code] || `${code} `;
 }

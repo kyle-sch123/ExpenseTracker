@@ -34,8 +34,8 @@ function checkDate(raw, today) {
   return { date: today, reason: 'date-odd' };
 }
 
-/** Things a person should look at. Exported for tests. */
-export function findProblems(data, total) {
+/** Things a person should look at. */
+function findProblems(data, total) {
   const problems = [];
   const unsure = new Set(data.unsure || []);
   if (!data.readable || unsure.has('total')) problems.push('total');

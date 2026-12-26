@@ -56,7 +56,3 @@ export function categoryLabel(key) {
 export function categoryEmoji(key, custom = []) {
   return custom.find(c => c.name === key)?.emoji || builtInCategory(key)?.emoji || FALLBACK.emoji;
 }
-
-export function categoryColor(key, custom = []) {
-  return custom.find(c => c.name === key)?.color || builtInCategory(key)?.color || FALLBACK.color;
-}

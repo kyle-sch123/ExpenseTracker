@@ -1,6 +1,7 @@
 // Runs the real Express app against the fake services and a local database.
 
 import { createHmac, randomBytes } from 'node:crypto';
+import { ownDatabase } from './database.js';
 import { startFakes } from './fakes.js';
 
 const SECRET = 'app-secret';
@@ -10,6 +11,7 @@ if (!process.env.VERBOSE) for (const kind of ['log', 'warn', 'error']) console[k
 
 /** @param {{ port?: number }} options - a random port unless one is given */
 export async function startApp({ port = 0 } = {}) {
+  const removeDatabase = await ownDatabase();
   const fakes = await startFakes();
   Object.assign(process.env, { META_APP_SECRET: SECRET, VERIFY_TOKEN: 'verify-me', ADMIN_PHONE: '27829999999', APP_URL: 'https://tracker.test' });
   const { default: prisma } = await import('../../src/db.js');
@@ -95,6 +97,7 @@ export async function startApp({ port = 0 } = {}) {
       await new Promise(resolve => server.close(resolve));
       await prisma.$disconnect();
       await fakes.stop();
+      await removeDatabase();
     },
   };
   return app;

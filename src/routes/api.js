@@ -301,7 +301,7 @@ router.get('/bills', route(async req => {
     bills: bills.map(b => ({ ...billJson(b), perMonth: monthlyCost(b), overdue: b.active && toYmd(b.nextDue) < now })),
     perMonth: round2(out.reduce((n, b) => n + monthlyCost(b), 0)),
     upcoming: dueBetween(active, now, addDays(now, 62)).map(({ bill, date, overdue }) => ({
-      id: bill.id, merchant: bill.merchant, amount: bill.amount, currency: bill.currency, type: bill.type, category: bill.category, date, overdue,
+      id: bill.id, merchant: bill.merchant, amount: bill.amount, homeAmount: bill.homeAmount, currency: bill.currency, type: bill.type, category: bill.category, date, overdue,
     })),
     suggestions: suggestions.map(({ entryIds, lastPaidAt, ...s }) => s),
   };

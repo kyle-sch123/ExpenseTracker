@@ -88,6 +88,7 @@ test('pages and files carry security headers, and errors tell nothing', async ()
   assert.doesNotMatch(policy, /unsafe/);
   assert.equal(page.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(page.headers.get('x-powered-by'), null);
+  assert.match(page.headers.get('content-encoding'), /br|gzip/, 'pages travel compressed');
   const broken = await fetch(`${app.base}/api/receipts`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.dashboardToken}` }, body: '{oops' });
   assert.deepEqual([broken.status, (await broken.json()).error], [400, 'That request could not be read.']);
   for (const path of ['/.env', '/package.json', '/src/index.js', '/..%2fpackage.json', '/vendor/..%2f..%2fpackage.json', '/%', '/prisma/schema.prisma']) {

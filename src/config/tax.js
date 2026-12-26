@@ -6,9 +6,6 @@ export const VAT_RATE = 0.15;
 /** A slip above this needs a full tax invoice, with the buyer's details on it. */
 export const FULL_INVOICE_ABOVE = 5000;
 
-/** Fuel and basic foods are zero-rated, so their slips show little or no VAT. */
-export const ZERO_RATED_CATEGORIES = new Set(['gas']);
-
 /** SARS reimbursive rate per business kilometre, by tax year. */
 const RATE_PER_KM = { 2026: 4.76, 2027: 4.95 };
 

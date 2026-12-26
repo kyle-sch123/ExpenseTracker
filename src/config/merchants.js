@@ -275,6 +275,12 @@ export function findMerchant(text, { isName = false } = {}) {
   }) || null;
 }
 
+/** For names that were cut off: "virgin act" is Virgin Active. */
+export function findMerchantByStart(text) {
+  const start = normalizeMerchant(text);
+  return start.length >= 6 ? ALIASES.find(({ alias }) => alias.startsWith(start)) || null : null;
+}
+
 /**
  * Key used to recognise "the same merchant" across receipts, so that
  * "WOOLWORTHS SANDTON 1234" and "Woolies" share one learned category.
@@ -288,5 +294,3 @@ export function merchantKey(name) {
     .replace(/\s+/g, ' ')
     .trim() || normalizeMerchant(name);
 }
-
-export const KNOWN_MERCHANT_COUNT = LIST.length;

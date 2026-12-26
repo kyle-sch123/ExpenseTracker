@@ -3,11 +3,10 @@ import { UserError } from '../utils/errors.js';
 import {
   EXPENSE_CATEGORIES, INCOME_CATEGORIES, builtInCategory, categoryLabel,
 } from '../config/categories.js';
-import { matchCategory } from '../bot/quickAdd.js';
 
 const PALETTE = ['#f59e0b', '#10b981', '#6366f1', '#ec4899', '#14b8a6', '#f43f5e', '#84cc16', '#8b5cf6'];
 
-export function categoryKey(name) {
+function categoryKey(name) {
   return String(name || '')
     .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .toLowerCase().trim()
@@ -31,12 +30,6 @@ export async function listCategories(userId) {
     shape(builtInCategory('other'), 'expense'),
     ...INCOME_CATEGORIES.map(c => shape(c, 'income')),
   ];
-}
-
-/** Turn what someone typed into a category key they can use, or null. */
-export async function findCategory(userId, text, options) {
-  const custom = await customCategories(userId);
-  return matchCategory(text, custom, { exact: true, ...options });
 }
 
 /** True for a key that is stored as-is: built in, or one of the user's own. */

@@ -65,6 +65,7 @@ export function readFilters(query, user) {
     merchant: text(query.merchant), item: text(query.item), search: text(query.search),
     paymentMethod: text(query.payment), tag: text(query.tag), member: text(query.member), source: text(query.source),
     business: flag(query.business), review: flag(query.review),
+    taxCategory: text(query.taxCategory), slip: flag(query.slip), invoice: flag(query.invoice),
   };
 }
 

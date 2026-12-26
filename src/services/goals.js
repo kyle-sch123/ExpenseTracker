@@ -24,13 +24,13 @@ function clean({ name, target, deadline }) {
 }
 
 /** Whole months left until the deadline, at least one while it has not passed. */
-function monthsLeft(deadline, today) {
+export function monthsLeft(deadline, today) {
   const [y1, m1] = today.split('-').map(Number);
   const [y2, m2] = toYmd(deadline).split('-').map(Number);
   return Math.max(1, (y2 - y1) * 12 + (m2 - m1));
 }
 
-export function describeGoal(goal, today) {
+function describeGoal(goal, today) {
   const remaining = round2(Math.max(0, goal.target - goal.saved));
   const overdue = Boolean(goal.deadline && remaining && toYmd(goal.deadline) < today);
   return {
@@ -54,7 +54,7 @@ export async function createGoal(user, input) {
   return prisma.goal.create({ data: { ...data, userId: user.id } });
 }
 
-export async function ownGoal(user, id) {
+async function ownGoal(user, id) {
   const goal = await prisma.goal.findFirst({ where: { id: String(id), userId: user.id } });
   if (!goal) throw new UserError('That goal was not found.', { status: 404, code: 'NOT_FOUND' });
   return goal;

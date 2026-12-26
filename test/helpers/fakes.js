@@ -75,7 +75,11 @@ export async function startFakes() {
       if (!inRand(base) || !inRand(quote)) return json({ message: 'unknown currency' }, 422);
       return json({ date: url.searchParams.get('date'), base, quote, rate: inRand(base) / inRand(quote) });
     }
-    if (parts[0] === 'fx-fallback') return json({}, 404);
+    if (parts[0] === 'fx-fallback') {
+      const base = parts.at(-1).split('.')[0];
+      const rates = state.fallbackRates?.[base];
+      return rates ? json({ [base]: rates }) : json({}, 404);
+    }
 
     // ── Supabase Storage ──
     if (parts[0] === 'storage') {

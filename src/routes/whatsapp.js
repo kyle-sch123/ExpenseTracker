@@ -41,7 +41,7 @@ router.post('/', verifyWhatsappSignature, async (req, res) => {
 });
 
 /** One webhook call can hold several messages, from several people. */
-export function readWebhook(body) {
+function readWebhook(body) {
   const incoming = [];
   for (const change of (body?.entry || []).flatMap(e => e.changes || [])) {
     const value = change.value || {};

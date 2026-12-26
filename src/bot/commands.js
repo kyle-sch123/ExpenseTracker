@@ -8,7 +8,7 @@ import { categoryEmoji, categoryLabel, isIncomeCategory } from '../config/catego
 import { findMerchant, merchantKey } from '../config/merchants.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import {
-  addDays, addMonths, daysInMonth, extractDate, extractPeriod, formatDay, fromYmd, makeYmd, monthRange, relativeDay,
+  addDays, daysInMonth, extractDate, extractPeriod, formatDay, fromYmd, makeYmd, monthRange, relativeDay,
   taxYearOf, toYmd,
 } from '../utils/dates.js';
 import {
@@ -17,8 +17,8 @@ import {
 import { budgetName, budgetStatus, describeBudget, removeBudget, setBudget } from '../services/budgets.js';
 import { addCategory, listCategories, removeCategory } from '../services/categories.js';
 import { clearSession, setSession } from '../services/conversationState.js';
-import { addDebt, openDebts, settleDebt, splitEntry } from '../services/debts.js';
-import { changeCurrency, createEntry } from '../services/expenses.js';
+import { addDebt, openDebts, settleDebt } from '../services/debts.js';
+import { changeCurrency } from '../services/expenses.js';
 import { MIME, buildExport, buildLogbook } from '../services/exporter.js';
 import { contribute, createGoal, deleteGoal, findGoal, listGoals } from '../services/goals.js';
 import {
@@ -246,7 +246,7 @@ async function showBills(ctx) {
     `🔁 *Bills: ${money(ctx, month, 0)} a month*`,
     out.map(line).join('\n'),
     income.length && `💰 *Regular income*\n${income.map(line).join('\n')}`,
-    week.length && `Due in the next 7 days: *${money(ctx, week.reduce((n, d) => n + d.bill.amount, 0), 0)}*`,
+    week.length && `Due in the next 7 days: *${money(ctx, week.reduce((n, d) => n + d.bill.homeAmount, 0), 0)}*`,
     '_Send *paid netflix*, *skip netflix* or *stop netflix*._',
   ].filter(Boolean).join('\n\n'));
 }
@@ -340,9 +340,10 @@ async function showGoals(ctx) {
 function goalDeadline(text, today) {
   const month = extractPeriod(`in ${text}`, today);
   if (month?.kind === 'month' && !clean(month.rest) && !/\d{1,2}\s*[a-z]/i.test(text.replace(/\d{4}/, ''))) {
-    let [y, m] = toYmd(month.start).split('-').map(Number);
-    if (!/\d{4}/.test(text)) while (makeYmd(y, m, daysInMonth(y, m)) <= today) y++;
-    return makeYmd(y, m, daysInMonth(y, m));
+    const [year, m] = toYmd(month.start).split('-').map(Number);
+    const lastDay = y => makeYmd(y, m, daysInMonth(y, m));
+    if (/\d{4}/.test(text) || lastDay(year) > today) return lastDay(year);
+    return lastDay(year + 1) > today ? lastDay(year + 1) : lastDay(year + 2);
   }
   return readDeadline(text, today);
 }
@@ -433,7 +434,7 @@ async function splitNew(ctx, what, names) {
 // ── Travel ───────────────────────────────────────────────────────────────────
 
 /** "45km from office to Sandton for client meeting yesterday" */
-export function parseTrip(input, today) {
+function parseTrip(input, today) {
   const { date, rest } = extractDate(input, today);
   const km = rest.match(/(\d+(?:[.,]\d+)?)\s*(?:km|kms|kilomet(?:er|re)s?|k's)\b/i);
   if (!km) return null;

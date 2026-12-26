@@ -4,7 +4,7 @@
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { round2 } from '../utils/money.js';
-import { fromYmd, isYmd, taxYearOf, taxYearRange, toYmd, todayIn } from '../utils/dates.js';
+import { fromYmd, isYmd, taxYearOf, taxYearRange, todayIn } from '../utils/dates.js';
 import { ratePerKm } from '../config/tax.js';
 
 const text = (value, max = 120) => (value ? String(value).replace(/\s+/g, ' ').trim().slice(0, max) || null : null);
@@ -76,5 +76,3 @@ export async function logbook(user, { start, end }) {
 export function currentTaxYear(user) {
   return taxYearRange(taxYearOf(todayIn(user.timezone)));
 }
-
-export const tripDay = trip => toYmd(trip.date);

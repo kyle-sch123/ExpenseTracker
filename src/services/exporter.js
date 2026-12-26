@@ -9,7 +9,7 @@ import { toCsv } from '../utils/csv.js';
 import { buildXlsx } from '../utils/xlsx.js';
 import { categoryLabel } from '../config/categories.js';
 import { FULL_INVOICE_ABOVE, taxCategoryLabel } from '../config/tax.js';
-import { buildWhere, byCategory, byMerchant, totals } from './analytics.js';
+import { buildWhere, byCategory, totals } from './analytics.js';
 import { logbook } from './trips.js';
 import { readFile } from './storage.js';
 
@@ -38,7 +38,7 @@ async function loadForExport(user, filters) {
 const homeVat = e => (e.tax === null ? null : round2(e.tax * (e.fxRate || 1)));
 
 /** What to look at before using a slip for a VAT claim. */
-export function vatRemark(entry) {
+function vatRemark(entry) {
   const missing = [];
   if (!entry.vatNumber) missing.push('supplier VAT number');
   if (entry.homeTotal > FULL_INVOICE_ABOVE && !entry.invoiceNumber) missing.push('invoice number');

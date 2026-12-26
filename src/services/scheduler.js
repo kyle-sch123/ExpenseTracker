@@ -36,7 +36,7 @@ async function once(key, job) {
 const billLine = ({ bill, date }, today) =>
   `${categoryEmoji(bill.category)} ${bill.merchant}: ${formatMoney(bill.amount, bill.currency)} (${relativeDay(fromYmd(date), today, { inline: true })})`;
 
-export async function remindBills(user, today) {
+async function remindBills(user, today) {
   const bills = await listRecurring(user);
 
   // Bills that log themselves, including days the service was down.
@@ -76,7 +76,7 @@ export async function remindBills(user, today) {
 }
 
 /** Warranties that end in 30 days or a week, and return dates 3 days ahead. */
-export async function remindDates(user, today) {
+async function remindDates(user, today) {
   if (!user.reminders) return;
   const soon = await prisma.receipt.findMany({
     where: {
@@ -110,7 +110,7 @@ const change = (now, before) => {
   return ` (${percent > 0 ? '▲' : '▼'} ${Math.abs(percent)}%)`;
 };
 
-export async function weeklySummary(user, today) {
+async function weeklySummary(user, today) {
   const start = addDays(weekStart(today), -7);
   const end = weekStart(today);
   const [entries, before, budgets, bills, custom, review] = await Promise.all([
@@ -137,7 +137,7 @@ export async function weeklySummary(user, today) {
   ].filter(Boolean).join('\n\n');
 }
 
-export async function monthlySummary(user, today) {
+async function monthlySummary(user, today) {
   const [year, month] = addMonths(`${today.slice(0, 7)}-01`, -1).split('-').map(Number);
   const range = monthRange(year, month);
   const before = previousPeriod(range, 'month', today);

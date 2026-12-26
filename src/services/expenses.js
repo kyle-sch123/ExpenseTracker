@@ -55,7 +55,7 @@ function cleanDay(value, name = 'date') {
   return ymd;
 }
 
-export function cleanTags(tags) {
+function cleanTags(tags) {
   const list = Array.isArray(tags) ? tags : String(tags || '').split(/[,\s]+/);
   return [...new Set(list
     .map(t => String(t).toLowerCase().replace(/^#/, '').replace(/[^\p{L}\d_-]/gu, '').slice(0, 30))
@@ -109,7 +109,7 @@ export async function ownEntry(user, id) {
  * same amount within a day at the same shop (or in the same category, for a
  * typed "petrol 500" followed by the slip).
  */
-export async function findDuplicate(user, { fileHash, merchant, total, currency, category, ymd }) {
+async function findDuplicate(user, { fileHash, merchant, total, currency, category, ymd }) {
   if (fileHash) {
     const same = await prisma.receipt.findFirst({ where: { userId: user.id, fileHash }, orderBy: { createdAt: 'desc' } });
     if (same) return { entry: same, exact: true };

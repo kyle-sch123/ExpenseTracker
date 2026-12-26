@@ -52,7 +52,7 @@ export async function saveFile(buffer, mimeType) {
 }
 
 /** Older rows hold a public URL; newer ones hold just the path. */
-export function pathOf(reference) {
+function pathOf(reference) {
   if (!reference) return null;
   const [, fromUrl] = String(reference).split(`/${BUCKET}/`);
   return decodeURIComponent((fromUrl || reference).split('?')[0]);

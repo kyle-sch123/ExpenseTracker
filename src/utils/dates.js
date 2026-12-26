@@ -4,7 +4,7 @@
 // maths is done on "YYYY-MM-DD" strings so the server's own time zone (UTC on
 // Render) never shifts an expense into the wrong day or month.
 
-export const DEFAULT_TZ = 'Africa/Johannesburg';
+const DEFAULT_TZ = 'Africa/Johannesburg';
 
 const DAY_MS = 86_400_000;
 
@@ -85,7 +85,7 @@ export function addMonths(ymd, n, anchorDay = Number(ymd.slice(8))) {
 
 // ── Ranges: { start, end } as Dates, end exclusive ───────────────────────────
 
-export function rangeOf(startYmd, endYmdExclusive) {
+function rangeOf(startYmd, endYmdExclusive) {
   return { start: fromYmd(startYmd), end: fromYmd(endYmdExclusive) };
 }
 

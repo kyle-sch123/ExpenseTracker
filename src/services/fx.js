@@ -3,7 +3,7 @@
 
 import prisma from '../db.js';
 import { settings } from '../config/settings.js';
-import { todayIn } from '../utils/dates.js';
+import { addDays, todayIn } from '../utils/dates.js';
 
 // Pegged one-to-one to the rand.
 const RAND_AREA = new Set(['ZAR', 'NAD', 'LSL', 'SZL']);
@@ -53,4 +53,15 @@ export async function getRate(base, quote, date) {
     }
   }
   return null;
+}
+
+/**
+ * A rate for looking ahead, such as next month's bills. One from the past week
+ * is close enough, and an older one is better than none.
+ */
+export async function recentRate(base, quote) {
+  const last = await prisma.fxRate.findFirst({ where: { base, quote }, orderBy: { date: 'desc' } });
+  const today = todayIn('UTC');
+  if (last && last.date >= addDays(today, -7)) return last.rate;
+  return await getRate(base, quote, today) || last?.rate || null;
 }
