@@ -4,13 +4,18 @@
   "description": "WhatsApp receipt bot with OCR and spending dashboard",
   "type": "module",
   "main": "src/index.js",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node src/index.js",
-    "db:init": "npx prisma migrate dev --name init",
-    "db:deploy": "npx prisma migrate deploy",
-    "db:reset": "npx prisma migrate reset --force",
-    "db:studio": "npx prisma studio",
-    "build": "npx prisma generate && npx prisma migrate deploy"
+    "dev": "node --watch src/index.js",
+    "build": "prisma generate && node scripts/db-deploy.js",
+    "test": "node scripts/test.js",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "node scripts/db-deploy.js",
+    "db:reset": "prisma migrate reset --force",
+    "db:studio": "prisma studio"
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.0",
