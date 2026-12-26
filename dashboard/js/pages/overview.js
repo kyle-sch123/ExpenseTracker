@@ -9,6 +9,7 @@ import { link, navigate } from '../router.js';
 import { periodLabel, periodPicker, periodQuery, readPeriod } from '../period.js';
 import { bar, columnChart, heatmap, lineChart } from '../charts.js';
 import { empty, loadInto, segmented, skeletonCards } from '../ui.js';
+import { holds } from './accounts.js';
 
 let body;
 
@@ -59,6 +60,7 @@ function render(data, period, view) {
   return [
     needsYou(data),
     hero(data, period, to),
+    app.accounts.length > 0 && have(),
     // What to act on comes straight after the headline figure; on a phone that is one thumb-scroll away.
     h('div', { class: 'grid grid-fit' }, data.left && leftToSpend(data.left), budgets(data.budgets, period), upcoming(data.upcoming)),
     h('div', { class: 'grid grid-main' },
@@ -124,6 +126,23 @@ function hero(data, period, to) {
       small(totals.net < 0 ? 'Short by' : 'Money in less spending', money(Math.abs(totals.net)), null, totals.net < 0 ? 'Money in so far, less what was spent so far' : null),
       small('Expenses', totals.count.toLocaleString('en-US'), to({ type: 'expense' }), totals.count ? `${money(totals.average)} on average` : null),
       totals.business > 0 && small('For business', money(totals.business), to({ business: 'true' }), totals.businessVat > 0 ? `VAT on these slips ${money(totals.businessVat)}` : null)));
+}
+
+/** What the person's accounts hold right now, whatever period is shown. Filled in when it arrives; the page does not wait for it. */
+function have() {
+  const box = h('section', { class: 'card have', 'aria-label': 'Your accounts', hidden: true });
+  api('/accounts').then(data => {
+    if (!data.accounts.length) return;
+    const sum = sign => data.accounts.reduce((n, a) => n + Math.max(0, sign * a.current), 0);
+    box.hidden = false;
+    replace(box,
+      h('p', null, h('span', { class: 'muted', text: 'You have ' }), h('strong', { class: 'num', text: money(sum(1)) }),
+        sum(-1) > 0 && [h('span', { class: 'muted', text: ' and owe ' }), h('strong', { class: 'num', text: money(sum(-1)) })],
+        app.household && h('span', { class: 'muted small', text: ' (yours only)' })),
+      h('ul', { class: 'have-list' }, data.accounts.map(a => h('li', null, `${a.name} `, h('span', { class: 'num', text: holds(data, a) })))),
+      h('a', { href: '/plan?tab=accounts', text: 'Accounts' }));
+  }).catch(() => {}); // the Accounts tab shows the failure; here it is only a summary
+  return box;
 }
 
 function leftToSpend(left) {

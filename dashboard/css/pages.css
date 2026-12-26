@@ -172,7 +172,8 @@ a.figure:hover { text-decoration-color: var(--accent-text); }
 .import-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; grid-template-areas: 'check main amount' '. cat cat'; gap: 4px 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
 .import-head { grid-template-areas: 'check main main'; border-top: 0; }
 .import-head > span { grid-area: main; }
-.import-row.is-off .list-title, .import-row.is-off .list-sub, .import-row.is-off .import-amount .num { opacity: 0.55; }
+/* Left out, not switched off: quieter, but still readable. */
+.import-row.is-off .list-title, .import-row.is-off .import-amount .num { color: var(--text-2); font-weight: 400; }
 .import-match { display: flex; align-items: flex-start; gap: 5px; }
 .import-match svg { flex: none; margin-top: 3px; }
 .import-main { grid-area: main; display: grid; gap: 2px; min-width: 0; justify-items: start; }
@@ -218,3 +219,10 @@ a.figure:hover { text-decoration-color: var(--accent-text); }
 .code { font-size: 1.25rem; letter-spacing: 0.12em; padding: 8px 14px; border: 1px dashed var(--control-border); border-radius: var(--radius-sm); background: var(--surface-2); }
 
 .pair { display: inline-flex; flex: none; }
+.moves .list-title { white-space: normal; }
+.import-move { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.import-move > span { display: inline-flex; align-items: center; gap: 6px; }
+.have { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 22px; padding-block: 14px; }
+@media (max-width: 767.98px) { .have-list { display: none; } }
+.have-list { display: flex; flex-wrap: wrap; gap: 4px 18px; flex: 1 1 260px; color: var(--text-2); font-size: 0.875rem; }
+.have-list .num { color: var(--text); }

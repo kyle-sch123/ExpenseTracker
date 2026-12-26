@@ -246,12 +246,12 @@ export function wireForm(form, { fields, button, alertBox, submit }) {
 }
 
 /** A dialog with a form in it: the usual "add" or "edit" sheet. */
-export function formDialog({ title, fields, extra, submitLabel, submit, size = 'sheet', onClose, danger, guard = true }) {
+export function formDialog({ title, intro, fields, extra, submitLabel, submit, size = 'sheet', onClose, danger, guard = true }) {
   const list = fields.filter(Boolean);
   const alertBox = h('div', { role: 'alert' });
   const formId = uid('form');
   const button = h('button', { type: 'submit', class: 'btn btn-primary', form: formId, text: submitLabel });
-  const form = h('form', { id: formId, class: 'stack' }, h('div', { class: 'form-grid' }, list), extra, alertBox);
+  const form = h('form', { id: formId, class: 'stack' }, intro, h('div', { class: 'form-grid' }, list), extra, alertBox);
   const start = snapshot(form);
   const dialog = openDialog({
     title, size, body: form, onClose,

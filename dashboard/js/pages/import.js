@@ -7,7 +7,7 @@ import { app, categoriesOf } from '../store.js';
 import { money, plural } from '../format.js';
 import { formatDay } from '../dates.js';
 import { device } from '../storage.js';
-import { actionButton, busy, checkbox, confirmDialog, formAlert, notice, openDialog, toast, toastError } from '../ui.js';
+import { actionButton, busy, checkbox, confirmDialog, field, formAlert, notice, openDialog, toast, toastError } from '../ui.js';
 
 const LAST = 'lastImport';
 
@@ -15,16 +15,18 @@ const LAST = 'lastImport';
 // so nothing has to be asked and nothing ticked or corrected is lost.
 let kept = null; // { preview, file, rows }
 
+const entriesAndMoves = ({ count, moved }) => [count > 0 && plural(count, 'entry', 'entries'), moved > 0 && `${plural(moved, 'move')} between your accounts`].filter(Boolean).join(' and ');
+
 /** Remove everything one import added. */
 function undoImport(batch, onChange) {
   return confirmDialog({
-    title: `Undo the import of ${plural(batch.count, 'entry', 'entries')}?`,
-    text: `All ${batch.count} entries from the import on ${formatDay(batch.date)} will be removed, including any you changed since. Nothing else is touched.`,
+    title: `Undo the import of ${entriesAndMoves(batch)}?`,
+    text: `Everything from the import on ${formatDay(batch.date)} will be removed, including entries you changed since. Nothing else is touched.`,
     confirm: 'Undo the import',
     work: async () => {
-      const { removed } = await api(`/batches/${encodeURIComponent(batch.batchId)}`, { method: 'DELETE' });
+      await api(`/batches/${encodeURIComponent(batch.batchId)}`, { method: 'DELETE' });
       device.remove(LAST);
-      toast(`Removed ${plural(removed, 'imported entry', 'imported entries')}.`);
+      toast(`Removed the ${entriesAndMoves(batch)} of that import.`);
       onChange();
     },
   });
@@ -54,7 +56,7 @@ function chooseFile(dialog, body, onChange) {
     replace(alertBox);
     busy(pick, async () => {
       try {
-        const preview = await api('/import/preview', { method: 'POST', file: typed(file) });
+        const preview = await api('/import/preview', { method: 'POST', file: typed(file), query: { account: account?.value } });
         review(dialog, body, { preview, file, rows: preview.rows }, onChange);
       } catch (err) {
         replace(alertBox, formAlert(err.message));
@@ -62,6 +64,8 @@ function chooseFile(dialog, body, onChange) {
       }
     });
   });
+  const main = app.accounts.find(a => a.isMain) || app.accounts[0];
+  const account = main && field({ label: 'Which account is this statement from?', type: 'select', value: main.id, options: app.accounts.map(a => [a.id, a.name]), hint: 'The rows move its balance. Money to or from your other accounts is recognised as a move, not as spending.' });
   const last = device.getJson(LAST);
   kept = null;
   replace(body,
@@ -71,11 +75,11 @@ function chooseFile(dialog, body, onChange) {
         h('li', null, h('span', { text: 'Choose the file. Rows you already logged are spotted and left unticked.' })),
         h('li', null, h('span', { text: 'Untick what you do not want and fix categories.' })),
         h('li', null, h('span', { text: 'Import. You can undo the whole import afterwards.' }))),
-      alertBox, h('div', { class: 'row' }, pick, input),
+      account, alertBox, h('div', { class: 'row' }, pick, input),
       h('p', { class: 'small muted', text: 'CSV works best. A PDF is read by AI and counts towards your daily uploads. Card numbers are masked.' })),
     last && h('div', { class: 'card stack-sm' },
       h('h3', { class: 'card-title', text: 'Your last import' }),
-      h('p', { class: 'muted', text: `${plural(last.count, 'entry', 'entries')} on ${formatDay(last.date, { today: app.today })}.` }),
+      h('p', { class: 'muted', text: `${entriesAndMoves(last)} on ${formatDay(last.date, { today: app.today })}.` }),
       h('div', { class: 'row' },
         h('a', { class: 'btn', href: '/transactions?source=import', text: 'See imported entries' }),
         h('button', { type: 'button', class: 'btn btn-danger-quiet', text: 'Undo this import…', onclick: () => undoImport(last, onChange).then(ok => { if (ok) chooseFile(dialog, body, onChange); }) }))));
@@ -105,11 +109,30 @@ function review(dialog, body, state, onChange, { resumed = false } = {}) {
   const table = h('div', { class: 'import-table' });
   const go = h('button', { type: 'button', class: 'btn btn-primary' });
 
+  const from = app.accounts.find(a => a.id === preview.accountId);
+
   const tally = () => {
     const chosen = rows.filter(r => r.include);
-    const sum = type => chosen.filter(r => r.type === type).reduce((n, r) => n + r.amount, 0);
-    replace(summary, h('strong', { text: `${chosen.length} of ${plural(rows.length, 'row')} chosen` }), ` · spent ${money(sum('expense'))} · received ${money(sum('income'))}`);
+    const sum = type => chosen.filter(r => r.type === type && !r.moveWith).reduce((n, r) => n + r.amount, 0);
+    const moves = chosen.filter(r => r.moveWith).length;
+    replace(summary, h('strong', { text: `${chosen.length} of ${plural(rows.length, 'row')} chosen` }), ` · spent ${money(sum('expense'))} · received ${money(sum('income'))}${moves ? ` · ${plural(moves, 'move')} between your accounts, not counted` : ''}`);
     go.textContent = chosen.length ? `Import ${plural(chosen.length, 'row')}` : 'Import';
+  };
+
+  // Money to or from another account of theirs. It can be turned into an ordinary row, and back.
+  const moveCell = r => {
+    const other = r.moveName || r.moveWas.name;
+    const text = `${r.type === 'income' ? 'from' : 'to'} ${other}`;
+    const label = r.moveWith ? (r.type === 'income' ? 'Count as money in' : 'Count as spending') : `It is a move ${text}`;
+    return h('div', { class: 'import-move' },
+      r.moveWith && h('span', null, icon('repeat', { size: 14 }), `Moves ${text}`),
+      h('button', {
+        type: 'button', class: 'btn btn-quiet', text: label, 'aria-label': `${label}: ${r.merchant}, ${money(r.amount)}`,
+        onclick: () => {
+          if (r.moveWith) { r.moveWas = { id: r.moveWith, name: r.moveName }; delete r.moveWith; delete r.moveName; } else { Object.assign(r, { moveWith: r.moveWas.id, moveName: r.moveWas.name }); delete r.moveWas; }
+          draw();
+        },
+      }));
   };
 
   const draw = () => {
@@ -123,7 +146,7 @@ function review(dialog, body, state, onChange, { resumed = false } = {}) {
           categoriesOf(r.type).map(c => h('option', { value: c.key, text: `${c.emoji} ${c.label}`, selected: c.key === r.category })));
         const flip = h('button', {
           type: 'button', class: 'btn btn-quiet import-flip', 'aria-label': `${r.merchant} is money ${r.type === 'income' ? 'in' : 'out'}. Change to money ${r.type === 'income' ? 'out' : 'in'}`,
-          onclick: () => { r.type = r.type === 'income' ? 'expense' : 'income'; r.category = r.type === 'income' ? 'other-income' : 'other'; draw(); table.querySelectorAll('.import-flip')[i]?.focus(); },
+          onclick: () => { r.type = r.type === 'income' ? 'expense' : 'income'; r.category = r.type === 'income' ? 'other-income' : 'other'; draw(); },
         }, icon(r.type === 'income' ? 'arrowDown' : 'arrowUp', { size: 14 }), r.type === 'income' ? 'In' : 'Out');
         // A refund is money back on an expense: it stays an expense with a minus, and lowers what was spent.
         const amount = r.isRefund
@@ -135,7 +158,7 @@ function review(dialog, body, state, onChange, { resumed = false } = {}) {
             h('span', { class: 'list-title', text: r.merchant || r.description }),
             h('span', { class: 'list-sub' }, formatDay(r.date, { today: app.today }), r.description && r.description !== r.merchant ? ` · ${r.description}` : ''),
             r.duplicateOf && h('span', { class: 'small is-warn import-match' }, icon('alert', { size: 13 }), duplicateText(r.duplicateOf))),
-          h('div', { class: 'import-cat' }, cat),
+          h('div', { class: 'import-cat' }, r.moveWith ? moveCell(r) : [cat, r.moveWas && moveCell(r)]),
           h('div', { class: 'import-amount' }, amount));
         return li;
       })));
@@ -150,14 +173,17 @@ function review(dialog, body, state, onChange, { resumed = false } = {}) {
       try {
         const result = await api('/import/commit', {
           method: 'POST', timeout: 120_000,
-          body: { rows: chosen.map(({ date, description, merchant, type, amount, category: cat, isRefund }) => ({ date, description, merchant, type, amount, category: cat, ...(isRefund && { isRefund }) })), isPrivate: Boolean(isPrivate?.checked) },
+          body: {
+            rows: chosen.map(({ date, description, merchant, type, amount, category: cat, isRefund, moveWith }) => ({ date, description, merchant, type, amount, category: cat, ...(isRefund && { isRefund }), ...(moveWith && { moveWith }) })),
+            isPrivate: Boolean(isPrivate?.checked), ...(preview.accountId && { accountId: preview.accountId }),
+          },
         });
-        const batch = { batchId: result.batchId, count: result.count, date: app.today };
+        const batch = { batchId: result.batchId, count: result.count, moved: result.moved || 0, date: app.today };
         device.setJson(LAST, batch);
         kept = null;
         onChange();
         dialog.close();
-        toast(`Imported ${plural(result.count, 'entry', 'entries')}.${result.bills.length ? ` Marked as paid: ${result.bills.join(', ')}.` : ''}`, { action: 'Undo', seconds: 12, onAction: () => undoImport(batch, onChange) });
+        toast(`Imported ${entriesAndMoves(batch)}.${result.bills.length ? ` Marked as paid: ${result.bills.join(', ')}.` : ''}`, { action: 'Undo', seconds: 12, onAction: () => undoImport(batch, onChange) });
       } catch (err) {
         replace(alertBox, formAlert(err.message));
       }
@@ -167,7 +193,7 @@ function review(dialog, body, state, onChange, { resumed = false } = {}) {
   const flipAll = actionButton('Swap money in and out for all rows', async () => {
     if (isCsv) {
       try {
-        const again = await api('/import/preview', { method: 'POST', file: typed(file), query: { flip: String(!preview.flipSigns) } });
+        const again = await api('/import/preview', { method: 'POST', file: typed(file), query: { flip: String(!preview.flipSigns), account: preview.accountId } });
         Object.assign(state, { preview: again, rows: again.rows });
         ({ preview, rows } = state);
       } catch (err) { toastError(err); return; }
@@ -181,13 +207,14 @@ function review(dialog, body, state, onChange, { resumed = false } = {}) {
     rows.length === 0
       ? notice('warn', h('span', { text: 'No usable rows were found in that file. Rows need a date and an amount.' }))
       : [
+        from && h('p', { class: 'muted', text: `Statement of ${from.name}. To change that, choose the file again.` }),
         resumed && notice('info', h('span', { text: 'These are the rows you prepared earlier, as you left them.' })),
         (preview.duplicates > 0 || preview.skipped > 0) && notice('info', h('span', {
           text: [preview.duplicates > 0 && `${plural(preview.duplicates, 'row looks', 'rows look')} like something you already logged, and ${preview.duplicates === 1 ? 'is' : 'are'} unticked. Each says what it was matched with.`,
             preview.skipped > 0 && `${plural(preview.skipped, 'line was', 'lines were')} left out: no readable date, a future date or another currency.`].filter(Boolean).join(' '),
         })),
         h('div', { class: 'spread' }, summary, flipAll),
-        h('p', { class: 'small muted', text: 'If your spending shows as money in, swap them. Transfers between your own accounts are unticked.' }),
+        h('p', { class: 'small muted', text: `If your spending shows as money in, swap them. ${app.accounts.length > 1 ? 'Money to or from your other accounts is a move: it changes both balances and is not counted as spending.' : 'Transfers between your own accounts are unticked.'}` }),
         table, isPrivate, alertBox,
       ]);
   replace(dialog.foot,

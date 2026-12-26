@@ -32,6 +32,8 @@ function answerAi(request) {
       { date: today, description: 'Checkers Sixty60', amount: 412.9, direction: 'out', category: 'groceries' },
       { date: today, description: 'Monthly account fee', amount: 119, direction: 'out', category: 'fees' },
       { date: today, description: 'Transfer from J Dlamini', amount: 500, direction: 'in', category: 'other-income' },
+      { date: today, description: 'ATM cash withdrawal', amount: 400, direction: 'out', category: 'other' },
+      { date: today, description: 'Transfer to savings', amount: 1500, direction: 'out', category: 'other' },
     ] };
   }
   const total = Math.round((90 + Math.random() * 400) * 100) / 100;
@@ -48,6 +50,7 @@ export async function seed(prisma, state) {
   const { addDays, addMonths, fromYmd, todayIn } = await import('../src/utils/dates.js');
   const { createHousehold, joinHousehold, findByCode } = await import('../src/services/household.js');
   const { createEntry } = await import('../src/services/expenses.js');
+  const { addTransfer, createAccount } = await import('../src/services/accounts.js');
   const { divideEntry } = await import('../src/services/parts.js');
   const { createRecurring } = await import('../src/services/recurring.js');
   const { setBudget } = await import('../src/services/budgets.js');
@@ -71,6 +74,15 @@ export async function seed(prisma, state) {
   user = await prisma.user.findUnique({ where: { id: user.id } });
   partner = await prisma.user.findUnique({ where: { id: partner.id } });
   await addCategory(user.id, 'Kids', { emoji: '🧸' });
+
+  // Accounts come first, so that every entry below finds its own. The balances were "said" ten days ago:
+  // what is logged for the days since then has moved them.
+  const bank = await createAccount(user, { name: 'FNB cheque', kind: 'bank', balance: 9800 });
+  const cash = await createAccount(user, { name: 'Cash', kind: 'cash', balance: 1500 });
+  const savings = await createAccount(user, { name: 'Savings pocket', kind: 'savings', balance: 42000 });
+  const card = await createAccount(user, { name: 'Credit card', kind: 'card', balance: -6200, interest: 21.75, monthly: 900 });
+  await createAccount(user, { name: 'Car loan', kind: 'loan', balance: -86400, interest: 11.75, monthly: 3150 });
+  await prisma.account.updateMany({ where: { userId: user.id }, data: { balanceDay: fromYmd(addDays(todayIn(), -10)) } });
 
   const monthStart = `${today.slice(0, 7)}-01`;
   const bills = [
@@ -114,7 +126,7 @@ export async function seed(prisma, state) {
     }
   }
   await createEntry(user, { amount: 42.5, currency: 'USD', merchant: 'Apple', category: 'subscriptions', date: addDays(today, -4) }, { source: 'web', today });
-  await createEntry(user, { amount: 8999, merchant: 'Incredible Connection', category: 'shopping', date: addDays(today, -9), warrantyUntil: addMonths(today, 11), returnBy: addDays(today, 5), note: 'Laptop for work', isBusiness: true, vatNumber: '4000111222' }, { source: 'photo', today });
+  await createEntry(user, { amount: 8999, merchant: 'Incredible Connection', category: 'shopping', date: addDays(today, -9), warrantyUntil: addMonths(today, 11), returnBy: addDays(today, 5), note: 'Laptop for work', isBusiness: true, vatNumber: '4000111222', tax: 1173.78 }, { source: 'photo', today });
   await createEntry(user, { amount: 2000, merchant: 'School fees', category: 'education', paymentMethod: 'EFT', date: addDays(today, -1) }, { source: 'text', today });
   // Groceries with a present between them: one divided already, one still to do.
   const makro = await createEntry(user, { amount: 1249.5, merchant: 'Makro', category: 'groceries', paymentMethod: 'Card', date: addDays(today, -3), tax: 121.4, items: [
@@ -124,6 +136,10 @@ export async function seed(prisma, state) {
   await createEntry(user, { amount: 612.4, merchant: 'Woolworths', category: 'groceries', paymentMethod: 'Card', date: today, tax: 61.2, items: [
     { name: 'Chicken breasts', quantity: 1, unitPrice: 129.99 }, { name: 'Salad and vegetables', quantity: 1, unitPrice: 182.43 }, { name: 'Bath salts gift set', quantity: 1, unitPrice: 249.99, category: 'gifts' }, { name: 'Sourdough bread', quantity: 1, unitPrice: 49.99 },
   ] }, { source: 'photo', today });
+  await createEntry(user, { amount: 1349, merchant: 'Takealot', category: 'shopping', paymentMethod: 'Credit card', date: addDays(today, -3) }, { source: 'text', today });
+  await addTransfer(user, { from: bank.id, to: savings.id, amount: 2000, date: addDays(today, -1), note: 'Monthly saving' });
+  await addTransfer(user, { from: bank.id, to: cash.id, amount: 1000, date: addDays(today, -5), note: 'ATM' });
+  await addTransfer(user, { from: bank.id, to: card.id, amount: 900, date: addDays(today, -2) });
   await createEntry(user, { amount: 640, merchant: 'Dr Naidoo', category: 'health', taxCategory: 'medical', date: addDays(today, -12) }, { source: 'pdf', today });
   await createEntry(user, { amount: 389.9, merchant: 'Spar', category: 'groceries', date: addDays(today, -1), reviewReasons: ['items-total', 'date'] }, { source: 'photo', today });
   await createEntry(user, { amount: 215, merchant: "Nando's", category: 'dining', date: addDays(today, -2) }, { source: 'text', today });

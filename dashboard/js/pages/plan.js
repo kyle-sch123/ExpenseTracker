@@ -1,4 +1,4 @@
-// Plan: budgets, bills, savings goals and who owes whom. Each is a tab with its own address.
+// Plan: budgets, bills, savings goals, accounts and who owes whom. Each is a tab with its own address.
 
 import { h, icon, replace } from '../dom.js';
 import { api } from '../api.js';
@@ -9,9 +9,10 @@ import { link } from '../router.js';
 import { bar } from '../charts.js';
 import { actionButton, checkbox, confirmDialog, empty, field, formDialog, loadInto, skeletonRows, toast } from '../ui.js';
 import { budgetBadge } from './overview.js';
+import { accounts } from './accounts.js';
 
-const TABS = [['budgets', 'Budgets'], ['bills', 'Bills'], ['goals', 'Goals'], ['owed', 'Owed']];
-const RENDER = { budgets, bills, goals, owed };
+const TABS = [['budgets', 'Budgets'], ['bills', 'Bills'], ['goals', 'Goals'], ['accounts', 'Accounts'], ['owed', 'Owed']];
+const RENDER = { budgets, bills, goals, owed, accounts: url => accounts(region, url, openIfAsked) };
 const RHYTHMS = ['weekly 1', 'weekly 2', 'weekly 4', 'monthly 1', 'monthly 2', 'monthly 3', 'monthly 6', 'yearly 1', 'yearly 2'];
 
 let region;

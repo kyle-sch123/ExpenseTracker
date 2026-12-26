@@ -188,6 +188,7 @@ function editForm(entry, { dialog, changed }) {
     merchant: field({ label: 'Shop or description', value: entry.merchant, required: 'Say where the money went.', attrs: { maxlength: 120, autocomplete: 'off' }, class: 'wide' }),
     category: field({ label: 'Category', type: 'select', value: entry.category, options: catOptions() }),
     paymentMethod: field({ label: 'Paid by', type: 'select', value: entry.paymentMethod || '', options: [['', 'Not set'], ...new Set([...app.paymentMethods, entry.paymentMethod].filter(Boolean))].map(o => (Array.isArray(o) ? o : [o, o])) }),
+    account: app.accounts.length > 0 && field({ label: 'Account', type: 'select', value: entry.accountId || '', options: [...app.accounts.map(a => [a.id, a.name]), ['', 'No account']], hint: 'It follows how you paid, unless you choose one here.' }),
     tags: field({ label: 'Tags', optional: true, value: entry.tags.join(' '), hint: 'Separate with spaces. Up to 10.', attrs: { autocapitalize: 'off' }, class: 'wide' }),
     note: field({ label: 'Note', type: 'textarea', optional: true, value: entry.note || '', attrs: { maxlength: 500, rows: 2 }, class: 'wide' }),
     subtotal: field({ label: 'Subtotal', type: 'money', optional: true, value: entry.subtotal ?? '', validate: amountOk }),
@@ -230,7 +231,7 @@ function editForm(entry, { dialog, changed }) {
   const formId = uid('entry');
   const button = h('button', { type: 'submit', class: 'btn btn-primary', form: formId, text: 'Save changes' });
   const el = h('form', { id: formId, class: 'stack' },
-    h('div', { class: 'form-grid' }, f.merchant, f.total, f.currency, foreign, f.date, f.paymentMethod, f.type, f.category, h('div', { class: 'wide' }, learn), f.tags, f.note),
+    h('div', { class: 'form-grid' }, f.merchant, f.total, f.currency, foreign, f.date, f.paymentMethod, f.type, f.category, h('div', { class: 'wide' }, learn), f.account, f.tags, f.note),
     section(`Items${entry.items?.length ? ` (${entry.items.length})` : ''}`, entry.reviewReasons.some(r => r === 'items-total' || r === 'items'), items.el),
     section('Tax and business', entry.isBusiness || Boolean(entry.taxCategory), h('div', { class: 'form-grid' }, h('div', { class: 'wide' }, business), f.taxCategory, f.vatNumber, f.invoiceNumber, f.subtotal, f.tax, f.tip),
       entry.isBusiness && Math.abs(entry.homeTotal) > 5000 && !entry.vatNumber && h('p', { class: 'small muted', text: 'SARS asks for a full tax invoice above R 5,000: it shows the shop’s VAT number and your details.' })),
@@ -251,6 +252,7 @@ function editForm(entry, { dialog, changed }) {
     set('date', f.date.value, entry.date);
     set('category', f.category.value, entry.category);
     set('paymentMethod', f.paymentMethod.value || null, entry.paymentMethod);
+    if (f.account) set('accountId', f.account.value || null, entry.accountId || null);
     set('note', f.note.value || null, entry.note);
     if (f.tags.value.split(/[\s,]+/).filter(Boolean).join(' ') !== entry.tags.join(' ')) out.tags = f.tags.value.split(/[\s,]+/).filter(Boolean);
     for (const key of ['subtotal', 'tax', 'tip']) set(key, num(f[key].value), entry[key]);
@@ -263,7 +265,7 @@ function editForm(entry, { dialog, changed }) {
     return out;
   };
   wireForm(el, {
-    fields: Object.values(f), button, alertBox,
+    fields: Object.values(f).filter(Boolean), button, alertBox,
     submit: async () => {
       const body = patch();
       if (!Object.keys(body).length) { dialog.close(); return; }

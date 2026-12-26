@@ -14,7 +14,7 @@ import { actionButton, checkbox, confirmDialog, empty, field, formDialog, loadIn
 const SORTS = [['newest', 'Newest first'], ['oldest', 'Oldest first'], ['highest', 'Largest amount'], ['lowest', 'Smallest amount'], ['merchant', 'Shop, A to Z'], ['added', 'Last added']];
 const SOURCES = { photo: 'Photo of a slip', pdf: 'PDF', text: 'Typed in chat', voice: 'Voice note', web: 'Added here', import: 'Bank import', recurring: 'Bill, logged by itself', manual: 'Added by hand' };
 const OVERLAYS = ['entry', 'new', 'import', 'upload'];
-const FILTERS = ['search', 'type', 'category', 'payment', 'tag', 'member', 'source', 'business', 'review', 'view', 'merchant', 'item', 'taxCategory', 'slip', 'invoice'];
+const FILTERS = ['search', 'type', 'category', 'payment', 'tag', 'member', 'source', 'business', 'review', 'view', 'merchant', 'item', 'taxCategory', 'slip', 'invoice', 'account'];
 
 let listRegion;
 let shownList = null;   // the query the list on screen was loaded for
@@ -128,6 +128,7 @@ function chips(url, period) {
     q.get('merchant') && chip(`Shop: ${q.get('merchant')}`, { merchant: '' }),
     q.get('item') && chip(`Item: ${q.get('item')}`, { item: '' }),
     q.get('payment') && chip(`Paid by ${q.get('payment')}`, { payment: '' }),
+    q.get('account') && chip(`Account: ${app.accounts.find(a => a.id === q.get('account'))?.name || 'removed'}`, { account: '' }),
     q.get('tag') && chip(`#${q.get('tag')}`, { tag: '' }),
     q.get('member') && chip(`By ${memberName(q.get('member'))}`, { member: '' }),
     q.get('source') && chip(SOURCES[q.get('source')] || q.get('source'), { source: '' }),
@@ -151,6 +152,7 @@ async function openFilters(url) {
   const type = field({ label: 'Money in or out', type: 'select', value: q.get('type') || '', options: [any, ['expense', 'Money out'], ['income', 'Money in']] });
   const payment = field({ label: 'Paid by', type: 'select', value: q.get('payment') || '', options: [any, ...new Set([...options.paymentMethods, q.get('payment')].filter(Boolean))].map(o => (Array.isArray(o) ? o : [o, o])) });
   const tag = field({ label: 'Tag', type: 'select', value: q.get('tag') || '', options: [any, ...new Set([...options.tags, q.get('tag')].filter(Boolean))].map(o => (Array.isArray(o) ? o : [o, `#${o}`])) });
+  const account = app.accounts.length > 0 && field({ label: 'Account', type: 'select', value: q.get('account') || '', options: [any, ...app.accounts.map(a => [a.id, a.name])], hint: app.household ? 'Only your own entries belong to your accounts.' : '' });
   const source = field({ label: 'How it was logged', type: 'select', value: q.get('source') || '', options: [any, ...Object.entries(SOURCES)] });
   const business = field({ label: 'Business', type: 'select', value: q.get('business') || '', options: [any, ['true', 'Business only'], ['false', 'Not business']] });
   const member = app.household && field({ label: 'Logged by', type: 'select', value: q.get('view') === 'me' ? app.me.id : q.get('member') || '', options: [['', 'Everyone'], ...app.household.members.map(m => [m.id, m.isYou ? `${m.name} (you)` : m.name])] });
@@ -160,11 +162,11 @@ async function openFilters(url) {
       h('input', { type: 'checkbox', value: c.key, checked: chosen.has(c.key) }), h('span', null, h('span', { 'aria-hidden': 'true', text: `${c.emoji} ` }), c.label)))));
   const dialog = formDialog({
     title: 'Filters', submitLabel: 'Show results',
-    fields: [type, business, payment, tag, source, member, h('div', { class: 'wide' }, review), cats],
+    fields: [type, business, payment, account, tag, source, member, h('div', { class: 'wide' }, review), cats],
     submit: async () => {
       const mine = member && member.value === app.me.id;
       setFilters(url, {
-        type: type.value, payment: payment.value, tag: tag.value, source: source.value, business: business.value,
+        type: type.value, payment: payment.value, account: account ? account.value : q.get('account'), tag: tag.value, source: source.value, business: business.value,
         member: mine ? '' : member?.value, view: mine ? 'me' : '', review: review.checked ? 'true' : '',
         category: [...cats.querySelectorAll('input:checked')].map(i => i.value).join(','),
       });
@@ -365,6 +367,7 @@ function refreshAll() {
 // ── Add by hand ──────────────────────────────────────────────────────────────
 
 const DRAFT = 'draft:new-entry';
+const AUTO = 'auto'; // the account follows the way of paying
 
 function openNew(startType, onClose) {
   const draft = visit.getJson(DRAFT) || {};
@@ -382,6 +385,7 @@ function openNew(startType, onClose) {
   const date = field({ label: 'Date', type: 'date', value: draft.date || app.today, required: 'Choose the day it happened.', attrs: { max: app.today }, class: 'half' });
   const cat = field({ label: 'Category', type: 'select', value: draft.category || '', options: [['', 'Choose for me'], ...catOptions()] });
   const payment = field({ label: 'Paid by', type: 'select', value: draft.paymentMethod || '', options: [['', 'Not set'], ...app.paymentMethods.map(p => [p, p])], class: 'half' });
+  const account = app.accounts.length > 0 && field({ label: 'Account', type: 'select', value: draft.account ?? AUTO, options: [[AUTO, 'By how you paid'], ...app.accounts.map(a => [a.id, a.name]), ['', 'No account']], hint: 'Its balance moves with this entry.' });
   const tags = field({ label: 'Tags', optional: true, value: draft.tags || '', hint: 'Separate with spaces.', attrs: { autocapitalize: 'off' }, class: 'wide' });
   const note = field({ label: 'Note', type: 'textarea', optional: true, value: draft.note || '', attrs: { maxlength: 500, rows: 2 }, class: 'wide' });
   const business = checkbox({ label: 'This is a business expense', hint: 'It is kept for your tax-year report.', checked: draft.isBusiness });
@@ -396,13 +400,13 @@ function openNew(startType, onClose) {
 
   const values = () => ({
     type, amount: amount.value, currency: currency.value, merchant: merchant.value, date: date.value, category: cat.value,
-    paymentMethod: payment.value, tags: tags.value, note: note.value, isBusiness: business.checked && !isIncome(), isPrivate: Boolean(isPrivate?.checked),
+    paymentMethod: payment.value, account: account ? account.value : AUTO, tags: tags.value, note: note.value, isBusiness: business.checked && !isIncome(), isPrivate: Boolean(isPrivate?.checked),
   });
   let saved = false;
   const dialog = formDialog({
     title: type === 'income' ? 'Add money in' : 'Add an expense', submitLabel: 'Save',
     guard: false,
-    fields: [amount, currency, merchant, date, payment, typeField, cat, tags, note],
+    fields: [amount, currency, merchant, date, payment, account, typeField, cat, tags, note],
     extra: h('div', null, business, isPrivate),
     onClose: () => {
       // Closing by accident (or a reload) should not cost what was typed.
@@ -413,7 +417,10 @@ function openNew(startType, onClose) {
       const v = values();
       const result = await api('/receipts', {
         method: 'POST', query: { check: 'true' },
-        body: { ...v, amount: parseMoney(v.amount), category: v.category || undefined, paymentMethod: v.paymentMethod || undefined, tags: v.tags.split(/[\s,]+/).filter(Boolean) },
+        body: {
+          ...v, amount: parseMoney(v.amount), category: v.category || undefined, paymentMethod: v.paymentMethod || undefined, tags: v.tags.split(/[\s,]+/).filter(Boolean),
+          account: undefined, ...(v.account !== AUTO && { accountId: v.account || null }),
+        },
       });
       saved = true;
       visit.remove(DRAFT);
