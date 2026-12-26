@@ -30,6 +30,7 @@ const PATCHES = [
   ["it's groceries", { category: 'groceries' }],
   ['it was at woolies', { merchant: 'Woolworths' }],
   ['shop: Spar', { merchant: 'Spar' }],
+  ['at Spar', { merchant: 'Spar' }],
   ['merchant is Jabu Tyres', { merchant: 'Jabu Tyres' }],
   ['paid cash', { paymentMethod: 'Cash' }],
   ['paid with card', { paymentMethod: 'Card' }],
@@ -62,7 +63,6 @@ const REPLIES = [
   ['yesterday', { date: '2026-12-25' }],
   ['cash', { paymentMethod: 'Cash' }],
   ['checkers', { merchant: 'Checkers' }],
-  ['at Spar', { merchant: 'Spar' }],
   ['usd', { currency: 'USD' }],
 ];
 for (const [text, want] of REPLIES) {

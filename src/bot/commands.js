@@ -257,7 +257,7 @@ async function addBill(ctx, text) {
   if (!parsed || parsed.length !== 1 || !parsed[0].merchant) return ctx.reply('Tell me the name, the amount and when. For example: *bill netflix 199 monthly on the 5th*');
   const { bill, note, buttons } = await saveBill(ctx, parsed[0]);
   if (times) await updateRecurring(ctx.user, bill.id, { remaining: Number(times[1]) });
-  await ctx.done('bill', { ids: [bill.id] });
+  await ctx.done('bills', { bills: [{ id: bill.id, before: bill.earlier }] });
   return ctx.reply(times ? `${note}\nIt stops after ${times[1]} payments.` : note, buttons);
 }
 
@@ -283,7 +283,7 @@ async function skipBill(ctx, name) {
   const bill = await findRecurring(ctx.user, name);
   if (!bill) return false;
   const next = await skipRecurring(ctx.user, bill.id);
-  await ctx.done('bill-change', { id: bill.id, before: { nextDue: toYmd(bill.nextDue) } });
+  await ctx.done('bills', { bills: [{ id: bill.id, before: bill }] });
   return ctx.reply(`⏭️ Skipped ${bill.merchant}. Next one: ${formatDay(next.nextDue, { today: ctx.today })}.`);
 }
 
@@ -291,7 +291,7 @@ async function stopBill(ctx, name) {
   const bill = await findRecurring(ctx.user, name.replace(/^(?:the|my)\s+|\s+(?:bill|subscription|debit order)$/gi, ''));
   if (!bill) return false;
   await updateRecurring(ctx.user, bill.id, { active: false });
-  await ctx.done('bill-change', { id: bill.id, before: { active: true } });
+  await ctx.done('bills', { bills: [{ id: bill.id, before: bill }] });
   const saving = bill.category === 'subscriptions' ? ` If you cancelled it, that saves ${money(ctx, monthlyCost(bill) * 12, 0)} a year.` : '';
   return ctx.reply(`🛑 Stopped tracking ${bill.merchant}.${saving} Past payments stay.`);
 }
@@ -312,7 +312,7 @@ async function autoBill(ctx, name) {
   const bill = await findRecurring(ctx.user, name);
   if (!bill) return false;
   const updated = await updateRecurring(ctx.user, bill.id, { autoLog: !bill.autoLog });
-  await ctx.done('bill-change', { id: bill.id, before: { autoLog: bill.autoLog } });
+  await ctx.done('bills', { bills: [{ id: bill.id, before: bill }] });
   return ctx.reply(updated.autoLog
     ? `🤖 I will log ${bill.merchant} by myself on the day it is due.`
     : `👍 I will remind you about ${bill.merchant} instead of logging it.`);

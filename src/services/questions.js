@@ -6,7 +6,7 @@ import { formatMoney, round2 } from '../utils/money.js';
 import { addDays, extractPeriod, formatDay, fromYmd, isYmd, monthRange, relativeDay, toYmd } from '../utils/dates.js';
 import { categoryEmoji, categoryLabel, isIncomeCategory } from '../config/categories.js';
 import { findMerchant } from '../config/merchants.js';
-import { matchCategory } from '../bot/quickAdd.js';
+import { looksLikeQuestion, matchCategory } from '../bot/quickAdd.js';
 import { byCategory, byMerchant, loadEntries, monthlyTrend, previousPeriod, totals } from './analytics.js';
 
 const FILLER = /\b(?:how much|how many|how often|what|whats|what's|did|do|does|have|has|had|i|we|me|my|our|spend|spent|spending|cost|costs|paid|pay|the|a|an|on|at|for|in|to|of|was|is|are|total|altogether|money|go|went|gone|show|all|list|times|time|so far|please|buy|bought|expenses?|purchases?|transactions?|slips?|receipts?|average|on average|per|usually|biggest|largest|highest|most|expensive|top|this|get|got|many|much|been|and)\b/gi;
@@ -30,6 +30,8 @@ export function parseQuestion(text, { today, custom = [] }) {
   const looksRight = /\b(?:how much|how many|how often|spend|spent|spending|cost|total|biggest|largest|highest|average|expensive|earn|earned|income|hoeveel)\b/.test(input);
   if (!looksRight) return null;
   if (/\b(?:compare|compared|versus|vs|than|save|afford|should|budget|why|predict|will)\b/.test(input)) return null;
+  // "We ended up spending two hundred rand at Spar" tells, it does not ask.
+  if (!looksLikeQuestion(text) && (input.split(/\s+/).length > 10 || /\b(?:rands?|bucks|hundred|thousand|honderd|duisend)\b/.test(input))) return null;
 
   let metric = 'total';
   if (/\b(?:how many|how often)\b/.test(input)) metric = 'count';

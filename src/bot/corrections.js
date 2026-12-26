@@ -107,8 +107,10 @@ export function parseCorrection(input, { today, custom = [], replying = false })
   // ── "it was 50", "actually 55 at Spar yesterday" ───────────────────────────
   const said = text.match(/^(?:no,?\s+|sorry,?\s+|oops,?\s+)?(?:it|that|this|the (?:amount|total|price|date))\s*(?:'s|\s(?:was|is|should be|should have been|should've been|cost))\s+(?:actually |really |only |rather )?(.+)$/i)
     || text.match(/^(?:was|should be|make it|make that|dit was)\s+(?:actually |only |rather )?(.+)$/i);
+  // "at Vida", sent after "coffee 45".
+  const where = /^(?:at|from|@)\s+\S+(?:\s+\S+){0,3}$/i.test(text) ? text : null;
   const lead = LEAD.test(text) && /^(?:no|nope|sorry|oops|ag|actually|wait|correction|fix|change|edit)\b/i.test(text) ? text.replace(LEAD, '') : null;
-  const rest = said ? said[1] : (lead || (replying ? text : null));
+  const rest = said ? said[1] : (lead || where || (replying ? text : null));
   if (!rest) return null;
   const read = readFields(rest, { today, custom });
   return read && patch(read);

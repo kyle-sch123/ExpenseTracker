@@ -215,9 +215,10 @@ const messageSchema = (categories, voice) => object({
     currency: nullable('string', { description: 'ISO code, only when one is mentioned' }),
     merchant: nullable('string', { description: 'Shop, person or short description' }),
     category: { type: 'string', enum: categories },
-    date: nullable('string', { description: 'YYYY-MM-DD, null when not mentioned' }),
+    date: nullable('string', { description: 'YYYY-MM-DD, null when not mentioned. For a bill: when it is next due' }),
     payment_method: nullable('string'),
     note: nullable('string'),
+    repeats: { type: 'string', enum: [UNKNOWN, 'weekly', 'monthly', 'yearly'], description: 'Only for a bill or income they say comes back regularly' },
   })),
   query: object({
     metric: { type: 'string', enum: [UNKNOWN, 'total', 'count', 'average', 'largest', 'list', 'by_category', 'by_merchant', 'by_month', 'compare', 'income', 'left'] },

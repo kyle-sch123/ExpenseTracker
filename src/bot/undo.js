@@ -5,12 +5,12 @@
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney } from '../utils/money.js';
-import { fromYmd, toYmd } from '../utils/dates.js';
+import { toYmd } from '../utils/dates.js';
 import { removeBudget, setBudget } from '../services/budgets.js';
 import { deleteDebt, reopenDebts } from '../services/debts.js';
 import { deleteBatch, deleteEntry, latestEntry, updateEntry } from '../services/expenses.js';
 import { contribute, deleteGoal } from '../services/goals.js';
-import { deleteRecurring, ownRecurring } from '../services/recurring.js';
+import { deleteRecurring, restoreRecurring } from '../services/recurring.js';
 import { deleteRule, learnRule } from '../services/rules.js';
 import { deleteTrip } from '../services/trips.js';
 import { entryCard, entryLine } from './messages.js';
@@ -33,17 +33,22 @@ export function removedText(ctx, entries) {
     : `🗑️ Removed ${entries.length} entries, ${formatMoney(entries.reduce((n, e) => n + e.homeTotal, 0), ctx.user.currency)} in total.`;
 }
 
-const dropBills = async (user, ids) => {
-  const bills = [];
-  for (const id of ids) bills.push(await deleteRecurring(user, id));
-  return `↩️ ${bills.map(b => b.merchant).join(' and ')} ${bills.length === 1 ? 'is' : 'are'} no longer tracked.`;
-};
+/** Bills are noted as { id }, plus the earlier row in `before` when the bill already existed. */
+async function reverseBills(user, bills) {
+  const lines = [];
+  for (const { id, before } of bills) {
+    lines.push(before
+      ? `↩️ ${(await restoreRecurring(user, before)).merchant} is back as it was.`
+      : `↩️ ${(await deleteRecurring(user, id)).merchant} is no longer tracked.`);
+  }
+  return lines.join('\n');
+}
 
 // How to reverse each kind of action. Returns the reply.
 const REVERSE = {
   async entries(ctx, { batchId, bills = [] }) {
     const removed = await deleteBatch(ctx.user, batchId);
-    return [removed.length && removedText(ctx, removed), bills.length && await dropBills(ctx.user, bills)].filter(Boolean).join('\n') || null;
+    return [removed.length && removedText(ctx, removed), bills.length && await reverseBills(ctx.user, bills)].filter(Boolean).join('\n') || null;
   },
   async change(ctx, { id, before, rule }) {
     const { user, today, custom } = ctx;
@@ -52,13 +57,7 @@ const REVERSE = {
     else if (rule) await deleteRule(user.id, rule.id);
     return entryCard(entry, { user, today, custom, title: '↩️ *Changed back*' });
   },
-  bill: (ctx, { ids }) => dropBills(ctx.user, ids),
-  async 'bill-change'(ctx, { id, before }) {
-    const bill = await ownRecurring(ctx.user, id);
-    const { nextDue, ...rest } = before;
-    await prisma.recurring.update({ where: { id: bill.id }, data: { ...rest, ...(nextDue && { nextDue: fromYmd(nextDue) }) } });
-    return `↩️ ${bill.merchant} is back as it was.`;
-  },
+  bills: (ctx, { bills }) => reverseBills(ctx.user, bills),
   async split(ctx, { id }) {
     const { count } = await prisma.debt.deleteMany({ where: { userId: ctx.user.id, receiptId: id, settledAt: null } });
     return count ? '↩️ No longer split. Nobody owes you for it.' : null;

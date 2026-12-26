@@ -10,12 +10,11 @@ import {
   EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryEmoji, categoryLabel,
 } from '../config/categories.js';
 import { ownEntry, createEntry, deleteBatch, deleteEntry, latestEntry, resolveReview, updateEntry } from '../services/expenses.js';
-import { getSession } from '../services/conversationState.js';
 import { askWhatToUndo, removedText, restorePatch, reverse } from './undo.js';
 import { splitEntry } from '../services/debts.js';
 import { createRecurring, shiftDue } from '../services/recurring.js';
 import { applyRuleToPast } from '../services/rules.js';
-import { clearSession, setSession } from '../services/conversationState.js';
+import { clearSession, getSession, setSession } from '../services/conversationState.js';
 import { parseCorrection, readDeadline } from './corrections.js';
 import { firstDueDate, extractAmount, matchCategory, parseQuickAdd } from './quickAdd.js';
 import { REVIEW_TEXT, batchCard, billNote, entryAmount, entryButtons, entryCard, entryLine } from './messages.js';
@@ -43,17 +42,17 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
   const bills = entries.filter(e => e.recurring);
   const single = entries.filter(e => !e.recurring);
   const billNotes = [];
-  const billIds = [];
+  const undoBills = [];
   let billButtons;
   for (const e of bills) {
     const { bill, note, buttons } = await saveBill(ctx, e);
     billNotes.push(note);
     if (bills.length === 1 && !single.length) billButtons = buttons;
-    billIds.push(bill.id);
+    undoBills.push({ id: bill.id, before: bill.earlier });
   }
   if (!single.length) {
     const id = await ctx.reply(billNotes.join('\n\n'), billButtons);
-    await ctx.done('bill', { ids: billIds, messageId: id });
+    await ctx.done('bills', { bills: undoBills, messageId: id });
     return id;
   }
 
@@ -70,9 +69,16 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
       { id: `undo:${batchId}`, title: '↩️ Undo all' }, { id: 'cmd:summary', title: '📊 This month' },
     ]);
   await ctx.remember([id, ctx.messageId], saved);
-  await ctx.done('entries', { batchId, bills: billIds, messageId: id });
+  await ctx.done('entries', { batchId, bills: undoBills, messageId: id });
   return id;
 }
+
+const billButtonsFor = bill => [
+  { id: `bill:paid:${bill.id}`, title: bill.type === 'income' ? '✅ Received today' : '✅ Paid today' },
+  { id: `bill:day:${bill.id}`, title: '📅 Change day' },
+  // This button deletes, so it is only for a bill that is new.
+  !bill.earlier && { id: `bill:del:${bill.id}`, title: '↩️ Undo' },
+].filter(Boolean);
 
 /** Create a bill from "netflix 199 monthly on the 5th". */
 export async function saveBill(ctx, entry) {
@@ -83,18 +89,15 @@ export async function saveBill(ctx, entry) {
   const bill = await createRecurring(user, {
     type: entry.type || 'expense', merchant: entry.merchant, amount: Math.abs(entry.amount), currency: entry.currency || user.currency,
     ...(entry.category && { category: entry.category }), paymentMethod: entry.paymentMethod,
-    frequency: recurring.frequency, nextDue, ...(recurring.day && { anchorDay: recurring.day }),
+    frequency: recurring.frequency, ...(nextDue && { nextDue }), ...(recurring.day && { anchorDay: recurring.day }),
   });
   const income = bill.type === 'income';
   const due = relativeDay(bill.nextDue, today, { inline: true });
   const reminder = !income && user.reminders && (due === 'today' ? ' After that I will remind you the day before.' : ' I will remind you the day before.');
-  const note = `🔁 *${bill.merchant}*: ${formatMoney(bill.amount, bill.currency)} ${bill.frequency}\n${income ? 'Next expected' : 'Next due'}: ${due}.${reminder || ''}`;
-  const buttons = [
-    { id: `bill:paid:${bill.id}`, title: income ? '✅ Received today' : '✅ Paid today' },
-    { id: `bill:day:${bill.id}`, title: '📅 Change day' },
-    { id: `bill:del:${bill.id}`, title: '↩️ Undo' },
-  ];
-  return { bill, note, buttons };
+  const was = bill.earlier?.active && (bill.earlier.amount !== bill.amount || bill.earlier.frequency !== bill.frequency)
+    ? ` (was ${formatMoney(bill.earlier.amount, bill.earlier.currency)} ${bill.earlier.frequency})` : '';
+  const note = `🔁 *${bill.merchant}*: ${formatMoney(bill.amount, bill.currency)} ${bill.frequency}${was}\n${income ? 'Next expected' : 'Next due'}: ${due}.${reminder || ''}`;
+  return { bill, note, buttons: billButtonsFor(bill) };
 }
 
 /** Reply for a slip that was read from a photo or PDF. */
@@ -259,10 +262,10 @@ async function repeatEntry(ctx, entry, recurring) {
     prisma.recurring.update({ where: { id: bill.id }, data: { lastPaidAt: entry.date } }),
   ]);
   await ctx.reply(
-    `🔁 *${bill.merchant}* is now a ${bill.frequency} bill of ${formatMoney(bill.amount, bill.currency)}. Next one: ${formatDay(bill.nextDue, { today: ctx.today })}. I will remind you the day before.`,
-    [{ id: `bill:day:${bill.id}`, title: '📅 Change day' }, { id: `bill:del:${bill.id}`, title: '↩️ Undo' }],
+    `🔁 *${bill.merchant}* is now a ${bill.frequency} bill of ${formatMoney(bill.amount, bill.currency)}. Next one: ${formatDay(bill.nextDue, { today: ctx.today })}.${ctx.user.reminders && bill.type === 'expense' ? ' I will remind you the day before.' : ''}`,
+    billButtonsFor(bill).slice(1),
   );
-  await ctx.done('bill', { ids: [bill.id] });
+  await ctx.done('bills', { bills: [{ id: bill.id, before: bill.earlier }] });
 }
 
 // ── Buttons ──────────────────────────────────────────────────────────────────

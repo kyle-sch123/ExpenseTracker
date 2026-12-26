@@ -29,7 +29,7 @@ export async function handleMessage(user, message) {
   try {
     await respond(ctx, message);
   } catch (err) {
-    if (!(err instanceof UserError)) console.error(`[Bot] ${message.type} message failed:`, err);
+    if (!(err instanceof UserError)) console.error(`[Bot] ${message.type} message failed:`, err.code ? `${err.code} ${err.message}` : err);
     await ctx.reply(explain(err)).catch(e => console.error('[Bot] Could not send the error reply:', e.message));
   }
   await ctx.finish();
@@ -80,34 +80,48 @@ async function handleText(ctx, input, heard) {
   if (await runCommand(ctx, text)) return;
   if (await tryCorrection(ctx, text)) return;
 
-  if (heard && await useInterpretation(ctx, heard, 'voice')) return;
   const entries = parseQuickAdd(text, ctx);
-  if (entries) {
+  // A transcript is read by Gemini, except bills: those need dates our own parser knows best.
+  if (heard && !entries?.some(e => e.recurring) && await useInterpretation(ctx, heard, 'voice')) return;
+  const save = async () => {
     if (entries.length === 1 && !entries[0].merchant) await askWhatFor(ctx, entries[0]);
     else await saveEntries(ctx, entries, { source: heard ? 'voice' : 'text' });
-    return;
-  }
-  const query = parseQuestion(text, ctx);
+  };
+  if (entries && (heard || !entries.some(e => e.unsure))) return save();
+  const query = entries ? null : parseQuestion(text, ctx);
   if (query) { await ctx.reply(await answerQuestion(user, query, ctx)); return; }
 
   const worthAsking = /\d/.test(text) || looksLikeQuestion(text) || NUMBER_WORDS.test(text) || text.split(/\s+/).length >= 5;
   if (!heard && worthAsking) {
-    const { allowed } = await checkDailyLimit(user, 'message');
-    if (allowed) {
-      ctx.typing();
-      const read = await interpretText(text, { today: ctx.today, currency: user.currency, custom: ctx.custom });
-      if (await useInterpretation(ctx, read, 'text')) return;
+    try {
+      const read = await askGemini(ctx, text);
+      if (read && await useInterpretation(ctx, read, 'text')) return;
+      if (!read && entries) return save();
+    } catch (err) {
+      if (!entries) throw err; // our own reading is better than none
+      return save();
     }
   }
   await ctx.reply(HINT);
+}
+
+/** Null when someone used up their AI calls for the day. */
+async function askGemini(ctx, text) {
+  const { allowed } = await checkDailyLimit(ctx.user, 'message');
+  if (!allowed) return null;
+  ctx.typing();
+  return interpretText(text, { today: ctx.today, currency: ctx.user.currency, custom: ctx.custom });
 }
 
 /** Act on what Gemini understood. Returns false when that was nothing. */
 async function useInterpretation(ctx, read, source) {
   const entries = read.entries.filter(e => Number.isFinite(Number(e.amount)) && Number(e.amount) !== 0);
   if (entries.length) {
-    await saveEntries(ctx, entries.map(({ payment_method: paymentMethod, ...e }) => ({
+    await saveEntries(ctx, entries.map(({ payment_method: paymentMethod, repeats, ...e }) => ({
       ...e, merchant: e.merchant || e.note, paymentMethod, date: e.date && e.date <= ctx.today ? e.date : ctx.today,
+      ...(repeats && repeats !== 'none' && {
+        recurring: { frequency: repeats, ...(e.date > ctx.today && { date: e.date, day: Number(e.date.slice(8)) }) },
+      }),
     })), { source });
     return true;
   }

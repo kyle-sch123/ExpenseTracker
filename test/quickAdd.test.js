@@ -208,6 +208,21 @@ test('category names, labels and plurals match', () => {
 test('first due date of a recurring bill', () => {
   assert.equal(firstDueDate({ frequency: 'monthly', day: 15 }, TODAY), '2027-01-15');
   assert.equal(firstDueDate({ frequency: 'monthly', day: 28 }, TODAY), '2026-12-28');
-  assert.equal(firstDueDate({ frequency: 'monthly', day: null }, TODAY), TODAY);
+  assert.equal(firstDueDate({ frequency: 'monthly', day: null }, TODAY), null); // nothing said about it
   assert.equal(firstDueDate({ frequency: 'weekly', weekday: 'friday' }, TODAY), '2027-01-01');
+});
+
+test('bills keep the date they are first due', () => {
+  const due = text => {
+    const [entry] = parseQuickAdd(text, { today: TODAY });
+    return [entry.merchant, entry.amount, entry.recurring.frequency, firstDueDate(entry.recurring, TODAY)];
+  };
+  assert.deepEqual(due('car licence 800 yearly on 3 march'), ['Car Licence', 800, 'yearly', '2027-03-03']);
+  assert.deepEqual(due('gym 500 monthly starting 1 feb'), ['Gym', 500, 'monthly', '2027-02-01']);
+  assert.deepEqual(due('school fees 4500 every month from january'), ['School Fees', 4500, 'monthly', '2027-01-01']);
+  assert.deepEqual(due('tv licence 265 every june'), ['Tv Licence', 265, 'yearly', '2027-06-01']);
+  assert.deepEqual(due('mom birthday 500 every 14 june'), ['Mom Birthday', 500, 'yearly', '2027-06-14']);
+  assert.deepEqual(due('phone 599 monthly due the 28th'), ['Phone', 599, 'monthly', '2026-12-28']);
+  assert.deepEqual(due('cleaner 350 every friday starting 8 jan'), ['Cleaner', 350, 'weekly', '2027-01-08']);
+  assert.deepEqual(due('insurance 1200 monthly from Discovery'), ['Discovery', 1200, 'monthly', null]);
 });

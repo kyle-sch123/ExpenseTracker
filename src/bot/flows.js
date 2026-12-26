@@ -68,7 +68,7 @@ const STEPS = {
     if (!nextDue) return false;
     const before = await ownRecurring(ctx.user, id);
     const bill = await updateRecurring(ctx.user, id, { nextDue, ...(day && { anchorDay: Number(day[1]) }) });
-    await ctx.done('bill-change', { id, before: { nextDue: toYmd(before.nextDue), anchorDay: before.anchorDay } });
+    await ctx.done('bills', { bills: [{ id, before }] });
     await ctx.reply(`📅 *${bill.merchant}* is next due ${relativeDay(bill.nextDue, today, { inline: true })}, ${bill.frequency}.`);
     return true;
   },
@@ -174,7 +174,7 @@ async function handleBill(ctx, action, id) {
       return ctx.reply(`${bill.merchant} is next due ${formatDay(bill.nextDue, { today })}. Send *skip ${bill.merchant.toLowerCase()}* to skip that one.`);
     }
     const next = await skipRecurring(user, id);
-    await ctx.done('bill-change', { id, before: { nextDue: toYmd(bill.nextDue) } });
+    await ctx.done('bills', { bills: [{ id, before: bill }] });
     return ctx.reply(`⏭️ Skipped. ${bill.merchant} is next due ${formatDay(next.nextDue, { today })}.`);
   }
   if (action !== 'paid') return null;

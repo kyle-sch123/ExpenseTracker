@@ -61,7 +61,9 @@ const FILLER = new Set([
   'betaal', 'vir', 'gekoop', 'het', 'ek', 'die', "'n", 'refund', 'refunded',
 ]);
 
+const MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
 const FREQUENCY_RULES = [
+  [new RegExp(`\\b(?:every|each)(?=\\s+(?:\\d{1,2}(?:st|nd|rd|th)?\\s+)?${MONTH}\\b)`, 'i'), () => ({ frequency: 'yearly', keep: 'on' })],
   [/\b(?:is\s+|are\s+)?due\s+(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)\b(?:\s+(?:of\s+)?(?:the|every|each)\s+month)?(?!\s+(?:of\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))/i, m => ({ frequency: 'monthly', day: Number(m[1]) })],
   [/\b(?:every|each)\s+(?:month\s+)?(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:\s+(?:of\s+)?(?:the\s+|every\s+|each\s+)?month)?\b(?!\s*(?:day|week|month|year))/i, m => ({ frequency: 'monthly', day: Number(m[1]) })],
   [/\b(?:on\s+)?the\s+(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(?:every|each)\s+month\b/i, m => ({ frequency: 'monthly', day: Number(m[1]) })],
@@ -70,6 +72,21 @@ const FREQUENCY_RULES = [
   [/\b(?:every\s+week|each\s+week|weekly|per\s+week|a\s+week|p\/w)\b/i, () => ({ frequency: 'weekly' })],
   [/\b(?:every\s+year|each\s+year|yearly|annually|per\s+year|a\s+year|per\s+annum|p\.?a\.?|p\/a)\b/i, () => ({ frequency: 'yearly' })],
 ];
+const FREQUENCY_WORDS = /\b(?:monthly|every\s+month|each\s+month|per\s+month|a\s+month|p\/m)\b/i;
+
+const STARTS = new RegExp(`\\b(?:(?:next|first)\\s+)?(?:starting|starts?|beginning|begins|from|due|renews?|payable)\\s+(?:on\\s+|from\\s+|in\\s+)?(?=(?:the\\s+)?\\d{1,2}(?:st|nd|rd|th)?\\b|${MONTH}\\b|next\\b|tomorrow\\b|today\\b|\\w+day\\b)`, 'i');
+const IN_MONTH = new RegExp(`\\b(?:on|in|every|each)\\s+(${MONTH})\\b(?:\\s+(\\d{4}))?`, 'i');
+
+/** When a bill is first due: "on 3 march", "starting 1 feb", "in june". */
+function extractFirstDue(text, today) {
+  const plain = text.replace(STARTS, 'on ');
+  const dated = extractDate(plain, today, { future: true });
+  if (dated.date) return dated;
+  const month = plain.match(IN_MONTH);
+  if (!month) return { date: null, rest: text };
+  const { date } = extractDate(`1 ${month[1]} ${month[2] || ''}`, today, { future: true });
+  return { date, rest: squeeze(plain.replace(month[0], ' ')) };
+}
 
 export function looksLikeQuestion(text) {
   return QUESTION.test(String(text).trim());
@@ -116,6 +133,7 @@ export function extractAmount(text) {
     amount: best.value,
     sign: best.sign,
     currency: best.currency,
+    marked: best.marked,
     before: text.slice(0, best.index),
     after: text.slice(best.index + best.length),
     rest: squeeze(`${text.slice(0, best.index)} ${text.slice(best.index + best.length)}`),
@@ -164,7 +182,10 @@ export function extractFrequency(text) {
     if (!m) continue;
     const spec = build(m);
     if (spec.day !== undefined && spec.day !== null && (spec.day < 1 || spec.day > 31)) continue;
-    return { ...spec, rest: squeeze(`${text.slice(0, m.index)} ${text.slice(m.index + m[0].length)}`) };
+    const { keep = '', ...frequency } = spec;
+    const rest = `${text.slice(0, m.index)} ${keep} ${text.slice(m.index + m[0].length)}`;
+    // "monthly, due the 28th" says it twice.
+    return { ...frequency, rest: squeeze(frequency.day ? rest.replace(FREQUENCY_WORDS, ' ') : rest) };
   }
   return null;
 }
@@ -224,13 +245,14 @@ function parseSegment(segment, context) {
   const frequency = extractFrequency(text);
   if (frequency) {
     const { rest, ...spec } = frequency;
-    entry.recurring = spec;
-    text = rest;
+    const first = extractFirstDue(rest, today);
+    entry.recurring = { ...spec, ...(first.date && { date: first.date, ...(!spec.day && { day: Number(first.date.slice(8)) }) }) };
+    text = first.rest;
+  } else {
+    const dated = extractDate(text, today);
+    entry.date = dated.date;
+    text = dated.rest;
   }
-
-  const dated = extractDate(text, today);
-  entry.date = dated.date;
-  text = dated.rest;
 
   const payment = extractPayment(squeeze(text));
   const withPayment = extractAmount(payment.rest);
@@ -284,6 +306,8 @@ function parseSegment(segment, context) {
     .some(known => known && normalizeMerchant(known) === normalizeMerchant(description));
   if (merchant && description && !entry.note && !saysNothingNew) entry.note = description;
   entry.tags = [...new Set(entry.tags)];
+  // "Tell me about the 7 dwarfs" has a number too. Worth a second opinion.
+  if (!money.marked && !entry.category && !entry.recurring && description.split(' ').length > 4) entry.unsure = true;
   return entry;
 }
 
@@ -332,7 +356,8 @@ function splitSegments(line, today) {
  *
  * @param {string} text
  * @param {{ today: string, custom?: {name:string}[] }} context
- * @returns {null | Array<{type, amount, currency, merchant, category, categoryIsExplicit, date, paymentMethod, tags, note, isBusiness, recurring}>}
+ * @returns {null | Array<{type, amount, currency, merchant, category, categoryIsExplicit, date, paymentMethod, tags, note, isBusiness, recurring, unsure}>}
+ *   `unsure` marks a long sentence with a bare number, which may not be an expense at all.
  */
 export function parseQuickAdd(text, { today, custom = [] }) {
   const input = String(text || '').trim();
@@ -372,11 +397,12 @@ export function parseQuickAdd(text, { today, custom = [] }) {
   return entries;
 }
 
-/** First due date for a recurring entry. */
+/** First due date for a recurring entry, or null when nothing was said about it. */
 export function firstDueDate(recurring, today) {
+  if (recurring.date) return recurring.date;
   if (recurring.frequency === 'monthly' && recurring.day) return nearestMonthDay(recurring.day, today, true);
   if (recurring.frequency === 'weekly' && recurring.weekday) {
     return extractDate(`this ${recurring.weekday}`, today, { future: true }).date;
   }
-  return today;
+  return null;
 }

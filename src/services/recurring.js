@@ -65,15 +65,30 @@ function clean(input, before = {}) {
   return data;
 }
 
+/** Add a bill, or update the one with the same name. `earlier` is how that one was. */
 export async function createRecurring(user, input) {
-  const data = clean({ type: 'expense', frequency: 'monthly', nextDue: todayIn(user.timezone), ...input });
+  const data = clean({ type: 'expense', frequency: 'monthly', ...input });
   if (!data.merchant || !data.amount) throw new UserError('A bill needs a name and an amount.');
   if (!input.category && data.type === 'expense') data.category = findMerchant(data.merchant, { isName: true })?.category || 'other';
-  // Adding a bill that is already there updates it.
   const existing = (await prisma.recurring.findMany({ where: { userId: user.id, type: data.type } }))
     .find(r => merchantKey(r.merchant) === merchantKey(data.merchant));
-  if (existing) return prisma.recurring.update({ where: { id: existing.id }, data: { active: true, ...data } });
-  return prisma.recurring.create({ data: { ...data, currency: input.currency || user.currency, userId: user.id } });
+  const currency = input.currency || existing?.currency || user.currency;
+  if (existing) {
+    const bill = await prisma.recurring.update({ where: { id: existing.id }, data: { active: true, ...data, currency } });
+    return { ...bill, earlier: existing };
+  }
+  const today = todayIn(user.timezone);
+  return {
+    ...await prisma.recurring.create({ data: { nextDue: fromYmd(today), anchorDay: Number(today.slice(8)), ...data, currency, userId: user.id } }),
+    earlier: null,
+  };
+}
+
+/** Put a bill back the way it was. */
+export async function restoreRecurring(user, before) {
+  const { id, userId, createdAt, ...data } = before;
+  const bill = await ownRecurring(user, id);
+  return prisma.recurring.update({ where: { id: bill.id }, data });
 }
 
 export async function ownRecurring(user, id) {

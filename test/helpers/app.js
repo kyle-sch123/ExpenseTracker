@@ -5,6 +5,9 @@ import { startFakes } from './fakes.js';
 
 const SECRET = 'app-secret';
 
+// The app's own log lines, only with VERBOSE=1.
+if (!process.env.VERBOSE) for (const kind of ['log', 'warn', 'error']) console[kind] = () => {};
+
 /** @param {{ port?: number }} options - a random port unless one is given */
 export async function startApp({ port = 0 } = {}) {
   const fakes = await startFakes();

@@ -24,9 +24,10 @@ if (!['localhost', '127.0.0.1', '[::1]'].includes(hostname) || !/test/i.test(pat
 const env = {
   PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'test',
   DATABASE_URL: databaseUrl, DIRECT_URL: databaseUrl, PRISMA_HIDE_UPDATE_MESSAGE: '1', DOTENV_CONFIG_PATH: '/dev/null',
+  ...(process.env.VERBOSE && { VERBOSE: '1' }), // show the app's own log
 };
 const run = args => spawnSync(process.execPath, args, { cwd: ROOT, env, stdio: 'inherit' }).status ?? 1;
 
 const only = process.argv.slice(2);
 const files = only.length ? only : globSync('test/**/*.test.js', { cwd: ROOT }).sort();
-process.exit(run(['scripts/db-deploy.js']) || run(['--test', '--test-concurrency=1', ...files]));
+process.exit(run(['scripts/db-deploy.js']) || run(['--test', '--test-reporter=spec', '--test-concurrency=1', ...files]));
