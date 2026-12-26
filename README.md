@@ -81,6 +81,8 @@ Open `/health` to check. It shows the version that is running and the last write
 { "status": "ok", "db": "ok", "pings": 128, "lastWrite": "2026-12-26T17:04:47.349Z", "commit": "31644b5" }
 ```
 
+To check everything else, run `npm run smoke -- https://your-app.onrender.com YOUR_TOKEN` on your computer. The token is the part behind `#token=` in your dashboard link. It logs a few expenses, has a [sample slip](test/fixtures/slip.png) read by the AI, downloads every kind of export, and removes it all again.
+
 If the service was made by hand in Render, check these on its Settings page: build command `npm install && npm run build`, start command `npm start`, health check path `/livez`. Don't use `/health` as the health check path: Render restarts the service when that address fails, which can't fix a database.
 
 > While a Meta app is in development mode, it only delivers to a few numbers you add by hand. For more people, publish the app and verify your business (free).
