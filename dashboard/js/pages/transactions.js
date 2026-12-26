@@ -22,7 +22,7 @@ let selected = new Set();
 let options = null;     // tags and payment methods in use, for the filter sheet
 
 /** Other parts of the app call this after they change entries. */
-export function refreshList() {
+function refreshList() {
   shownList = null;
   if (listRegion?.isConnected) loadList(new URL(location.href));
 }
@@ -228,9 +228,9 @@ function renderList(data, url) {
         h('span', { class: 'tx-main' },
           h('span', { class: 'tx-title', text: e.merchant }),
           h('span', { class: 'tx-sub' },
-            h('span', { class: 'tx-date', text: relativeDay(e.date, app.today) }),
-            h('span', { class: 'tx-cat', text: cat.label }),
-            e.paymentMethod && h('span', { class: 'tx-pay', text: e.paymentMethod }),
+            h('span', { text: relativeDay(e.date, app.today) }),
+            h('span', { text: cat.label }),
+            e.paymentMethod && h('span', { text: e.paymentMethod }),
             !e.isMine && h('span', { text: memberName(e.userId) }))),
         h('span', { class: 'tx-flags' },
           e.needsReview && e.isMine && h('span', { class: 'badge badge-warn' }, icon('alert', { size: 13 }), e.reviewReasons.includes('duplicate') ? 'Duplicate?' : 'Check'),
@@ -417,7 +417,7 @@ function openNew(startType, onClose) {
 }
 
 /** After a save: say what happened, including what the server noticed (a duplicate, a bill paid, a budget passed). */
-export function announceSaved({ entry, duplicate, bill, alerts }) {
+function announceSaved({ entry, duplicate, bill, alerts }) {
   const what = `${entry.merchant}, ${money(entry.total, entry.currency)}`;
   if (duplicate) {
     toast(`Saved ${what}. It looks like one you already have from ${formatDay(duplicate.date, { today: app.today })}.`, {
@@ -428,6 +428,3 @@ export function announceSaved({ entry, duplicate, bill, alerts }) {
   }
   for (const text of alerts || []) setTimeout(() => toast(text.replace(/^\S+\s/, ''), { kind: 'error', seconds: 9 }), 600);
 }
-
-
-export { parseMoney };

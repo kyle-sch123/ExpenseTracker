@@ -59,14 +59,16 @@ function render(data, period, view) {
   return [
     needsYou(data),
     hero(data, period, to),
+    // What to act on comes straight after the headline figure; on a phone that is one thumb-scroll away.
+    h('div', { class: 'grid grid-fit' }, data.left && leftToSpend(data.left), budgets(data.budgets, period), upcoming(data.upcoming)),
     h('div', { class: 'grid grid-main' },
       h('div', { class: 'stack' }, throughThePeriod(data, period), categories(data, to), trend(data.trend, period, view)),
-      h('div', { class: 'stack' }, data.left && leftToSpend(data.left), data.insights.length > 0 && insights(data.insights), budgets(data.budgets, period), upcoming(data.upcoming))),
-    h('div', { class: 'grid grid-2 grid-fit' },
-      rankList('Top shops', data.byMerchant, m => to({ merchant: m.label, type: 'expense' })),
-      app.household && view === 'all' && data.byMember.length > 0 && rankList('Who spent what', data.byMember, m => to({ member: m.key, type: 'expense' })),
-      rankList('How it was paid', data.byPayment.filter(p => p.key !== 'Not set'), p => to({ payment: p.key, type: 'expense' }),
-        data.byPayment.find(p => p.key === 'Not set') && `${money(data.byPayment.find(p => p.key === 'Not set').total)} has no payment method.`)),
+      h('div', { class: 'stack' },
+        data.insights.length > 0 && insights(data.insights),
+        rankList('Top shops', data.byMerchant, m => to({ merchant: m.label, type: 'expense' })),
+        app.household && view === 'all' && data.byMember.length > 0 && rankList('Who spent what', data.byMember, m => to({ member: m.key, type: 'expense' })),
+        rankList('How it was paid', data.byPayment.filter(p => p.key !== 'Not set'), p => to({ payment: p.key, type: 'expense' }),
+          data.byPayment.find(p => p.key === 'Not set') && `${money(data.byPayment.find(p => p.key === 'Not set').total)} has no payment method.`))),
     calendar(view),
   ];
 }
@@ -119,7 +121,7 @@ function hero(data, period, to) {
     h('hr', { class: 'till' }),
     h('div', { class: 'stat-row' },
       small('Money in', money(totals.income), totals.income ? to({ type: 'income' }) : null),
-      small(totals.net < 0 ? 'Out above in' : 'In minus out', money(Math.abs(totals.net)), null, totals.net < 0 ? 'More went out than came in' : null),
+      small(totals.net < 0 ? 'Short by' : 'Money in less spending', money(Math.abs(totals.net)), null, totals.net < 0 ? 'More went out than came in' : null),
       small('Expenses', totals.count.toLocaleString('en-US'), to({ type: 'expense' }), totals.count ? `${money(totals.average)} on average` : null),
       totals.business > 0 && small('For business', money(totals.business), to({ business: 'true' }), totals.vat > 0 ? `VAT on slips ${money(totals.vat)}` : null)));
 }
@@ -131,10 +133,17 @@ function leftToSpend(left) {
       h('p', null, h('a', { href: '/settings#income', text: 'Add income in Settings' })));
   }
   const line = (label, value, sign) => h('div', { class: 'spread sum-line' }, h('span', { class: 'muted', text: label }), h('span', { class: 'num', text: `${sign}${money(value)}` }));
+  // What is left before the goals. Short because of goals is a choice (amber); short without them is not (red).
+  const room = Math.round((left.expected - left.spent - left.comingBills) * 100) / 100;
+  const state = left.left >= 0
+    ? { title: 'Left to spend', figure: left.left, tone: '', text: left.left > 0 ? `${money(left.perDay)} a day for ${plural(left.daysLeft, 'day')}, today included` : 'Income is used up for this month.' }
+    : room >= 0
+      ? { title: 'Not enough for your goals', figure: -left.left, tone: 'is-warn', text: `${money(room)} is left, and your goals ask for ${money(left.forGoals)} this month.` }
+      : { title: 'Over your income', figure: -room, tone: 'is-bad', text: `More goes out than comes in this month.${left.forGoals > 0 ? ` Your goals (${money(left.forGoals)}) come on top.` : ''}` };
   return h('section', { class: 'card' },
-    h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: left.left < 0 ? 'Overspent this month' : 'Left to spend' })),
-    h('p', { class: `figure num ${left.left < 0 ? 'is-bad' : ''}`, text: money(Math.abs(left.left)) }),
-    h('p', { class: 'muted', text: left.left > 0 ? `${money(left.perDay)} a day for ${plural(left.daysLeft, 'day')}, today included` : 'Income is used up for this month.' }),
+    h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: state.title })),
+    h('p', { class: `figure num ${state.tone}`, text: money(state.figure) }),
+    h('p', { class: 'muted', text: state.text }),
     h('details', { class: 'sum' }, h('summary', { text: 'How this is worked out' }),
       line('Income this month', left.expected, ''),
       line('Spent by you', left.spent, '− '),
@@ -188,6 +197,7 @@ function throughThePeriod(data, period) {
     legend.push(h('span', null, h('i', { class: 'key key-plan' }), 'On this course'));
   }
   const total = isMonth && data.budgets.find(b => b.category === 'total');
+  if (total) legend.push(h('span', null, h('i', { class: 'key key-ref' }), `Budget ${rands(total.limit)}`));
   const ticks = length <= 7
     ? labels.map((label, index) => ({ index, label: label.split(' ')[0] }))
     : [0, Math.round((length - 1) / 2), length - 1].map(index => ({ index, label: formatDay(addDays(from, index), { today: app.today }) }));

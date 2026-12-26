@@ -5,7 +5,7 @@ import { api } from '../api.js';
 import { app } from '../store.js';
 import { money } from '../format.js';
 import { link, navigate } from '../router.js';
-import { openDialog } from '../ui.js';
+import { busy, openDialog } from '../ui.js';
 import { showPreview } from './import.js';
 
 // The largest file the server takes; it says so in /api/me.
@@ -52,6 +52,7 @@ export function openUpload({ onClose, onChange }) {
         h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: file.name }), status), end);
       list.append(row);
       const run = async () => {
+        if (file.type === 'text/csv' || /\.csv$/i.test(file.name)) { offerImport(); return; }
         if (!TYPES.includes(file.type)) { fail('This kind of file cannot be read. Choose a photo or a PDF.'); return; }
         if (file.size > fileMb() * 1024 * 1024 && file.type === 'application/pdf') { fail(`This file is over ${fileMb()} MB. Choose a smaller one.`); return; }
         status.textContent = 'Reading the slip…';
@@ -67,6 +68,19 @@ export function openUpload({ onClose, onChange }) {
         status.className = 'list-sub is-bad';
         replace(status, icon('alert', { size: 14 }), ` ${text}`);
         replace(end, canRetry && h('button', { type: 'button', class: 'btn', text: 'Try again', onclick: () => { status.className = 'list-sub'; enqueue(run); } }));
+      };
+      // A CSV is a bank statement: it belongs in Import, which is one tap from here.
+      const offerImport = () => {
+        status.textContent = 'This is a bank statement, not a slip. Statements go through Import, where you choose the rows.';
+        const button = h('button', { type: 'button', class: 'btn', text: 'Open in Import' });
+        button.addEventListener('click', () => busy(button, async () => {
+          try {
+            const preview = await api('/import/preview', { method: 'POST', file: new File([file], file.name, { type: 'text/csv' }) });
+            dialog.close();
+            showPreview(preview, { onChange });
+          } catch (err) { fail(err.message, false); }
+        }));
+        replace(end, button);
       };
       const done = result => {
         onChange();

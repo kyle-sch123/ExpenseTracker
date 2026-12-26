@@ -35,7 +35,7 @@ export async function openEntry(id, { onClose, onChange }) {
   const changed = () => { onChange(); };
 
   if (entry.hasFile) body.append(slipViewer(entry));
-  const side = h('div', { class: 'entry-side stack' });
+  const side = h('div', { class: 'stack' });
   body.append(side);
 
   if (editable && entry.needsReview) side.append(reviewBox(entry, { dialog, changed }));

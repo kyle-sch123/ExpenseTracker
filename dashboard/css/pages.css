@@ -44,6 +44,7 @@ a.stat-value:hover { text-decoration-color: var(--accent-text); }
 a.figure { text-decoration: underline; text-decoration-color: var(--control-border); text-decoration-thickness: 1px; text-underline-offset: 6px; }
 a.figure:hover { text-decoration-color: var(--accent-text); }
 .figure.is-bad { color: var(--danger); }
+.figure.is-warn { color: var(--warn); }
 
 .sum { margin-top: 10px; }
 .sum summary, .fold summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: center; gap: 8px; color: var(--accent-text); }

@@ -63,7 +63,7 @@ function currency(redraw) {
         title: `Change everything to ${to}?`, danger: false, confirm: `Change to ${to}`,
         text: h('div', { class: 'stack-sm' },
           h('p', { text: `Every entry is worked out again in ${to}, at the exchange rate of the day it was made. Entries keep the amount and currency they were paid in.` }),
-          h('p', { text: `Budgets, goals and your income keep their numbers: ${money(1000)} becomes ${money(1000, to)}. Change those by hand afterwards.` })),
+          h('p', { text: `Your income, budgets, goals and what people owe are converted at today’s rate, so check them afterwards and round them as you like. Bills keep the currency they are in.` })),
         work: async () => { setProfile(await api('/me', { method: 'PATCH', body: { currency: to }, timeout: 120_000 })); },
       }).then(ok => { if (ok) { toast(`Your currency is now ${to}.`); redraw(); document.getElementById('currency')?.scrollIntoView(); } });
     });

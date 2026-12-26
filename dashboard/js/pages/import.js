@@ -89,7 +89,7 @@ function review(dialog, body, { preview, file, onChange }) {
   let rows = preview.rows.map(r => ({ ...r }));
   const isCsv = file && !(file.type === 'application/pdf' || /\.pdf$/i.test(file.name));
   const alertBox = h('div', { role: 'alert' });
-  const summary = h('p', { role: 'status', class: 'import-sum' });
+  const summary = h('p', { role: 'status' });
   const isPrivate = app.household && checkbox({ label: 'Keep these private', hint: `${app.household.name} will not see them.` });
   const table = h('div', { class: 'import-table' });
   const go = h('button', { type: 'button', class: 'btn btn-primary' });

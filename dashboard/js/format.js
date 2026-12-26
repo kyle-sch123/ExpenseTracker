@@ -10,7 +10,7 @@ const SYMBOLS = {
 };
 export const CURRENCIES = Object.keys(SYMBOLS);
 
-export const symbol = (currency = app.currency) => SYMBOLS[String(currency || 'ZAR').toUpperCase()] || `${String(currency).toUpperCase()} `;
+const symbol = (currency = app.currency) => SYMBOLS[String(currency || 'ZAR').toUpperCase()] || `${String(currency).toUpperCase()} `;
 
 /** 1234.5 → "R 1,234.50", in the person's own currency unless another is given. */
 export function money(amount, currency = app.currency, { decimals = 2 } = {}) {

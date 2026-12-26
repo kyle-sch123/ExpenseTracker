@@ -141,6 +141,12 @@ readTokenFromAddress();
 buildNav();
 start();
 
+// A new link pasted into a tab that is already open only changes the part behind "#".
+// Start again with it, so nothing of the earlier person stays on the page.
+window.addEventListener('hashchange', () => {
+  if (new URLSearchParams(location.hash.slice(1)).has('token')) location.reload();
+});
+
 // The service worker only keeps the app's own files for a weak connection. It never stores answers from the API.
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));

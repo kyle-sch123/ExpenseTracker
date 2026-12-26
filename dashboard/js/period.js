@@ -89,9 +89,9 @@ export function periodPicker(p, onChange, { kinds = ['month', 'week', 'year', 't
   let range = null;
   if (p.kind === 'custom') {
     const from = field({ label: 'From', type: 'date', value: p.from, attrs: { max: app.today } });
-    const to = field({ label: 'To', type: 'date', value: p.to });
+    const to = field({ label: 'To', type: 'date', value: p.to, validate: v => (from.value && v < from.value ? 'The last day cannot be before the first.' : null) });
     const apply = () => {
-      if (from.value && to.value && from.value > to.value) { to.setError('The last day has to come after the first.'); return; }
+      if (!to.check()) return;
       onChange({ kind: 'custom', from: from.value, to: to.value || app.today });
     };
     from.input.addEventListener('change', apply);

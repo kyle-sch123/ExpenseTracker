@@ -53,7 +53,7 @@ const tipRow = (key, label, value) => h('div', { class: 'tip-row' }, h('span', {
  * Lines over the days of a period, with a crosshair that follows the pointer or the arrow keys.
  * @param {Array<{ name, key, line, values: (number|null)[] }>} series - `line` is the CSS class of the stroke
  * @param {string[]} labels - one per point, for the tooltip
- * @param {{ value:number, label:string }} [reference] - a dashed line, such as the budget
+ * @param {{ value:number, label:string }} [reference] - a dashed line, such as the budget; the caller names it in the legend
  */
 export function lineChart({ series, labels, ticks, format, formatAxis, reference, summary, height = 220 }) {
   const box = h('div', { class: 'chart', tabindex: '0', role: 'img', 'aria-label': summary });
@@ -81,7 +81,6 @@ export function lineChart({ series, labels, ticks, format, formatAxis, reference
     }
     if (reference && reference.value <= yMax) {
       root.append(svg('line', { class: 'c-ref', x1: pad.left, x2: width - pad.right, y1: y(reference.value), y2: y(reference.value) }));
-      root.append(svg('text', { class: 'c-axis', x: width - pad.right, y: y(reference.value) - 6, 'text-anchor': 'end', text: reference.label }));
     }
     for (const s of series) {
       if (s.area) {
