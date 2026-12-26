@@ -22,8 +22,9 @@ const serial = date => Math.round(new Date(date).getTime() / 86_400_000) + 25569
 
 function cell(ref, value, type, bold) {
   if (value === null || value === undefined || value === '') return '';
-  if (type === 'date') return `<c r="${ref}" s="${STYLE.date}"><v>${serial(value)}</v></c>`;
-  if (type !== 'text' && Number.isFinite(Number(value))) {
+  // Text in a date or number column, such as "Total", stays text: one bad number and Excel calls the file damaged.
+  if (type === 'date' && Number.isFinite(serial(value))) return `<c r="${ref}" s="${STYLE.date}"><v>${serial(value)}</v></c>`;
+  if (type !== 'text' && type !== 'date' && Number.isFinite(Number(value))) {
     return `<c r="${ref}" s="${bold ? STYLE.boldMoney : STYLE[type]}"><v>${Number(value)}</v></c>`;
   }
   return `<c r="${ref}" t="inlineStr" s="${bold ? STYLE.bold : STYLE.text}"><is><t xml:space="preserve">${xml(value).slice(0, 32000)}</t></is></c>`;
@@ -38,7 +39,7 @@ function sheetXml({ columns, rows, totals }) {
 }
 
 const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd"/><numFmt numFmtId="165" formatCode="#,##0.00;[Red]\\-#,##0.00"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE8EDE4"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="8"><xf/><xf fontId="1" fillId="2" applyFont="1" applyFill="1"/><xf numFmtId="164" applyNumberFormat="1"/><xf numFmtId="165" applyNumberFormat="1"/><xf numFmtId="0"/><xf numFmtId="9" applyNumberFormat="1"/><xf fontId="1" applyFont="1"/><xf numFmtId="165" fontId="1" applyNumberFormat="1" applyFont="1"/></cellXfs></styleSheet>`;
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd"/><numFmt numFmtId="165" formatCode="#,##0.00;[Red]\\-#,##0.00"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE8EDE4"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="8"><xf/><xf fontId="1" fillId="2" applyFont="1" applyFill="1"/><xf numFmtId="164" applyNumberFormat="1"/><xf numFmtId="165" applyNumberFormat="1"/><xf numFmtId="0"/><xf numFmtId="9" applyNumberFormat="1"/><xf fontId="1" applyFont="1"/><xf numFmtId="165" fontId="1" applyNumberFormat="1" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
 
 /**
  * @param {{ name: string, columns: {header, width?, type?}[], rows: any[][], totals?: any[] }[]} sheets

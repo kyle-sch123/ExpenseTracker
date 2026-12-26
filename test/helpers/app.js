@@ -9,9 +9,12 @@ const SECRET = 'app-secret';
 // The app's own log lines, only with VERBOSE=1.
 if (!process.env.VERBOSE) for (const kind of ['log', 'warn', 'error']) console[kind] = () => {};
 
-/** @param {{ port?: number }} options - a random port unless one is given */
-export async function startApp({ port = 0 } = {}) {
-  const removeDatabase = await ownDatabase();
+/**
+ * @param {{ port?: number, copyDatabase?: boolean }} options - a random port and
+ *   an own copy of the database, unless told otherwise
+ */
+export async function startApp({ port = 0, copyDatabase = true } = {}) {
+  const removeDatabase = copyDatabase ? await ownDatabase() : null;
   const fakes = await startFakes();
   Object.assign(process.env, { META_APP_SECRET: SECRET, VERIFY_TOKEN: 'verify-me', ADMIN_PHONE: '27829999999', APP_URL: 'https://tracker.test' });
   const { default: prisma } = await import('../../src/db.js');
@@ -97,7 +100,7 @@ export async function startApp({ port = 0 } = {}) {
       await new Promise(resolve => server.close(resolve));
       await prisma.$disconnect();
       await fakes.stop();
-      await removeDatabase();
+      await removeDatabase?.();
     },
   };
   return app;

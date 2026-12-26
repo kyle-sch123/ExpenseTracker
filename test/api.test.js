@@ -302,6 +302,9 @@ test('Excel: opens as a valid workbook with the right numbers', async () => {
   assert.match(sheet, /Checkers &amp; &lt;Sons&gt;/);
   assert.doesNotMatch(sheet, /<f>/, 'nothing is stored as a formula');
   assert.match(sheet, /<v>115<\/v>/);
+  for (const [name, bytes] of Object.entries(parts).filter(([n]) => n.includes('worksheets'))) {
+    for (const [, value] of strFromU8(bytes).matchAll(/<v>([^<]*)<\/v>/g)) assert.ok(Number.isFinite(Number(value)), `${name}: ${value}`);
+  }
 });
 
 test('CSV: formulas are defused, special characters survive', async () => {

@@ -40,6 +40,7 @@ const homeVat = e => (e.tax === null ? null : round2(e.tax * (e.fxRate || 1)));
 /** What to look at before using a slip for a VAT claim. */
 function vatRemark(entry) {
   const missing = [];
+  if (entry.tax === null) missing.push('VAT amount');
   if (!entry.vatNumber) missing.push('supplier VAT number');
   if (entry.homeTotal > FULL_INVOICE_ABOVE && !entry.invoiceNumber) missing.push('invoice number');
   if (!entry.imageUrl) missing.push('slip');
@@ -289,7 +290,7 @@ async function buildPdf(user, entries, period, book) {
 
 // ── Slips ────────────────────────────────────────────────────────────────────
 
-const safeName = text => plain(text).replace(/[^\p{L}\d .,_()-]+/gu, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 60) || 'slip';
+const safeName = text => plain(text).replace(/[^\p{L}\d .,'&+_()-]+/gu, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 60) || 'slip';
 
 /**
  * Stream a zip with every slip and the Excel file. Slips are fetched one at a

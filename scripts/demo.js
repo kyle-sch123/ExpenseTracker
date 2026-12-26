@@ -150,7 +150,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const deploy = spawnSync(process.execPath, ['scripts/db-deploy.js'], { stdio: 'inherit', env: { ...process.env, DATABASE_URL: databaseUrl, DIRECT_URL: databaseUrl } });
   if (deploy.status) process.exit(deploy.status);
   const { startApp } = await import('../test/helpers/app.js');
-  const app = await startApp({ port: Number(process.env.PORT) || 3000 });
+  const app = await startApp({ copyDatabase: false, port: Number(process.env.PORT) || 3000 });
   await app.reset();
   await seed(app.prisma, app.state);
   app.state.answerAi = answerAi;
