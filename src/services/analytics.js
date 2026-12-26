@@ -332,13 +332,17 @@ export async function overview(user, { period, view, today }) {
   const isCurrentMonth = kind === 'month' && month === thisMonth;
   // The bills of others in the household are theirs, so there is no forecast for everyone.
   const isOwn = !user.householdId || view === 'me';
-  const [entries, allBefore, trend, bills, budgets, household] = await Promise.all([
+  const bills = listRecurring(user);
+  const [entries, allBefore, trend, budgets, household, left, notes, upcoming, toPay] = await Promise.all([
     loadEntries(user, { start, end, view }),
     loadEntries(user, { start: previous.start, end: previousEnd, view }),
     monthlyTrend(user, { months: 6, endMonth: month, view }),
-    listRecurring(user),
     budgetStatus(user, today, month),
     view === 'me' ? null : getHousehold(user),
+    isCurrentMonth ? leftToSpend(user, today) : null,
+    isCurrentMonth ? insights(user, { today, view }) : [],
+    bills.then(all => comingUp(user, all, today, addDays(today, 31))),
+    isCurrentMonth && isOwn ? bills.then(all => toSpendOn(user, all)) : null,
   ]);
   const nameOf = id => household.members.find(m => m.id === id);
   const before = allBefore.filter(e => e.date < previous.end);
@@ -354,9 +358,9 @@ export async function overview(user, { period, view, today }) {
     previousDays: kind === 'month' ? byDay(allBefore) : {},
     trend,
     budgets,
-    forecast: isCurrentMonth && isOwn ? forecast(entries.filter(e => toYmd(e.date) <= today), await toSpendOn(user, bills), today) : null,
-    left: isCurrentMonth ? await leftToSpend(user, today) : null,
-    insights: isCurrentMonth ? await insights(user, { today, view }) : [],
-    upcoming: (await comingUp(user, bills, today, addDays(today, 31))).slice(0, 6),
+    forecast: toPay && forecast(entries.filter(e => toYmd(e.date) <= today), toPay, today),
+    left,
+    insights: notes,
+    upcoming: upcoming.slice(0, 6),
   };
 }

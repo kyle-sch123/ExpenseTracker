@@ -110,9 +110,7 @@ export const divideEntry = inTurn(async (user, id, input, { today = todayIn(user
 
   const saved = await slipParts(user, slip);
   const added = parts.map(p => saved.find(s => s.id === p.id));
-  const alerts = [];
-  if (entry.type === 'expense') for (const part of added) alerts.push(...await budgetAlerts(user, part, today));
-  return { entry: saved.find(s => s.id === entry.id), parts: added, alerts };
+  return { entry: saved.find(s => s.id === entry.id), parts: added, alerts: await budgetAlerts(user, added, today) };
 });
 
 /** All parts of someone's divided slip, the main one first. */

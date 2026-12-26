@@ -241,11 +241,11 @@ async function budget(ctx, text) {
   const named = month && extractPeriod(month[0], ctx.today);
   if (named?.kind === 'month' && !clean(named.rest)) input = input.slice(0, month.index);
   const amount = extractAmount(input);
-  if (!amount && /\s0(?:[.,]0+)?$/.test(input)) return ctx.reply(`A budget has to be more than zero. To take it away, send *remove budget ${clean(input.replace(/\s0(?:[.,]0+)?$/, ''))}*.`);
+  if (!amount && /\s0(?:[.,]0+)?$/.test(input)) return ctx.refuse(`A budget has to be more than zero. To take it away, send *remove budget ${clean(input.replace(/\s0(?:[.,]0+)?$/, ''))}*.`);
   const category = budgetCategory(ctx, amount ? amount.rest : input);
   if (!category) {
     const name = nameOfPlace(clean(amount ? amount.rest : input));
-    return ctx.reply(`I don't have a category called "${name}". Send *categories* to see them, or *add category ${name}* first.`);
+    return ctx.refuse(`I don't have a category called "${name}". Send *categories* to see them, or *add category ${name}* first.`);
   }
   if (!amount) return showBudgets(ctx, category);
   const perMonth = every?.[1] || 1;
@@ -295,7 +295,7 @@ async function deleteByName(ctx, name) {
     ? recentOnes.find(e => Math.abs(e.total) === amount)
     : recentOnes.find(e => merchantKey(e.merchant) === key) || recentOnes.find(e => merchantKey(e.merchant).includes(key))
       || recentOnes.find(e => e.note && merchantKey(e.note) === key); // "delete lunch" for "lunch at Nando's"
-  if (!entry) return amount ? ctx.reply(`I could not find an entry of ${money(ctx, amount)}. Send *recent* to see the latest ones.`) : stopBill(ctx, name);
+  if (!entry) return amount ? ctx.refuse(`I could not find an entry of ${money(ctx, amount)}. Send *recent* to see the latest ones.`) : stopBill(ctx, name);
   return ctx.reply(`Delete this one?\n${entryLine(entry, ctx.user, ctx.today, ctx.custom)}`, [
     { id: `ed:${entry.id}:delete`, title: '🗑️ Delete' }, { id: `edit:${entry.id}`, title: '✏️ Edit instead' },
   ]);
@@ -331,7 +331,7 @@ async function goal(ctx, text) {
   if (!amount || !name) {
     const existing = amount ? null : await findGoal(ctx.user, text);
     if (existing) return showGoals(ctx);
-    return ctx.reply('Tell me what for and how much. For example: *goal holiday 10000 by december*');
+    return ctx.refuse('Tell me what for and how much. For example: *goal holiday 10000 by december*');
   }
   const known = await findGoal(ctx.user, name, { exact: true });
   const saved = await createGoal(ctx.user, { name: name.charAt(0).toUpperCase() + name.slice(1), target: amount.amount, ...(deadline && { deadline }) });
@@ -353,8 +353,8 @@ async function save(ctx, text, sign = 1, loose = false) {
     // "saved 200 on groceries" and "save 20% at Checkers" are about a bargain, not a goal.
     if (sign < 0 || /^(?:on|at|by|with|when|if|using|a|per|every|each)\b/i.test(said) || /%/.test(text)) return false;
     if (loose && !/^(?:in|into|towards|to|aside)\b/i.test(said)) return false;
-    if (!name) return ctx.reply(goals.length ? `Which goal? For example *save ${amount.amount} ${goals[0].name.toLowerCase()}*.` : '🐖 You have no savings goal yet. Start one like this: *goal holiday 10000 by december*');
-    return ctx.reply(`🐖 There is no goal called "${name}" yet. Start it with *goal ${name} 10000*, then *save ${amount.amount} ${name}* adds to it.`);
+    if (!name) return ctx.refuse(goals.length ? `Which goal? For example *save ${amount.amount} ${goals[0].name.toLowerCase()}*.` : '🐖 You have no savings goal yet. Start one like this: *goal holiday 10000 by december*');
+    return ctx.refuse(`🐖 There is no goal called "${name}" yet. Start it with *goal ${name} 10000*, then *save ${amount.amount} ${name}* adds to it.`);
   }
   const updated = await contribute(ctx.user, target.id, sign * amount.amount);
   await ctx.done('saving', { id: target.id, amount: sign * amount.amount });
@@ -613,7 +613,7 @@ function invoiced(ctx, text) {
   const to = words.match(/\b(?:to|aan)\s+(.+?)(?:\s+for\b.*)?$/i);
   const who = oneLine((to ? to[1] : words.replace(/\s+for\b.*$/i, '')).replace(/^(?:(?:for|an?|the|my)\s+)+/i, ''), 40);
   const name = who ? who.charAt(0).toUpperCase() + who.slice(1) : 'Acme';
-  return ctx.reply(`🧾 An invoice that is sent is not money yet, so I saved nothing.\nOnce ${who ? name : 'it'} ${who ? 'pays' : 'is paid'}, send *${name} paid me ${amount ? amount.amount : 15000}* and I count it as income.`);
+  return ctx.refuse(`🧾 An invoice that is sent is not money yet, so I saved nothing.\nOnce ${who ? name : 'it'} ${who ? 'pays' : 'is paid'}, send *${name} paid me ${amount ? amount.amount : 15000}* and I count it as income.`);
 }
 
 // ── Settings and data ────────────────────────────────────────────────────────

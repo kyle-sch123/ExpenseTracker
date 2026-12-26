@@ -5,6 +5,9 @@ services:
     name: receipt-tracker
     runtime: node
     plan: free
+    # Where it runs, as close to your database as possible. Only for a new service:
+    # Render can't move one. Without this line it is Oregon.
+    # region: frankfurt
     # The build also updates the database. It is safe to run again and again.
     buildCommand: npm install && npm run build
     startCommand: npm start

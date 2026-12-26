@@ -10,7 +10,7 @@ import {
   EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryEmoji, categoryLabel, matchCategory,
 } from '../config/categories.js';
 import {
-  createEntry, deleteBatch, deleteEntry, latestEntry, ownEntry, payInFull, resolveReview, updateEntry,
+  createEntries, deleteBatch, deleteEntry, latestEntry, ownEntry, payInFull, resolveReview, updateEntry,
 } from '../services/expenses.js';
 import { askWhatToUndo, removedText, restorePatch, reverse } from './undo.js';
 import { listAccounts, withCards } from '../services/accounts.js';
@@ -95,11 +95,10 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
   }
 
   const batchId = nanoid(12);
-  const results = [];
-  for (const { bill, ...e } of single) results.push(await createEntry(user, e, { source, batchId, today, bill }));
+  const { results, alerts } = await createEntries(user, single.map(({ bill, ...input }) => ({ input, bill })), { source, batchId, today });
   const saved = results.map(r => r.entry);
   const claimed = single.length === 1 && single[0].claimFrom && saved[0].type === 'expense' ? claimNote({ person: single[0].claimFrom, amount: saved[0].paidBack }, saved[0], user) : null;
-  const notes = [note, claimed, ...results.map(r => billNote(r.bill, today)), ...new Set(results.flatMap(r => r.alerts)), ...billNotes];
+  const notes = [note, claimed, ...results.map(r => billNote(r.bill, today)), ...alerts, ...billNotes];
 
   if (people?.length && saved.length === 1) notes.unshift(await splitNote(ctx, saved[0], people));
   let card = saved.length === 1 ? entryCard(claimed ? { ...saved[0], paidBack: 0 } : saved[0], { user, today, custom }) : batchCard(saved, { user, today, custom });
@@ -115,8 +114,7 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
     : await ctx.reply(paragraphs(card, notes), [
       { id: `undo:${batchId}`, title: '↩️ Undo all' }, { id: 'cmd:summary', title: '📊 This month' },
     ]);
-  await ctx.remember([id, ctx.messageId], saved);
-  await ctx.done('entries', { batchId, bills: undoBills, messageId: id });
+  await Promise.all([ctx.remember([id, ctx.messageId], saved), ctx.done('entries', { batchId, bills: undoBills, messageId: id })]);
   return id;
 }
 
@@ -220,8 +218,7 @@ export async function replyWithSlip(ctx, result, extraIds = []) {
   }
   notes.push(await accountNote(user, movesOf(entry), toYmd(entry.date)));
   const id = await ctx.reply(paragraphs(card, warning, notes), buttons);
-  await ctx.remember([id, ctx.messageId, ...extraIds], [entry]);
-  await ctx.done('entries', { batchId: entry.batchId, messageId: id });
+  await Promise.all([ctx.remember([id, ctx.messageId, ...extraIds], [entry]), ctx.done('entries', { batchId: entry.batchId, messageId: id })]);
   return id;
 }
 
@@ -281,8 +278,7 @@ export async function claimFor(ctx, entry, { person, amount, drop }) {
     { id: claim.replaced ? `claim:back:${entry.id}:${claim.replaced.amount}:${claim.replaced.person}` : `claim:drop:${entry.id}`, title: '↩️ Undo' },
     { id: 'cmd:claims', title: '🧾 All claims' },
   ]);
-  await ctx.remember(id, [entry]);
-  return ctx.done('claim', { id: entry.id, before: claim.replaced, messageId: id });
+  await Promise.all([ctx.remember(id, [entry]), ctx.done('claim', { id: entry.id, before: claim.replaced, messageId: id })]);
 }
 
 // ── One slip, several categories ─────────────────────────────────────────────
@@ -337,8 +333,7 @@ async function divide(ctx, id, input) {
   const sentId = await ctx.reply(paragraphs(dividedCard(entry, parts, ctx), alerts), [
     { id: undo.length <= 256 ? undo : `join:${entry.id}`, title: '↩️ Undo' }, { id: `edit:${entry.id}`, title: '✏️ Edit' },
   ]);
-  await ctx.remember(sentId, [entry]);
-  await ctx.done('parts', { id: entry.id, parts: ids, messageId: sentId });
+  await Promise.all([ctx.remember(sentId, [entry]), ctx.done('parts', { id: entry.id, parts: ids, messageId: sentId })]);
 }
 
 // ── Finding the entry someone means ──────────────────────────────────────────
@@ -441,10 +436,12 @@ async function applyPatch(ctx, id, patch, { learn } = {}) {
       { id: `edit:${entry.id}`, title: '✏️ Edit' },
     ] : [{ id: `revert:${entry.id}`, title: '↩️ Undo' }, ...entryButtons(entry).slice(1)],
   );
-  await ctx.remember(sentId, [entry]);
-  // A slip without an amount cannot go back to having none.
-  if (before.total === 0) await ctx.done('entries', { batchId: entry.batchId, messageId: sentId });
-  else await ctx.done('change', { id, before: earlier, rule: learned && { id: learned.id, previous: learned.previous }, messageId: sentId });
+  await Promise.all([
+    ctx.remember(sentId, [entry]),
+    // A slip without an amount cannot go back to having none.
+    before.total === 0 ? ctx.done('entries', { batchId: entry.batchId, messageId: sentId })
+      : ctx.done('change', { id, before: earlier, rule: learned && { id: learned.id, previous: learned.previous }, messageId: sentId }),
+  ]);
 }
 
 async function replyRemoved(ctx, removed) {

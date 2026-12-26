@@ -4,9 +4,9 @@
 import prisma from '../db.js';
 import { ownAccounts } from '../services/accounts.js';
 import { customCategories } from '../services/categories.js';
-import { keepSession, setSession } from '../services/conversationState.js';
-import { claimNotices, releaseNotices } from '../services/notifications.js';
-import { sendButtons, sendDocument, sendLink, sendList, sendText, showTyping } from '../services/whatsapp.js';
+import { keepSession, setSession, takeSession } from '../services/conversationState.js';
+import { claimNotices, releaseNotices, waitingNotices } from '../services/notifications.js';
+import { sendButtons, sendDocument, sendLink, sendList, sendText, sentThisMonth, showTyping } from '../services/whatsapp.js';
 import { todayIn } from '../utils/dates.js';
 import { hasChanged } from '../utils/turns.js';
 import { cut } from '../utils/text.js';
@@ -19,7 +19,12 @@ const MAX_BODY = 1024; // for messages with buttons
  */
 export async function createContext(user, message = {}) {
   const sentAt = message.timestamp ? new Date(Number(message.timestamp) * 1000) : new Date();
-  const [custom, accounts] = await Promise.all([customCategories(user.id), ownAccounts(user)]);
+  const isTyped = message.type === 'text' || message.type === 'button';
+  // What every answer needs, all at the same time: the database may be far away.
+  const [custom, accounts, waiting, before] = await Promise.all([
+    customCategories(user.id), ownAccounts(user), waitingNotices(user), isTyped ? takeSession(user.phone) : undefined, sentThisMonth(),
+  ]);
+  let open = before;
   const ctx = {
     user,
     messageId: message.id || null,
@@ -37,7 +42,7 @@ export async function createContext(user, message = {}) {
   /** Add queued notices (without buttons) to the end of a reply, to save a message. */
   const withNotices = async (text, limit) => {
     if (ctx.replied) return { text };
-    const plain = (await claimNotices(user)).filter(n => {
+    const plain = (await claimNotices(user, waiting)).filter(n => {
       if (n.buttons) ctx.later = [...(ctx.later || []), n];
       return !n.buttons;
     });
@@ -71,10 +76,18 @@ export async function createContext(user, message = {}) {
   ctx.document = file => { ctx.replied = true; return sendDocument(user.phone, file); };
   ctx.typing = () => showTyping(ctx.messageId);
 
+  /** The open question, or what the message before this one did. Asking for it closes it. */
+  ctx.takeOpen = async () => {
+    const taken = open === undefined ? await takeSession(user.phone) : open;
+    open = null;
+    return taken;
+  };
+
   /** What comes after the reply. Notices with their own buttons go out as separate messages. */
   ctx.finish = async () => {
-    // A message that only looked something up: "undo" still means what was done before it.
-    if (ctx.last && !hasChanged()) await keepSession(user.phone, 'done', ctx.last).catch(err => console.error('[Bot] Could not keep the undo note:', err.message));
+    // Nobody looked at it, or the message only looked something up: "undo" still means what was done before it.
+    const left = open || (ctx.last && !hasChanged() && { step: 'done', data: ctx.last });
+    if (left) await keepSession(user.phone, left.step, left.data).catch(err => console.error('[Bot] Could not keep the undo note:', err.message));
     for (const notice of ctx.later || []) {
       await sendButtons(user.phone, notice.body, notice.buttons).catch(async err => {
         console.error('[Notices] Delivery failed:', err.message);
@@ -87,11 +100,18 @@ export async function createContext(user, message = {}) {
   // The words are kept too: "it was 3500" sends them again with the new amount (flows.js).
   ctx.done = (kind, data = {}) => setSession(user.phone, 'done', { kind, ...data, ...(ctx.said && { said: cut(ctx.said, 300) }) });
 
+  /** Say why nothing was saved. "It was 50" is about this message then, and not about whatever went well before it. */
+  ctx.refuse = async (text, buttons) => {
+    ctx.last = null;
+    await Promise.all([ctx.said && ctx.done('failed').catch(() => {}), ctx.reply(text, buttons)]);
+  };
+
   /** Remember which entries a message was about, so a reply to it can change them. */
   ctx.remember = async (messageIds, entries) => {
-    const data = [].concat(messageIds).filter(Boolean)
-      .flatMap(messageId => entries.map(e => ({ messageId, receiptId: e.id, userId: user.id })));
-    if (data.length) await prisma.messageRef.createMany({ data, skipDuplicates: true });
+    const messages = [].concat(messageIds).filter(Boolean);
+    if (messages.length && entries.length) await prisma.$executeRaw`
+      INSERT INTO "MessageRef" ("messageId", "receiptId", "userId")
+      SELECT m, r, ${user.id} FROM unnest(${messages}::text[]) m, unnest(${entries.map(e => e.id)}::text[]) r ON CONFLICT DO NOTHING`;
   };
   return ctx;
 }

@@ -63,23 +63,36 @@ function readWebhook(body) {
 
 /** Meta delivers at least once. Keep only what was not handled before. */
 async function claim(incoming) {
-  const withId = incoming.filter(i => i.message.id);
-  if (!withId.length) return incoming;
-  const results = await prisma.$transaction(withId.map(i => (
-    prisma.processedMessage.createMany({ data: [{ id: i.message.id }], skipDuplicates: true }))));
-  const seen = new Set(withId.filter((_, n) => results[n].count === 0));
-  return incoming.filter(i => !seen.has(i));
+  const ids = incoming.map(i => i.message.id).filter(Boolean);
+  if (!ids.length) return incoming;
+  // createMany() would take three trips to a database that may be far away.
+  const rows = await prisma.$queryRaw`
+    INSERT INTO "ProcessedMessage" ("id") SELECT unnest(${ids}::text[]) ON CONFLICT DO NOTHING RETURNING "id"`;
+  const fresh = new Set(rows.map(r => r.id));
+  return incoming.filter(i => !i.message.id || fresh.delete(i.message.id)); // once, also when it is in here twice
 }
 
 // ── One at a time per person ─────────────────────────────────────────────────
 // "coffee 45" and "undo" can arrive within a second and must stay in order.
 
 const queues = new Map();
+const PAUSE_MS = 1000;
+
+/** Errors while a message is answered are answered too. Any other means that nothing was done with it yet, and Meta does not send it again. */
+async function processOrRetry(message, sender) {
+  try {
+    return await processMessage(message, sender);
+  } catch (err) {
+    console.error('[WhatsApp] Trying a message once more:', err.message);
+    await new Promise(resolve => setTimeout(resolve, PAUSE_MS));
+    return processMessage(message, sender);
+  }
+}
 
 function enqueue({ message, sender }) {
   const key = sender.waUserId || sender.phone;
   const job = (queues.get(key) || Promise.resolve())
-    .then(() => processMessage(message, sender))
+    .then(() => processOrRetry(message, sender))
     .catch(err => console.error('[WhatsApp] Message handling failed:', err))
     .finally(() => { if (queues.get(key) === job) queues.delete(key); });
   queues.set(key, job);
@@ -94,10 +107,18 @@ async function processMessage(message, sender) {
   const at = message.timestamp ? new Date(Number(message.timestamp) * 1000) : new Date();
   if (message.type === 'system') return changeAddress(sender, message.system);
 
-  let user = await findSender(sender) || await registerPending(sender) || await findSender(sender);
-  user = await touchInbound(user, at);
+  const user = await findSender(sender) || await registerPending(sender) || await findSender(sender);
   console.log(`[WhatsApp] ${message.type} from ${user.id} (${user.status})`);
+  // Noted while we work on the answer, so that nobody waits for it.
+  const noted = touchInbound(user, at).catch(err => console.error('[WhatsApp] Could not note when someone wrote:', err.message));
+  try {
+    return await answer(user, message, sender);
+  } finally {
+    await noted;
+  }
+}
 
+async function answer(user, message, sender) {
   if (user.status === 'blocked') return undefined;
   if (user.status !== 'active') {
     if (!(await answersStranger(user))) return undefined;

@@ -4,8 +4,7 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  // Use the Supabase connection pooler (port 6543, ?pgbouncer=true).
-  // Migrations switch to its session mode by themselves: scripts/db-deploy.js.
+  // The address of Supabase's pooler. See src/config/database.js.
   url      = env("DATABASE_URL")
 }
 

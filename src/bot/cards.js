@@ -159,7 +159,7 @@ async function owedOrPaid(ctx, text) {
   if (!about?.cards.length || !/^\s*(?:statement|bill|debt)\s*$/i.test(about.rest)) return false;
   const card = oneOf(about.cards);
   const name = card.name.toLowerCase();
-  return ctx.reply(`Is ${money(ctx, amount.amount)} what you still owe on *${card.name}*, or is that what you paid?`, [
+  return ctx.refuse(`Is ${money(ctx, amount.amount)} what you still owe on *${card.name}*, or is that what you paid?`, [
     { id: `cmd:balance ${name} ${amount.amount}`.slice(0, 200), title: 'I still owe that' }, { id: `cmd:paid ${amount.amount} on ${name}`.slice(0, 200), title: '✅ I paid that' },
   ]);
 }

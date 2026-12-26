@@ -68,9 +68,9 @@ export const updateUser = inTurn((user, { name, ...data }) => prisma.user.update
 }));
 
 /** Note that someone wrote to us, which opens WhatsApp's 24-hour window. */
-export function touchInbound(user, at) {
-  if (user.lastInboundAt >= at) return user; // delivered late
-  return prisma.user.update({ where: { id: user.id }, data: { lastInboundAt: at } });
+export async function touchInbound(user, at) {
+  if (user.lastInboundAt >= at) return; // delivered late
+  await prisma.user.update({ where: { id: user.id }, data: { lastInboundAt: at }, select: { id: true } });
 }
 
 /** WhatsApp tells us when someone moves to another number. */

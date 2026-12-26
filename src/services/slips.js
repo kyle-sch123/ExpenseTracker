@@ -11,7 +11,7 @@ import { parseCorrection } from '../bot/corrections.js';
 import { ownAccounts } from './accounts.js';
 import { customCategories } from './categories.js';
 import { createEntry } from './expenses.js';
-import { extractReceipt, extractStatement } from './gemini.js';
+import { callsToday, extractReceipt, extractStatement } from './gemini.js';
 import { previewTransactions } from './importer.js';
 import { deleteFiles, saveFile } from './storage.js';
 
@@ -86,10 +86,12 @@ export async function processSlip(user, { buffer, caption, source = 'photo', tod
   const mimeType = fileTypeOf(buffer);
   if (!mimeType) throw new UserError('That file is not a photo or PDF that I can open.', { status: 415 });
   const fileHash = createHash('sha256').update(buffer).digest('hex');
-  const same = await prisma.receipt.findFirst({ where: { userId: user.id, fileHash }, include: { items: true }, orderBy: { createdAt: 'desc' } });
+  const [same, custom, accounts] = await Promise.all([
+    prisma.receipt.findFirst({ where: { userId: user.id, fileHash }, orderBy: { createdAt: 'desc' } }),
+    customCategories(user.id), ownAccounts(user), callsToday(), // the AI is asked next, unless there is no room for more today
+  ]);
   if (same) return { kind: 'same-file', entry: same };
 
-  const [custom, accounts] = await Promise.all([customCategories(user.id), ownAccounts(user)]);
   const base64 = buffer.toString('base64');
   const uploading = saveFile(buffer, mimeType).catch(err => {
     console.warn('[Slips] The file was not stored:', err.message);

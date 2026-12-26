@@ -12,6 +12,8 @@ const THRESHOLDS = [100, 80]; // percent, highest first
 const MAX_ROLLOVER_MONTHS = 12;
 
 const ownedBy = user => ({ OR: [{ userId: user.id }, ...(user.householdId ? [{ householdId: user.householdId }] : [])] });
+/** Someone's budgets, with those of their household. */
+export const ownBudgets = user => prisma.budget.findMany({ where: ownedBy(user) });
 const monthStart = ymd => `${ymd.slice(0, 7)}-01`;
 /** The day from which unused money moves on. */
 const carryStart = budget => budget.carryFrom || toYmd(budget.createdAt);
@@ -122,21 +124,21 @@ function status(budget, spentIn, month, today) {
   };
 }
 
-/** Where every budget stands in a month ("YYYY-MM"). The total comes first. */
-export async function budgetStatus(user, today, month = today.slice(0, 7)) {
-  const budgets = await prisma.budget.findMany({ where: ownedBy(user) });
+/**
+ * Where every budget stands in a month ("YYYY-MM"). The total comes first.
+ * @param {Object[]} [budgets] - only these, from ownBudgets()
+ */
+export async function budgetStatus(user, today, month = today.slice(0, 7), budgets = null) {
+  budgets ||= await ownBudgets(user);
   if (!budgets.length) return [];
   const [year, m] = month.split('-').map(Number);
   const { end } = monthRange(year, m);
   const from = budgets.some(b => b.rollover) ? addMonths(`${month}-01`, -MAX_ROLLOVER_MONTHS) : `${month}-01`;
-  const readers = {};
-  const results = [];
-  for (const budget of budgets) {
-    const owner = budget.householdId || budget.userId;
-    readers[owner] ||= await spendingByMonth(budget, from, end);
-    results.push(status(budget, readers[owner], month, today));
-  }
-  return results.sort((a, b) => (b.category === 'total') - (a.category === 'total') || b.percent - a.percent);
+  const ownerOf = b => b.householdId || b.userId;
+  const owners = [...new Map(budgets.map(b => [ownerOf(b), b]))]; // someone and their household
+  const spending = new Map(await Promise.all(owners.map(async ([owner, b]) => [owner, await spendingByMonth(b, from, end)])));
+  return budgets.map(b => status(b, spending.get(ownerOf(b)), month, today))
+    .sort((a, b) => (b.category === 'total') - (a.category === 'total') || b.percent - a.percent);
 }
 
 /** "🟠 Groceries: 85% used, R 450 left for 5 days (R 90 a day)" */
@@ -151,33 +153,38 @@ export function describeBudget(b, currency, custom = []) {
 }
 
 /**
- * Warnings to show after an expense: one when a budget passes 80%, one when it
+ * Warnings to show after new expenses: one when a budget passes 80%, one when it
  * passes 100%, each once a month. Other household members get theirs queued.
+ * @param {Object[]} entries - what was just saved
+ * @param {Object[]} [budgets] - from ownBudgets(), when they were looked up already
  */
-export async function budgetAlerts(user, entry, today) {
+export async function budgetAlerts(user, entries, today, budgets = null) {
   const month = today.slice(0, 7);
-  if (toYmd(entry.date).slice(0, 7) !== month) return [];
-  const affected = (await budgetStatus(user, today)).filter(b =>
-    (b.category === 'total' || b.category === entry.category) && (!b.shared || entry.householdId));
+  const spent = entries.filter(e => e.type === 'expense' && toYmd(e.date).slice(0, 7) === month);
+  if (!spent.length) return [];
+  const affected = (budgets || await ownBudgets(user)).filter(b =>
+    spent.some(e => (b.category === 'total' || b.category === e.category) && (!b.householdId || e.householdId)));
+  if (!affected.length) return [];
+  const keyOf = (b, threshold) => `budget:${b.id}:${month}:${threshold}`;
+  const [states, told, custom] = await Promise.all([
+    budgetStatus(user, today, month, affected),
+    prisma.notice.findMany({
+      where: { userId: user.id, dedupeKey: { in: affected.flatMap(b => THRESHOLDS.map(t => keyOf(b, t))) } }, select: { dedupeKey: true },
+    }),
+    customCategories(user.id),
+  ]);
   const alerts = [];
-  const custom = affected.length ? await customCategories(user.id) : [];
-  for (const b of affected) {
-    const reached = THRESHOLDS.find(t => b.percent >= t);
-    if (!reached) continue;
-    const text = describeBudget(b, user.currency, custom);
-    const keys = THRESHOLDS.filter(t => t <= reached).map(t => `budget:${b.id}:${month}:${t}`);
-    // The unique key decides who was first, even when two expenses arrive together.
-    const { count } = await prisma.notice.createMany({
-      data: [{ userId: user.id, kind: 'budget', dedupeKey: keys[0], body: text, sentAt: new Date() }],
-      skipDuplicates: true,
-    });
+  for (const b of states) {
     // Reaching 100% makes a later "80% used" pointless.
-    if (keys[1]) {
-      await prisma.notice.createMany({
-        data: [{ userId: user.id, kind: 'budget', dedupeKey: keys[1], body: text, sentAt: new Date() }], skipDuplicates: true,
-      });
-    }
-    if (!count) continue;
+    const keys = THRESHOLDS.filter(t => b.percent >= t).map(t => keyOf(b, t));
+    if (!keys.length || told.some(n => n.dedupeKey === keys[0])) continue;
+    const text = describeBudget(b, user.currency, custom);
+    // The unique key decides who was first, even when two expenses arrive together.
+    const mine = await prisma.notice.createManyAndReturn({
+      data: keys.map(dedupeKey => ({ userId: user.id, kind: 'budget', dedupeKey, body: text, sentAt: new Date() })),
+      skipDuplicates: true, select: { dedupeKey: true },
+    });
+    if (!mine.some(n => n.dedupeKey === keys[0])) continue;
     alerts.push(text);
     if (b.shared) {
       const others = await prisma.user.findMany({ where: { householdId: user.householdId, NOT: { id: user.id } }, select: { id: true } });

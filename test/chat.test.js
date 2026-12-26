@@ -345,6 +345,32 @@ test('AI use is limited per person per day', async t => {
   assert.equal(app.state.aiRequests.length, 1);
 });
 
+test('a correction after a message that came to nothing is about that message', async () => {
+  app.state.answerAi = () => heard({ intent: 'other' });
+  await say('coffee 45');
+  await say('lunch 0');
+  assert.match(await say('it was 50'), /Lunch.*R 50\.00/);
+  assert.match(await say('budget groceries 0'), /more than zero/);
+  assert.match(await say('undo'), /Remove this one\?/, 'there is nothing to undo, so it asks first');
+  await say('budget groceries 0');
+  assert.match(await say('it was yesterday'), /Do you mean \*budget groceries 0\*\? Nothing was saved/);
+  assert.match(await say('it was 500'), /Budget set/);
+  await say('moved 500 to zanzibar');
+  assert.match(await say('it was 600'), /don't know \*Zanzibar\*/);
+  assert.deepEqual((await entries()).map(e => [e.merchant, e.total]), [['Coffee', 45], ['Lunch', 50]], 'nothing else changed');
+  // Without an amount it was only chatter in between.
+  await say('taxi 30');
+  await say('hello there');
+  assert.match(await say('it was 35'), /Taxi.*R 35\.00/);
+  delete app.state.answerAi;
+});
+
+test('a message that is too long leaves the open question open', async () => {
+  assert.match(await say('45'), /for\?/);
+  assert.match(await say('a'.repeat(4001)), /shorter parts/);
+  assert.match(await say('coffee'), /Coffee.*R 45\.00/);
+});
+
 test('odd input never crashes the bot', async () => {
   const samples = [
     '0', '-5', 'coffee 0', 'coffee -45', 'coffee 999999999999', 'R', '....', '💸💸', 'coffee 45 '.repeat(50), 'a'.repeat(4000), '1e9 coffee',

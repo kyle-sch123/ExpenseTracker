@@ -336,6 +336,42 @@ test('/health answers 503 when the database cannot be written to, /livez stays u
   assert.equal((await health()).code, 200, 'and recovers by itself');
 });
 
+test('when the database drops its connections, one message is late and none is lost', async () => {
+  const user = await app.user();
+  await Promise.all(Array.from({ length: 5 }, () => app.prisma.user.count())); // several are open
+  await app.prisma.$queryRaw`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()`;
+  const texts = Array.from({ length: 8 }, (_, i) => `coffee ${i + 1}`);
+  let late = 0;
+  for (const body of texts) {
+    // Meta sends it again when we do not answer with 200.
+    const message = { type: 'text', text: { body }, id: `wamid.drop.${body}` };
+    await app.receive(user, message).catch(() => { late++; return app.receive(user, message); });
+  }
+  assert.ok(late <= 1, `${late} messages had to be sent again`);
+  const entries = await app.prisma.receipt.findMany({ orderBy: { createdAt: 'asc' } });
+  assert.deepEqual(entries.map(e => e.total), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.equal(app.state.sent.length, 8);
+});
+
+test('a change of several rows happens as a whole, or not at all', async () => {
+  const { prisma } = app;
+  const add = id => prisma.processedMessage.create({ data: { id } });
+  await assert.rejects(prisma.$transaction([add('one'), add('two'), add('one')]), { code: 'P2002' });
+  assert.equal(await prisma.processedMessage.count(), 0);
+  await prisma.$transaction([add('one'), add('two')]);
+  assert.equal(await prisma.processedMessage.count(), 2);
+});
+
+test('a message that could not be handled at first gets one more try', async () => {
+  const user = await app.user();
+  await app.prisma.$executeRaw`ALTER TABLE "User" RENAME TO "UserGone"`;
+  const back = new Promise(resolve => setTimeout(resolve, 300)).then(() => app.prisma.$executeRaw`ALTER TABLE "UserGone" RENAME TO "User"`);
+  const [answer] = await app.say(user, 'coffee 45');
+  await back;
+  assert.match(answer.text, /R 45\.00/);
+  assert.equal(await app.prisma.receipt.count(), 1);
+});
+
 test('on Render the service pings its own public address', async t => {
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() + 1_200_000 });
   const { startKeepAlive } = await import('../src/services/heartbeat.js');

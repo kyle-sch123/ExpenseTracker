@@ -9,27 +9,18 @@ import 'dotenv/config';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { databaseUrl } from '../src/config/database.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASELINE = '0_init';
 const BASELINE_TABLES = ['User', 'Receipt', 'ReceiptItem'];
 const MAX_ATTEMPTS = 4;
 
-/**
- * Migrations need a session, which Supabase's transaction pooler (port 6543)
- * does not give them. The same host serves session mode on port 5432.
- */
+/** Migrations need a session too, so they use the same address as the app. */
 export function migrationUrl(env = process.env) {
   if (env.DIRECT_URL) return env.DIRECT_URL;
   if (!env.DATABASE_URL) throw new Error('DATABASE_URL is not set');
-
-  const url = new URL(env.DATABASE_URL);
-  if (url.hostname.endsWith('.pooler.supabase.com') && url.port === '6543') {
-    url.port = '5432';
-    url.searchParams.delete('pgbouncer');
-    url.searchParams.delete('connection_limit');
-  }
-  return url.toString();
+  return databaseUrl(env.DATABASE_URL);
 }
 
 function prisma(args, databaseUrl) {

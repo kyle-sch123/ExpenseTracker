@@ -94,7 +94,7 @@ function paidForMe(ctx, person, text) {
   const amount = extractAmount(text);
   const what = clean(amount ? amount.rest : text);
   const name = person.charAt(0).toUpperCase() + person.slice(1);
-  return ctx.reply(`🤝 If ${name} paid for you, send *I owe ${name} ${amount ? amount.amount : '150'}${what ? ` for ${what}` : ''}*.\nIf it was your own money, just send *${what || 'lunch'} ${amount ? amount.amount : '150'}*.`);
+  return ctx.refuse(`🤝 If ${name} paid for you, send *I owe ${name} ${amount ? amount.amount : '150'}${what ? ` for ${what}` : ''}*.\nIf it was your own money, just send *${what || 'lunch'} ${amount ? amount.amount : '150'}*.`);
 }
 
 // ── Splitting a new expense ──────────────────────────────────────────────────

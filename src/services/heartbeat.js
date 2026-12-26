@@ -4,8 +4,11 @@
 //   service calls its own public /health address every few minutes.
 // - Supabase pauses a free database after a week without activity, so every
 //   ping writes one row.
+// - Networks drop a connection that is silent for some minutes, so every ping uses
+//   all of them. Otherwise the next message has to wait until they are open again.
 
 import prisma from '../db.js';
+import { CONNECTIONS } from '../config/database.js';
 import { settings } from '../config/settings.js';
 
 const ID = 'health';
@@ -18,10 +21,16 @@ const timeout = ms => new Promise((_, reject) => {
   setTimeout(() => reject(new Error(`no answer from the database within ${ms / 1000}s`)), ms).unref();
 });
 
+/** Queries that start together each take a connection of their own. The heartbeat has one already. */
+function useOtherConnections() {
+  for (let i = 1; i < CONNECTIONS; i++) prisma.$queryRaw`SELECT 1`.catch(() => {}); // the heartbeat tells whether the database is there
+}
+
 /** Write the heartbeat row. Throws when the database cannot be written to. */
 export async function beat() {
   if (last && Date.now() - last.at < WRITE_EVERY_MS) return { ...last, fresh: false };
   const now = new Date();
+  useOtherConnections();
   const row = await Promise.race([
     prisma.heartbeat.upsert({
       where: { id: ID },

@@ -8,6 +8,7 @@ import prisma from '../db.js';
 import { MAX_FILE_MB, settings } from '../config/settings.js';
 import { todayIn } from '../utils/dates.js';
 import { MB, takeTurns } from '../utils/limiter.js';
+import { remember } from '../utils/turns.js';
 
 const LIMITS = { text: 4096, body: 1024, button: 20, rowTitle: 24, rowDescription: 72, listButton: 20 };
 const TIMEOUT_MS = 30_000;
@@ -50,11 +51,17 @@ async function graph(path, options = {}, attempt = 1) {
 
 const sentKey = () => ({ phone: 'wa:sent', date: todayIn('UTC').slice(0, 7) });
 
-/** Messages sent this calendar month. */
-export async function sentThisMonth() {
+/** Messages sent this calendar month, looked up once per message that is answered. */
+export const sentThisMonth = () => remember('sent', async () => {
   const row = await prisma.usageDaily.findUnique({ where: { phone_date: sentKey() } });
   return row?.count || 0;
-}
+});
+
+const count = change => prisma.usageDaily.upsert({
+  where: { phone_date: sentKey() },
+  update: { count: { increment: change } },
+  create: { ...sentKey(), count: Math.max(change, 0) },
+}).catch(err => console.warn('[WhatsApp] Could not count message:', err.message));
 
 /** Send any message. Returns its id. At the month's limit only the admin still gets answers. */
 async function send(to, message) {
@@ -62,17 +69,21 @@ async function send(to, message) {
   if (!isAdmin && await sentThisMonth() >= settings.messagesPerMonth) {
     throw Object.assign(new Error('The messages of this month are used up'), { code: 'MONTH_LIMIT' });
   }
-  const data = await graph(`${process.env.WHATSAPP_PHONE_ID}/messages`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', ...recipient(to), ...message }),
-  });
-  await prisma.usageDaily.upsert({
-    where: { phone_date: sentKey() },
-    update: { count: { increment: 1 } },
-    create: { ...sentKey(), count: 1 },
-  }).catch(err => console.warn('[WhatsApp] Could not count message:', err.message));
-  return data?.messages?.[0]?.id || null;
+  const counted = count(1); // while it is on its way
+  try {
+    const data = await graph(`${process.env.WHATSAPP_PHONE_ID}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', ...recipient(to), ...message }),
+    });
+    return data?.messages?.[0]?.id || null;
+  } catch (err) {
+    await counted;
+    await count(-1);
+    throw err;
+  } finally {
+    await counted;
+  }
 }
 
 export function sendText(to, text) {

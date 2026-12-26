@@ -41,6 +41,8 @@ test('a message delivered twice is saved once', async () => {
   assert.equal(await app.webhook(body), 200);
   assert.equal(await count(), 1);
   assert.equal(app.state.sent.length, 1);
+  await app.webhook(envelope([textMessage(user.phone, 'taxi 30', 'wamid.twice'), textMessage(user.phone, 'taxi 30', 'wamid.twice')]));
+  assert.equal(await count(), 2, 'also when both come in one call');
 });
 
 test('one call can hold several messages from several people, in order', async () => {
@@ -223,6 +225,8 @@ test('when a reply cannot be sent, the expense is still saved and the next messa
   assert.equal(await count(), 1);
   const [answer] = await app.say(user, 'petrol 700');
   assert.match(answer.text, /R 700\.00/);
+  const sent = await app.prisma.usageDaily.findFirst({ where: { phone: 'wa:sent' } });
+  assert.equal(sent.count, app.state.sent.length, 'only what went out counts for the month');
 });
 
 test('late delivery counts for the day the message was sent', async () => {

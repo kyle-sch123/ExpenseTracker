@@ -3,7 +3,7 @@ import { createServer } from './server.js';
 import { settings } from './config/settings.js';
 import prisma from './db.js';
 import { drain } from './routes/whatsapp.js';
-import { startKeepAlive } from './services/heartbeat.js';
+import { beat, startKeepAlive } from './services/heartbeat.js';
 import { currentRun, startScheduler } from './services/scheduler.js';
 import { ensureBucket } from './services/storage.js';
 import { ensureAdmin } from './services/userService.js';
@@ -19,6 +19,7 @@ const server = createServer().listen(port, () => {
 });
 
 // The server runs before these finish, so a slow database cannot fail the deploy.
+beat().catch(err => console.error('[System] The database does not answer yet:', err.message)); // so the first message need not wait for connections
 ensureAdmin().catch(err => console.error('[System] Could not set up the admin account:', err.message));
 ensureBucket().catch(err => console.error('[System] Could not check the slip storage:', err.message));
 const stopKeepAlive = startKeepAlive();

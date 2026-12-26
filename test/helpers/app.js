@@ -31,7 +31,7 @@ export async function startApp({ port = 0, copyDatabase = true } = {}) {
   await checkDatabase();
   const fakes = await startFakes();
   Object.assign(process.env, { META_APP_SECRET: SECRET, VERIFY_TOKEN: 'verify-me', ADMIN_PHONE: '27829999999', APP_URL: 'https://tracker.test' });
-  const { default: prisma } = await import('../../src/db.js');
+  const db = await import('../../src/db.js');
   const { createServer } = await import('../../src/server.js');
   const { drain } = await import('../../src/routes/whatsapp.js');
   const { ensureAdmin } = await import('../../src/services/userService.js');
@@ -43,19 +43,20 @@ export async function startApp({ port = 0, copyDatabase = true } = {}) {
   let counter = 0;
 
   const app = {
-    prisma, state, base,
+    state, base,
+    get prisma() { return db.default; }, // there is a new one after a connection broke
 
     /** Empty every table and forget what was sent. */
     async reset() {
       await currentRun(); // started by an earlier /health
-      const tables = await prisma.$queryRaw`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'`;
-      await prisma.$executeRawUnsafe(`TRUNCATE ${tables.map(t => `"${t.tablename}"`).join(', ')} CASCADE`);
+      const tables = await app.prisma.$queryRaw`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'`;
+      await app.prisma.$executeRawUnsafe(`TRUNCATE ${tables.map(t => `"${t.tablename}"`).join(', ')} CASCADE`);
       Object.assign(state, { sent: [], typing: [], aiAnswers: [], answerAi: null, aiRequests: [], problems: [], failSends: 0 });
       state.media.clear(); state.uploads.clear(); state.files.clear();
       await ensureAdmin();
     },
 
-    user: (data = {}) => prisma.user.create({ data: { phone: `2782${String(++counter).padStart(7, '0')}`, name: 'Sam', status: 'active', welcomed: true, ...data } }),
+    user: (data = {}) => app.prisma.user.create({ data: { phone: `2782${String(++counter).padStart(7, '0')}`, name: 'Sam', status: 'active', welcomed: true, ...data } }),
 
     async webhook(body, { secret = SECRET } = {}) {
       const raw = JSON.stringify(body);
@@ -112,7 +113,7 @@ export async function startApp({ port = 0, copyDatabase = true } = {}) {
       await currentRun();
       server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));
-      await prisma.$disconnect();
+      await app.prisma.$disconnect();
       await fakes.stop();
       await removeDatabase?.();
     },

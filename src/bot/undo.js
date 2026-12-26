@@ -136,6 +136,7 @@ export async function reverse(ctx, { kind, ...data }, { quiet = false } = {}) {
 
 /** Someone said "undo" (or "delete that") straight after an action. */
 export async function undoLast(ctx, note, text) {
+  if (note.kind === 'failed') return askWhatToUndo(ctx); // nothing came of the last message
   // "Delete that" after a change means the expense, not the change.
   if (note.kind === 'change' && !/^undo/i.test(text)) {
     await ctx.reply(removedText(ctx, { entries: [await deleteEntry(ctx.user, note.id)] }));

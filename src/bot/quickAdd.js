@@ -357,6 +357,12 @@ export function extractAmount(text) {
   };
 }
 
+/** Where the amount stands in the text, also when it is a zero, which cannot be saved. */
+export function findAmount(text) {
+  const zero = text.match(/(?<![\d.,:])0+(?:[.,]0+)?(?![\d.,:])/);
+  return extractAmount(text) || (zero && { before: text.slice(0, zero.index), after: text.slice(zero.index + zero[0].length) });
+}
+
 const isCount = t => !t.marked && !t.product && Number.isInteger(t.value) && t.value <= 12;
 const NEXT_WORD = /^\s+(\p{L}[\p{L}'-]+)/u;
 const VERBS = /\b(?:sold|ate|had|drank|took|ordered)\b/gi;

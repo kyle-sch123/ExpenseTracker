@@ -255,7 +255,8 @@ export function matchBill(bills, { type, merchant, note, category, total, curren
   return alike.length === 1 ? alike[0] : null;
 }
 
-export const activeBills = user => prisma.recurring.findMany({ where: { userId: user.id, active: true } });
+/** The bills to match a payment with, and those with one of the `ids` as well. */
+export const activeBills = (user, ids = []) => prisma.recurring.findMany({ where: { userId: user.id, OR: [{ active: true }, { id: { in: ids } }] } });
 
 /**
  * Refuse to pay a bill again that was paid somewhere else in the meantime: in the chat

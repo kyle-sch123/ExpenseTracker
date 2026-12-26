@@ -153,6 +153,60 @@ test('bills, goals, open debts, transfers and trips have a limit too', async () 
   assert.match(await say('trip 45 km to a client'), /up to 20,000 trips/);
 });
 
+// ── Several expenses in one message ──────────────────────────────────────────
+
+const saved = () => app.prisma.receipt.findMany({ orderBy: { createdAt: 'asc' } });
+
+test('everything in a message is saved together, or nothing is', async () => {
+  const { createEntries } = await import('../src/services/expenses.js');
+  const wanted = [{ input: { amount: 45, merchant: 'Coffee' } }, { input: { amount: 0, merchant: 'Lunch' } }];
+  await assert.rejects(createEntries(user, wanted), /cannot be zero/);
+  await assert.rejects(createEntries(user, [wanted[0], { input: { amount: 30, merchant: 'Rent' }, bill: { id: 'gone' } }]), /not found/);
+  assert.equal(await app.prisma.receipt.count(), 0);
+
+  await say('coffee 45, lunch 120, taxi 30');
+  const entries = await saved();
+  assert.deepEqual(entries.map(e => [e.merchant, e.total, e.category]), [['Coffee', 45, 'dining'], ['Lunch', 120, 'dining'], ['Taxi', 30, 'transport']]);
+  assert.equal(new Set(entries.map(e => e.batchId)).size, 1);
+  assert.match(await say('it was 35'), /Taxi.*R 35\.00/, 'the last one');
+  await say('undo');
+  assert.deepEqual((await saved()).map(e => e.total), [45, 120, 30]);
+});
+
+test('one message can hold a list with items, a claim and foreign money', async () => {
+  const { createEntries } = await import('../src/services/expenses.js');
+  const { results } = await createEntries(user, [
+    { input: { amount: 55, merchant: 'Checkers', items: [{ name: 'Milk', total: 35 }, { name: 'Bread', total: 20 }] } },
+    { input: { amount: 400, merchant: 'Doctor', claimFrom: 'Medical aid', claimAmount: 300 } },
+    { input: { amount: 10, currency: 'USD', merchant: 'App' } },
+  ]);
+  assert.deepEqual(results.map(r => [r.entry.homeTotal, r.entry.paidBack, r.entry.items.map(i => i.name)]), [[55, 0, ['Milk', 'Bread']], [400, 300, []], [180, 0, []]]);
+  const [claim] = await app.prisma.debt.findMany();
+  assert.deepEqual([claim.receiptId, claim.person, claim.amount, claim.isClaim], [results[1].entry.id, 'Medical aid', 300, true]);
+});
+
+test('two payments of one bill in a message are a part and the rest', async () => {
+  const bill = await call('POST', '/bills', { merchant: 'Rent', amount: 8000, nextDue: day(2) });
+  const { createEntries } = await import('../src/services/expenses.js');
+  const { results } = await createEntries(user, [{ input: { amount: 5000, merchant: 'Rent' }, bill, isPart: true }, { input: { amount: 3000, merchant: 'Rent' }, bill }]);
+  assert.deepEqual(results.map(r => r.bill.part || null), [{ paid: 5000, toGo: 3000 }, null]);
+  const now = () => app.prisma.recurring.findUnique({ where: { id: bill.id } });
+  const paid = await now();
+  assert.deepEqual([paid.paidSoFar, paid.amount, paid.nextDue > new Date(day(20))], [0, 8000, true]);
+  assert.ok(results.every(r => r.entry.recurringId === bill.id));
+  await call('DELETE', `/receipts/${results[1].entry.id}`);
+  assert.deepEqual([(await now()).paidSoFar, (await now()).nextDue.toISOString().slice(0, 10)], [5000, day(2)], 'without the rest it is a part again');
+  await call('DELETE', `/receipts/${results[0].entry.id}`);
+  assert.equal((await now()).paidSoFar, 0);
+});
+
+test('a message warns once about a budget, for the whole of it', async () => {
+  await say('budget groceries 100');
+  const answer = await say('milk 50, bread 40, coffee 30, groceries 20');
+  assert.deepEqual(answer.match(/over budget by R \d+/g), ['over budget by R 10']);
+  assert.doesNotMatch(await say('bread 20'), /budget/, 'and not again');
+});
+
 // ── Names ────────────────────────────────────────────────────────────────────
 
 test('a name cannot pretend to be a message from the bot', async () => {

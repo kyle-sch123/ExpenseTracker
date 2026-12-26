@@ -20,7 +20,7 @@ import { createContext } from './context.js';
 import { isUndo } from './corrections.js';
 import { askWhatFor, replyWithSlip, saveEntries, tryCorrection } from './entries.js';
 import { continueFlow, handleAction, offerImport } from './flows.js';
-import { looksLikeQuestion, looksPrivate, parseQuickAdd, paymentMethod } from './quickAdd.js';
+import { findAmount, looksLikeQuestion, looksPrivate, parseQuickAdd, paymentMethod } from './quickAdd.js';
 
 const HINT = "🤔 I didn't get that. Tell me what you spent (*coffee 45*), send a slip, or ask *how much on groceries this month?*\n\nSend *help* to see everything.";
 const TOO_LONG = "📜 That's more than I can read in one go. Please send it in shorter parts.";
@@ -34,7 +34,7 @@ export const handleMessage = (user, message) => answering(async () => {
     await respond(ctx, message);
   } catch (err) {
     if (!(err instanceof UserError)) console.error(`[Bot] ${message.type} message failed:`, err.code ? `${err.code} ${err.message}` : err);
-    await ctx.reply(explain(err)).catch(e => console.error('[Bot] Could not send the error reply:', e.message));
+    await ctx.refuse(explain(err)).catch(e => console.error('[Bot] Could not send the error reply:', e.message));
   }
   await ctx.finish();
 });
@@ -111,7 +111,7 @@ async function handleText(ctx, input, heard) {
       return save();
     }
   }
-  await ctx.reply(HINT);
+  await (findAmount(text) ? ctx.refuse(HINT) : ctx.reply(HINT));
 }
 
 /** Null when someone used up their AI calls for the day. */

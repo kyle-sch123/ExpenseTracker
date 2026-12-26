@@ -10,6 +10,7 @@ import { formatMoney, parseNumber, round2 } from '../src/utils/money.js';
 import { decodeText, parseCsv, toCsv } from '../src/utils/csv.js';
 import { fileTypeOf } from '../src/utils/fileType.js';
 import { createLimiter } from '../src/utils/limiter.js';
+import { CONNECTIONS, databaseUrl } from '../src/config/database.js';
 
 const TODAY = '2026-12-26'; // a Saturday
 
@@ -207,4 +208,19 @@ test('big jobs take turns, small ones run side by side', async () => {
   assert.equal(most, 50, 'the huge one ran alone');
   await assert.rejects(takeTurns(10, async () => { throw new Error('failed'); }), /failed/);
   assert.equal(await job('after', 10), 'after', 'a failure frees its place');
+});
+
+// ── The database ─────────────────────────────────────────────────────────────
+
+test('whichever address was copied from Supabase, the server uses the mode for servers', () => {
+  const pooler = 'postgresql://postgres.abc:p%40ss@aws-0-eu-central-1.pooler.supabase.com';
+  const settings = `connection_limit=${CONNECTIONS}&max_idle_connection_lifetime=0`;
+  assert.equal(databaseUrl(`${pooler}:6543/postgres?pgbouncer=true&connection_limit=1`), `${pooler}:5432/postgres?${settings}`);
+  assert.equal(databaseUrl(`${pooler}:5432/postgres`), `${pooler}:5432/postgres?${settings}`);
+  const own = 'connection_limit=2&max_idle_connection_lifetime=60';
+  assert.equal(databaseUrl(`${pooler}:5432/postgres?${own}`), `${pooler}:5432/postgres?${own}`, 'fewer is fine');
+  assert.equal(databaseUrl(`${pooler}:5432/postgres?connection_limit=40`), `${pooler}:5432/postgres?${settings}`, 'a free project has 15 for everyone');
+  for (const other of ['postgresql://me@localhost:5432/tracker?schema=public', 'postgresql://postgres@db.abc.supabase.co:5432/postgres', 'not an address', '', undefined]) {
+    assert.equal(databaseUrl(other), other);
+  }
 });

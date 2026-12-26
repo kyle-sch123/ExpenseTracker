@@ -149,7 +149,7 @@ async function holdOrAsk(ctx, text) {
   const amount = answer === false && readAmount(ctx, text);
   const name = amount && named(tidy(amount.rest));
   if (!name) return answer;
-  return ctx.reply(`Is *${name}* an account that holds ${money(ctx, amount.amount)}, or is that what you paid?`, [
+  return ctx.refuse(`Is *${name}* an account that holds ${money(ctx, amount.amount)}, or is that what you paid?`, [
     { id: `acct:new:${amount.amount}:${cut(name, 40)}`, title: '🏦 It is an account' }, { id: cut(`log:${ctx.said || text}`, 256), title: '💸 I paid it' },
   ]);
 }
@@ -193,7 +193,7 @@ async function record(ctx, accounts, { amount, date, from, to, purpose, note }) 
     : { id: `count:out:${amount}:${to ? `${to.name}${to.kind === 'card' ? ' payment' : ''}` : 'Transfer'}`, title: '💸 Count as spent' };
 
   if (!from?.id && !to?.id) {
-    return ctx.reply([
+    return ctx.refuse([
       isCash ? '💵 Taking out cash is not spending it yet, so I logged nothing. Tell me what you pay with it, like *taxi 30 cash*.'
         : to?.kind === 'card' ? '💳 What you bought with the card already counted, so I logged nothing for paying it off.' : '🔁 Moving money is not spending it, so I logged nothing.',
       to?.kind === 'card' ? '_Want to see what you owe on it? Send *balance credit card 5000* with what it is now._'
@@ -223,7 +223,7 @@ function take(text, words) {
 /** A place that money was moved to or from, and that is no account, category or kind of account: ask, and save nothing. */
 function askWhere(ctx, place, amount) {
   const name = cut(named(tidy(place)), 40);
-  return ctx.reply(`🤔 I don't know *${name}* as one of your accounts, so I saved nothing.\nIs it an account of yours? Send *balance ${name.toLowerCase()} 5000* with what is in it, and then this again. If you paid somebody, tap below.`, [
+  return ctx.refuse(`🤔 I don't know *${name}* as one of your accounts, so I saved nothing.\nIs it an account of yours? Send *balance ${name.toLowerCase()} 5000* with what is in it, and then this again. If you paid somebody, tap below.`, [
     { id: `log:${name} ${amount}`, title: '💸 I paid it' },
   ]);
 }

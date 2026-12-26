@@ -7,20 +7,20 @@ import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { round2 } from '../utils/money.js';
 import { addDays, fromYmd, isYmd, toYmd, todayIn } from '../utils/dates.js';
-import { forget, inTurn } from '../utils/turns.js';
+import { forget, inTurn, remember } from '../utils/turns.js';
 import { cut } from '../utils/text.js';
 import { EXPENSE_CATEGORIES, isIncomeCategory } from '../config/categories.js';
 import { TAX_CATEGORIES } from '../config/tax.js';
 import { findMerchant, merchantKey } from '../config/merchants.js';
 import { customCategories, guessCategory, isValidCategory } from './categories.js';
-import { findRule, learnRule } from './rules.js';
+import { findRule, findRules, learnRule } from './rules.js';
 import { getRate, recentRate } from './fx.js';
 import { chooseAccount, followPayment, loanFor, ownAccounts } from './accounts.js';
 import { deleteFiles } from './storage.js';
 import { checkRoom } from './room.js';
 import { activeBills, checkOpen, isLatestPayment, matchBill, ownRecurring, planPayment, takeBack, undoPayments } from './recurring.js';
-import { countShares, readClaim, rescaleDebts } from './debts.js';
-import { budgetAlerts } from './budgets.js';
+import { countShares, readClaim, rescaleDebts, sharesOf } from './debts.js';
+import { budgetAlerts, ownBudgets } from './budgets.js';
 
 const MAX_AMOUNT = 100_000_000;
 const GENERIC_MERCHANTS = new Set(['manual expense', 'unknown merchant', 'income', 'expense']);
@@ -93,7 +93,8 @@ function cleanItems(items) {
  */
 async function convert(user, total, currency, ymd) {
   if (currency === user.currency) return { fxRate: null, homeTotal: total };
-  const fxRate = await getRate(currency, user.currency, ymd);
+  // Asked once for everything in a message.
+  const fxRate = await remember(`rate:${currency}:${user.currency}:${ymd}`, () => getRate(currency, user.currency, ymd));
   return { fxRate, homeTotal: fxRate ? round2(total * fxRate) : 0 };
 }
 
@@ -118,37 +119,41 @@ export function visibleTo(user, view = 'all') {
 
 /** An entry the user may change. Only the person who logged it can. */
 export async function ownEntry(user, id) {
-  const entry = await prisma.receipt.findFirst({
-    where: { id: String(id), userId: user.id },
-    include: { items: { orderBy: { id: 'asc' } }, recurring: true },
-  });
+  const where = { id: String(id), userId: user.id };
+  const [entry, items] = await Promise.all([
+    prisma.receipt.findFirst({ where, include: { recurring: true } }),
+    prisma.receiptItem.findMany({ where: { receipt: where }, orderBy: { id: 'asc' } }),
+  ]);
   if (!entry) throw new UserError('That expense was not found.', { status: 404, code: 'NOT_FOUND' });
-  return entry;
+  return { ...entry, items };
 }
 
 // ── Duplicates ───────────────────────────────────────────────────────────────
 
-/**
- * Find an entry that looks like the same purchase: the identical file, or the
- * same amount within a day at the same shop (or in the same category, for a
- * typed "petrol 500" followed by the slip).
- */
-async function findDuplicate(user, { fileHash, merchant, total, currency, category, ymd }) {
-  if (fileHash) {
-    const same = await prisma.receipt.findFirst({ where: { userId: user.id, fileHash }, orderBy: { createdAt: 'desc' } });
-    if (same) return { entry: same, exact: true };
-  }
+/** Entries that may be the same purchase: the identical file, and the same amount within a day. */
+function findSimilar(user, { input: { fileHash }, total, currency, ymd }) {
   const amount = { gte: total - 0.005, lte: total + 0.005 };
-  const candidates = await prisma.receipt.findMany({
-    where: {
-      AND: [visibleTo(user), { OR: [{ slipId: null, total: amount }, { slipTotal: amount }] }],
-      type: 'expense',
-      currency,
-      date: { gte: fromYmd(addDays(ymd, -1)), lte: fromYmd(addDays(ymd, 1)) },
-    },
-    orderBy: { createdAt: 'desc' },
-    take: 20,
-  });
+  return Promise.all([
+    fileHash ? prisma.receipt.findFirst({ where: { userId: user.id, fileHash }, orderBy: { createdAt: 'desc' } }) : null,
+    prisma.receipt.findMany({
+      where: {
+        AND: [visibleTo(user), { OR: [{ slipId: null, total: amount }, { slipTotal: amount }] }],
+        type: 'expense',
+        currency,
+        date: { gte: fromYmd(addDays(ymd, -1)), lte: fromYmd(addDays(ymd, 1)) },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 20,
+    }),
+  ]);
+}
+
+/**
+ * The one of those that is the same purchase: at the same shop, or in the same
+ * category on the same day for a typed "petrol 500" followed by the slip.
+ */
+function pickDuplicate([sameFile, candidates], { merchant, category, ymd }) {
+  if (sameFile) return { entry: sameFile, exact: true };
   const key = merchantKey(merchant);
   const match = candidates.find(c => {
     const other = merchantKey(c.merchant);
@@ -161,71 +166,96 @@ async function findDuplicate(user, { fileHash, merchant, total, currency, catego
 
 // ── Create ───────────────────────────────────────────────────────────────────
 
-/**
- * Save one entry.
- *
- * @param {Object} user
- * @param {Object} input - amount, currency, merchant, category, date, ... Only `amount` is required.
- *   `isUnread` keeps a slip whose amount could not be read, to be filled in later.
- * @param {Object} options
- * @param {string}  options.source
- * @param {string}  [options.batchId]  - groups entries that are undone together
- * @param {string}  [options.today]    - "YYYY-MM-DD" the message was sent
- * @param {boolean} [options.findDuplicates]
- * @param {Object}  [options.bill]     - the bill this pays; otherwise one is looked for by name
- * @param {string}  [options.due]      - the due date they saw on that bill, so nobody pays it twice
- * @param {boolean} [options.isPart]   - whether it is only a part of that bill, when that was said
- * @returns {Promise<{ entry, duplicate, bill, alerts: string[] }>}
- */
-export const createEntry = inTurn(async (user, input, {
-  source = 'manual', batchId = null, today, findDuplicates = false, bill: paidBill = null, due, isPart,
-} = {}) => {
-  today ||= todayIn(user.timezone);
+/** What can be told from the input alone. */
+function readInput(user, input, today) {
   const type = input.type === 'income' ? 'income' : 'expense';
   const total = cleanAmount(input.amount ?? input.total);
   if (total === 0 && !input.isUnread) throw new UserError('The amount cannot be zero.');
   const code = String(input.currency || '').toUpperCase();
-  const currency = /^[A-Z]{3}$/.test(code) ? code : user.currency;
-  const ymd = input.date ? cleanDay(input.date) : today;
-  const merchant = cleanText(input.merchant, 120) || (type === 'income' ? 'Income' : 'Manual expense');
-  const paymentMethod = cleanText(input.paymentMethod, 40);
+  return {
+    type,
+    total,
+    currency: /^[A-Z]{3}$/.test(code) ? code : user.currency,
+    ymd: input.date ? cleanDay(input.date) : today,
+    merchant: cleanText(input.merchant, 120) || (type === 'income' ? 'Income' : 'Manual expense'),
+    paymentMethod: cleanText(input.paymentMethod, 40),
+    learnedCategory: type === 'expense' && !input.categoryIsExplicit, // a correction made earlier for this shop beats a guess, not a choice
+  };
+}
 
-  // Everything to look up, at the same time: the database may be far away. The bill is
-  // read again, because a payment just before this one may have changed it.
-  const [rule, { fxRate, homeTotal }, bills, accounts] = await Promise.all([
-    type === 'expense' && !input.categoryIsExplicit ? findRule(user.id, merchant) : null,
-    convert(user, total, currency, ymd),
-    paidBill ? ownRecurring(user, paidBill.id) : activeBills(user),
+/**
+ * Save entries that belong together, such as everything in one message: all of
+ * them or none. "Undo" takes them back together.
+ *
+ * @param {Object} user
+ * @param {{ input: Object, bill?: Object, due?: string, isPart?: boolean }[]} wanted
+ *   input  - amount, currency, merchant, category, date, ... Only `amount` is required.
+ *            `isUnread` keeps a slip whose amount could not be read, to be filled in later.
+ *   bill   - the bill it pays; otherwise one is looked for by name
+ *   due    - the due date they saw on that bill, so nobody pays it twice
+ *   isPart - whether it is only a part of that bill, when that was said
+ * @param {Object} options
+ * @param {string}  options.source
+ * @param {string}  [options.batchId]
+ * @param {string}  [options.today]    - "YYYY-MM-DD" the message was sent
+ * @param {boolean} [options.findDuplicates]
+ * @returns {Promise<{ results: { entry, duplicate, bill }[], alerts: string[] }>}
+ */
+export const createEntries = inTurn(async (user, wanted, {
+  source = 'manual', batchId, today = todayIn(user.timezone), findDuplicates = false,
+} = {}) => {
+  batchId ||= nanoid(12);
+  const startedAt = Date.now();
+  const drafts = wanted.map(w => ({ ...w, ...readInput(user, w.input, today) }));
+
+  // Everything to look up, at the same time: the database may be far away. The bills
+  // are read again, because a payment just before this one may have changed them.
+  const [ruleFor, values, similar, bills, accounts, budgets] = await Promise.all([
+    findRules(user.id, drafts.filter(d => d.learnedCategory).map(d => d.merchant)),
+    Promise.all(drafts.map(d => convert(user, d.total, d.currency, d.ymd))),
+    Promise.all(drafts.map(d => (findDuplicates && d.type === 'expense' ? findSimilar(user, d) : null))),
+    activeBills(user, drafts.map(d => String(d.bill?.id))),
     ownAccounts(user),
+    ownBudgets(user),
     customCategories(user.id),
-    checkRoom(user, 'receipt'),
+    checkRoom(user, 'receipt', drafts.length),
   ]);
 
-  // A correction made earlier for this shop beats a guess, not a choice.
-  let category = rule?.category || input.category || null;
-  const isBusiness = Boolean(input.isBusiness) || input.taxCategory === 'business' || rule?.isBusiness === true;
-  category ||= await guessCategory(user.id, merchant, { income: type === 'income' });
-  if (type === 'income' && !isIncomeCategory(category)) category = 'other-income';
-  if (!category || !(await isValidCategory(user.id, category))) category = 'other';
+  const rows = [];
+  const items = [];
+  const claims = [];
+  const paid = new Map(); // what changes on each bill
+  const results = [];
+  for (const [i, { input, type, total, currency, ymd, merchant, paymentMethod, ...draft }] of drafts.entries()) {
+    const { fxRate, homeTotal } = values[i];
+    const rule = draft.learnedCategory ? ruleFor(merchant) : null;
+    let category = rule?.category || input.category || null;
+    const isBusiness = Boolean(input.isBusiness) || input.taxCategory === 'business' || rule?.isBusiness === true;
+    category ||= await guessCategory(user.id, merchant, { income: type === 'income' });
+    if (type === 'income' && !isIncomeCategory(category)) category = 'other-income';
+    if (!category || !(await isValidCategory(user.id, category))) category = 'other';
 
-  const reviewReasons = [...(input.reviewReasons || [])];
-  if (currency !== user.currency && !fxRate) reviewReasons.push('no-rate');
+    const reviewReasons = [...(input.reviewReasons || [])];
+    if (currency !== user.currency && !fxRate) reviewReasons.push('no-rate');
+    const duplicate = similar[i] && pickDuplicate(similar[i], { merchant, category, ymd });
+    if (duplicate) reviewReasons.push('duplicate');
 
-  const duplicate = findDuplicates && type === 'expense'
-    ? await findDuplicate(user, { fileHash: input.fileHash, merchant, total, currency, category, ymd })
-    : null;
-  if (duplicate) reviewReasons.push('duplicate');
+    const bill = draft.bill ? bills.find(b => b.id === draft.bill.id) || await ownRecurring(user, draft.bill.id)
+      : matchBill(bills, { type, merchant, note: input.note, category, total, currency, ymd });
+    if (draft.bill) checkOpen(bill, draft.due);
+    const payment = bill && planPayment(bill, { total, currency, ymd }, { isPart: draft.isPart });
+    if (payment) {
+      Object.assign(bill, payment.data); // the next one in this message may pay it as well
+      paid.set(bill.id, { ...paid.get(bill.id), ...payment.data });
+    }
 
-  const bill = paidBill ? bills : matchBill(bills, { type, merchant, note: input.note, category, total, currency, ymd });
-  if (paidBill) checkOpen(bill, due);
-  const payment = bill && planPayment(bill, { total, currency, ymd }, { isPart });
-
-  const claim = input.claimFrom && type === 'expense' ? readClaim(user, { person: input.claimFrom, amount: input.claimAmount }, homeTotal) : null;
-  const items = cleanItems(input.items);
-  const accountId = chooseAccount(accounts, { accountId: input.accountId, paymentMethod });
-  const loan = type === 'expense' ? loanFor(accounts, merchant, bill?.merchant) : null;
-  const saving = prisma.receipt.create({
-    data: {
+    const id = nanoid();
+    const claim = input.claimFrom && type === 'expense' ? readClaim(user, { person: input.claimFrom, amount: input.claimAmount }, homeTotal) : null;
+    if (claim) claims.push({ ...claim, isClaim: true, note: merchant, userId: user.id, receiptId: id });
+    items.push(...cleanItems(input.items).map(item => ({ ...item, receiptId: id })));
+    rows.push({
+      id,
+      createdAt: new Date(startedAt + i), // in the order they were written
       type,
       source,
       merchant,
@@ -239,9 +269,10 @@ export const createEntry = inTurn(async (user, input, {
       currency,
       fxRate,
       homeTotal,
+      paidBack: claim?.amount || 0,
       paymentMethod,
-      accountId,
-      loanId: loan?.id || null,
+      accountId: chooseAccount(accounts, { accountId: input.accountId, paymentMethod }),
+      loanId: (type === 'expense' && loanFor(accounts, merchant, bill?.merchant)?.id) || null,
       category,
       tags: cleanTags(input.tags),
       note: cleanText(input.note, 500),
@@ -258,21 +289,35 @@ export const createEntry = inTurn(async (user, input, {
       fileType: input.fileType || null,
       fileHash: input.fileHash || null,
       rawJson: input.rawJson ? cut(maskCards(input.rawJson), 100_000) : null,
-      batchId: batchId || nanoid(12),
+      batchId,
       userId: user.id,
       householdId: input.isPrivate ? null : user.householdId,
-      ...(bill && { recurringId: bill.id, billChange: payment.record }),
-      ...(claim && { paidBack: claim.amount, debts: { create: { ...claim, isClaim: true, note: merchant, userId: user.id } } }),
-      ...(items.length && { items: { create: items } }),
-    },
-    ...(items.length && { include: { items: true } }),
-  });
-  const [saved] = bill ? await prisma.$transaction([saving, prisma.recurring.update({ where: { id: bill.id }, data: payment.data })]) : [await saving];
-  const entry = { items: [], ...saved };
+      ...(payment && { recurringId: bill.id, billChange: payment.record }),
+    });
+    results.push({ duplicate, bill: payment?.bill || null });
+  }
 
-  const alerts = type === 'expense' ? await budgetAlerts(user, entry, today) : [];
-  return { entry, duplicate, bill: payment?.bill || null, alerts };
+  // A single statement needs no transaction, which would take three trips.
+  const [saved, savedItems = []] = await prisma.$transaction([
+    rows.length === 1 ? prisma.receipt.create({ data: rows[0] }) : prisma.receipt.createManyAndReturn({ data: rows }),
+    ...(items.length ? [prisma.receiptItem.createManyAndReturn({ data: items })] : []),
+    ...(claims.length ? [prisma.debt.createMany({ data: claims })] : []),
+    ...[...paid].map(([id, data]) => prisma.recurring.update({ where: { id }, data })),
+  ]);
+  const entries = rows.map(({ id }) => ({
+    ...[].concat(saved).find(e => e.id === id), items: items.length ? savedItems.filter(item => item.receiptId === id) : [],
+  }));
+  return { results: results.map((r, i) => ({ entry: entries[i], ...r })), alerts: await budgetAlerts(user, entries, today, budgets) };
 });
+
+/**
+ * Save one entry. See createEntries() for what is in `input` and the rest.
+ * @returns {Promise<{ entry, duplicate, bill, alerts: string[] }>}
+ */
+export async function createEntry(user, input, { bill, due, isPart, ...options } = {}) {
+  const { results: [result], alerts } = await createEntries(user, [{ input, bill, due, isPart }], options);
+  return { ...result, alerts };
+}
 
 // ── Change ───────────────────────────────────────────────────────────────────
 
@@ -297,9 +342,9 @@ async function changeOtherParts(user, before, data) {
 /**
  * Work out what a change of the entry means for the bill it pays. Now that its
  * name or amount is right it may turn out to pay one, or another one.
- * @returns {Promise<{ id: string|null, record: Object, bill: Object|null, updates: Promise[] }|null>}
+ * @returns {{ id: string|null, record: Object, bill: Object|null, updates: Promise[] }|null}
  */
-async function changePayment(user, before, data) {
+function changePayment(bills, before, data) {
   const after = { ...before, ...data };
   const { type, merchant, note, category, currency } = after;
   const total = wholeSlip(after);
@@ -310,7 +355,7 @@ async function changePayment(user, before, data) {
   const known = before.recurring;
   const undone = known ? takeBack(known, before.billChange) : null;
   const update = (bill, changes) => prisma.recurring.update({ where: { id: bill.id }, data: changes });
-  const other = known && isAlike ? null : matchBill(await activeBills(user), payment);
+  const other = known && isAlike ? null : matchBill(bills, payment);
   if (other && other.id !== known?.id) {
     const plan = planPayment(other, payment);
     return { id: other.id, record: plan.record, bill: plan.bill, updates: [...(known ? [update(known, undone)] : []), update(other, plan.data)] };
@@ -327,8 +372,11 @@ async function changePayment(user, before, data) {
  * category is remembered for the shop unless `learn` is false.
  * @returns {Promise<{ entry, before, learned: Object|null, bill: Object|null, shares: Object|null, alerts: string[] }>}
  */
-export const updateEntry = inTurn(async (user, id, patch, { learn = true, today } = {}) => {
-  const before = await ownEntry(user, id);
+export const updateEntry = inTurn(async (user, id, patch, { learn = true, today = todayIn(user.timezone) } = {}) => {
+  // Whatever it may take, looked up at the same time: the database may be far away.
+  const [before, bills, accounts, owed, budgets] = await Promise.all([
+    ownEntry(user, id), activeBills(user), ownAccounts(user), sharesOf(user, id), ownBudgets(user), customCategories(user.id),
+  ]);
   const data = {};
   const has = key => patch[key] !== undefined;
 
@@ -359,8 +407,8 @@ export const updateEntry = inTurn(async (user, id, patch, { learn = true, today 
   if (has('tax')) data.tax = optionalAmount(patch.tax, 'VAT amount');
   if (has('tip')) data.tip = optionalAmount(patch.tip, 'tip');
   if (has('paymentMethod')) data.paymentMethod = cleanText(patch.paymentMethod, 40);
-  if (has('accountId')) data.accountId = chooseAccount(await ownAccounts(user), patch);
-  else if (has('paymentMethod') && data.paymentMethod !== before.paymentMethod) data.accountId = followPayment(await ownAccounts(user), before, data.paymentMethod);
+  if (has('accountId')) data.accountId = chooseAccount(accounts, patch);
+  else if (has('paymentMethod') && data.paymentMethod !== before.paymentMethod) data.accountId = followPayment(accounts, before, data.paymentMethod);
   if (has('note')) data.note = cleanText(patch.note, 500);
   if (has('tags')) data.tags = cleanTags(patch.tags);
   if (has('addTags')) data.tags = cleanTags([...before.tags, ...cleanTags(patch.addTags)]);
@@ -404,32 +452,35 @@ export const updateEntry = inTurn(async (user, id, patch, { learn = true, today 
   const changes = [{ before, data }, ...others];
   // A bill is paid by the slip as a whole; one part keeps the record of it.
   const payer = changes.find(c => c.before.billChange) || changes.find(c => c.before.id === (before.slipId || before.id));
-  const payment = payer && await changePayment(user, payer.before, payer.data);
+  const payment = payer && changePayment(bills, payer.before, payer.data);
   if (payment) {
     for (const change of changes) change.data.recurringId = payment.id;
     payer.data.billChange = payment.record;
   }
   // Another name or bill can make it the instalment of a loan, or no longer.
   if ((data.merchant ?? before.merchant) !== before.merchant || (payment && payment.id !== before.recurringId)) {
-    const loan = loanFor(await ownAccounts(user), data.merchant ?? before.merchant, payment?.bill?.merchant);
+    const loan = loanFor(accounts, data.merchant ?? before.merchant, payment?.bill?.merchant);
     for (const change of changes) change.data.loanId = loan?.id || null;
   }
-  const [entry] = await prisma.$transaction([
-    ...changes.map(c => prisma.receipt.update({ where: { id: c.before.id }, data: c.data, include: { items: true } })),
-    ...(payment?.updates || []),
+  const after = { ...before, ...data };
+  const learns = learn && has('category') && after.type === 'expense' && after.category !== before.category
+    && !GENERIC_MERCHANTS.has(merchantKey(after.merchant)) && !CATEGORY_NAMES.has(merchantKey(after.merchant));
+  const [[saved], rule] = await Promise.all([
+    prisma.$transaction([
+      // Asking for the lines as well takes four more trips to the database.
+      ...changes.map(c => prisma.receipt.update({ where: { id: c.before.id }, data: c.data, ...(c.data.items && { include: { items: true } }) })),
+      ...(payment?.updates || []),
+    ]),
+    learns ? findRule(user.id, after.merchant) : null,
   ]);
-  const shares = await rescaleDebts(user, entry, before);
+  const entry = { items: before.items, ...saved };
+  const shares = await rescaleDebts(user, entry, before, owed);
   for (const { before: part, data: changed } of others) await rescaleDebts(user, { ...part, ...changed }, part);
 
-  let learned = null;
-  if (learn && has('category') && entry.type === 'expense' && entry.category !== before.category
-    && !GENERIC_MERCHANTS.has(merchantKey(entry.merchant)) && !CATEGORY_NAMES.has(merchantKey(entry.merchant))) {
-    const known = await findRule(user.id, entry.merchant);
-    learned = await learnRule(user.id, entry.merchant, entry.category);
-    if (learned) learned.previous = known?.category || null;
-  }
+  const learned = learns ? await learnRule(user.id, entry.merchant, entry.category) : null;
+  if (learned) learned.previous = rule?.category || null;
   const moved = data.total !== undefined || data.category || data.date;
-  const alerts = moved && entry.type === 'expense' ? await budgetAlerts(user, entry, today || todayIn(user.timezone)) : [];
+  const alerts = moved ? await budgetAlerts(user, [entry], today, budgets) : [];
   return { entry, before, learned, bill: payment?.bill || null, shares, alerts };
 });
 
@@ -465,12 +516,14 @@ export const resolveReview = inTurn(async (user, id, action) => {
 
 async function removeAll(entries, transfers = []) {
   const ids = entries.map(e => e.id);
+  // Nobody owes a share of something that did not happen.
+  const shares = { receiptId: { in: ids }, settledAt: null };
+  const [hasShares, bills] = await Promise.all([prisma.debt.count({ where: shares }), undoPayments([...entries, ...transfers])]);
   await prisma.$transaction([
-    // Nobody owes a share of something that did not happen.
-    prisma.debt.deleteMany({ where: { receiptId: { in: ids }, settledAt: null } }),
-    ...await undoPayments([...entries, ...transfers]),
+    ...(hasShares ? [prisma.debt.deleteMany({ where: shares })] : []),
+    ...bills,
     prisma.receipt.deleteMany({ where: { id: { in: ids } } }),
-    prisma.transfer.deleteMany({ where: { id: { in: transfers.map(t => t.id) } } }),
+    ...(transfers.length ? [prisma.transfer.deleteMany({ where: { id: { in: transfers.map(t => t.id) } } })] : []),
   ]);
   // A slip divided over categories has its photo with every part, so it goes with the last one.
   const files = [...new Set(entries.map(e => e.imageUrl).filter(Boolean))];
@@ -502,7 +555,6 @@ export function latestEntry(user, { withinHours = 24 } = {}) {
       createdAt: { gte: new Date(Date.now() - withinHours * 3_600_000) },
     },
     orderBy: { createdAt: 'desc' },
-    include: { items: true },
   });
 }
 

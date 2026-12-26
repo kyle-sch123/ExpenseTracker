@@ -146,10 +146,16 @@ export async function lastClaimant(user) {
   return (await prisma.debt.findFirst({ where: { userId: user.id, isClaim: true }, orderBy: { createdAt: 'desc' } }))?.person || null;
 }
 
-/** Keep shares and claims in line when the expense they are for is corrected. */
-export async function rescaleDebts(user, entry, before) {
+/** What others pay back of an expense, settled or not. */
+export const sharesOf = (user, receiptId) => prisma.debt.findMany({ where: { userId: user.id, receiptId: String(receiptId) } });
+
+/**
+ * Keep shares and claims in line when the expense they are for is corrected.
+ * @param {Object[]} [all] - from sharesOf(), when they were looked up already
+ */
+export async function rescaleDebts(user, entry, before, all = null) {
   if (['homeTotal', 'type', 'householdId'].every(key => entry[key] === before[key])) return null;
-  const all = await prisma.debt.findMany({ where: { userId: user.id, receiptId: entry.id } });
+  all ||= await sharesOf(user, entry.id);
   if (!all.length) return null;
   const factor = entry.homeTotal * before.homeTotal > 0 ? entry.homeTotal / before.homeTotal : 1;
   // What someone paid already stays, so the rest of their share takes up the difference.

@@ -4,11 +4,14 @@ import prisma from '../db.js';
 import { findMerchant, merchantKey } from '../config/merchants.js';
 import { inTurn } from '../utils/turns.js';
 
-export async function findRule(userId, merchant) {
-  const match = merchantKey(merchant);
-  if (!match) return null;
-  return prisma.merchantRule.findUnique({ where: { userId_match: { userId, match } } });
+/** The rules for some shops at once. @returns {(merchant: string) => Object|null} */
+export async function findRules(userId, merchants) {
+  const keys = [...new Set(merchants.map(merchantKey).filter(Boolean))];
+  const rules = keys.length ? await prisma.merchantRule.findMany({ where: { userId, match: { in: keys } } }) : [];
+  return merchant => rules.find(r => r.match === merchantKey(merchant)) || null;
 }
+
+export const findRule = async (userId, merchant) => (await findRules(userId, [merchant]))(merchant);
 
 /**
  * Save "merchant → category". Called when someone corrects a category, so the

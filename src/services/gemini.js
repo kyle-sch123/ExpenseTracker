@@ -6,6 +6,7 @@ import prisma from '../db.js';
 import { settings } from '../config/settings.js';
 import { todayIn } from '../utils/dates.js';
 import { cut } from '../utils/text.js';
+import { remember } from '../utils/turns.js';
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES } from '../config/categories.js';
 
 const TIMEOUT_MS = 60_000;
@@ -34,14 +35,21 @@ async function countCall(model) {
   }).catch(() => {});
 }
 
+/** How often the AI was asked today, by everyone together. */
+export const callsToday = () => remember('ai', async () => {
+  const { _sum: today } = await prisma.usageDaily.aggregate({ where: { phone: { startsWith: 'ai:' }, date: todayIn('UTC') }, _sum: { count: true } });
+  return today.count || 0;
+});
+
 async function callModel(model, body) {
+  const counted = countCall(model); // while it works on the answer
   const res = await fetch(`${settings.geminiBase}/models/${model}:generateContent`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
-  await countCall(model);
+  await counted;
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const code = res.status === 429 ? 'QUOTA_EXCEEDED' : 'AI_ERROR';
@@ -78,8 +86,7 @@ function simplify(body, complaint) {
  */
 async function askForJson({ instruction, parts, schema }) {
   if (!process.env.GEMINI_API_KEY) throw new GeminiError('GEMINI_API_KEY is not set', 'NOT_CONFIGURED');
-  const { _sum: today } = await prisma.usageDaily.aggregate({ where: { phone: { startsWith: 'ai:' }, date: todayIn('UTC') }, _sum: { count: true } });
-  if (today.count >= settings.aiCallsPerDay) throw new GeminiError(`All ${settings.aiCallsPerDay} AI calls of today are used`, 'QUOTA_EXCEEDED');
+  if (await callsToday() >= settings.aiCallsPerDay) throw new GeminiError(`All ${settings.aiCallsPerDay} AI calls of today are used`, 'QUOTA_EXCEEDED');
   const body = {
     systemInstruction: { parts: [{ text: instruction }] },
     contents: [{ role: 'user', parts }],

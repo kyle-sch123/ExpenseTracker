@@ -5,7 +5,7 @@ import { matchCategory } from '../config/categories.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney } from '../utils/money.js';
 import { diffDays, extractDate, formatDay, relativeDay, toYmd } from '../utils/dates.js';
-import { clearSession, getSession, setSession } from '../services/conversationState.js';
+import { clearSession, setSession, takeSession } from '../services/conversationState.js';
 import { ownEntry } from '../services/expenses.js';
 import { commitImport } from '../services/importer.js';
 import {
@@ -24,7 +24,7 @@ import { isUndo, parseCorrection } from './corrections.js';
 import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, splitNote } from './entries.js';
 import { plural } from './messages.js';
 import { reverse, undoLast } from './undo.js';
-import { extractAmount, looksLikeQuestion, parseQuickAdd, paymentMethod } from './quickAdd.js';
+import { extractAmount, findAmount, looksLikeQuestion, parseQuickAdd, paymentMethod } from './quickAdd.js';
 
 // These always mean the command, even while the bot is waiting for an answer.
 const LEAVES_FLOW = /^(?:\/?(?:help|menu|hi|hello|summary|recent|bills?|budgets?|goals?|dashboard|settings|export|review|categories|household|undo|left|owed|debts|claims|accounts|balance|trips|today))$/i;
@@ -158,12 +158,13 @@ const REDO = new Set(['budget', 'goal', 'debt', 'settle', 'saving', 'trip', 'bil
 
 /** The words of the last message with its amount replaced, or null when that is not what `text` asks. */
 async function sameWithAmount(ctx, note, text) {
-  const { kind, said, redo } = note;
+  const { kind, said } = note;
+  const redo = note.redo || kind === 'failed'; // there is nothing to take back first
   if (!said || ctx.replyTo || !(REDO.has(kind) || redo)) return null;
   const money = onlyAmount(ctx, text);
   if (!money || extractAmount(text)?.rest === '') return null; // a bare number is not a correction
   const km = kind === 'trip' ? said.match(/\d+(?:[.,]\d+)?(?=\s*(?:km|kms|kilomet|k's))/i) : null;
-  const old = km ? { before: said.slice(0, km.index), after: said.slice(km.index + km[0].length) } : extractAmount(said);
+  const old = km ? { before: said.slice(0, km.index), after: said.slice(km.index + km[0].length) } : findAmount(said);
   if (!old) return null;
   if (!redo && !(await reverse(ctx, note, { quiet: true }))) {
     await ctx.reply('I could not change that one. Please send it again with the right amount.');
@@ -178,10 +179,8 @@ async function sameWithAmount(ctx, note, text) {
  *   A string is the message to read in its place: the last one, with a corrected amount.
  */
 export async function continueFlow(ctx, text) {
-  const session = await getSession(ctx.user.phone);
+  const session = await ctx.takeOpen(); // a step that wants another try opens it again
   if (!session) return false;
-  // Cleared first: a step that wants another try opens the session again.
-  await clearSession(ctx.user.phone);
   if (session.step === 'done') {
     const { messageId } = session.data;
     ctx.last = session.data;
@@ -199,9 +198,11 @@ export async function continueFlow(ctx, text) {
     // "That was yesterday" after moving money must not change the expense before it.
     const paid = text.match(/^paid\s+(.+)$/i)?.[1].toLowerCase(); // "bill credit card 3000", "paid credit card"
     const isPayment = PAID_CARD.test(text) || (paid && session.data.said?.toLowerCase().includes(paid));
-    if (REDO.has(session.data.kind) && session.data.said && !ctx.replyTo && !isPayment && parseCorrection(text, ctx)?.action === 'patch') {
+    const failed = session.data.kind === 'failed';
+    if ((failed || REDO.has(session.data.kind)) && session.data.said && !ctx.replyTo && !isPayment && parseCorrection(text, ctx)?.action === 'patch') {
       await setSession(ctx.user.phone, 'done', session.data);
-      await ctx.reply(`Do you mean *${session.data.said}*? Send *undo*, and then all of it again the right way.\n_To change an expense, reply to the message about it._`);
+      const again = failed ? 'Nothing was saved, so please send all of it again.' : 'Send *undo*, and then all of it again the right way.';
+      await ctx.reply(`Do you mean *${session.data.said}*? ${again}\n_To change an expense, reply to the message about it._`);
       return true;
     }
     return false;
@@ -350,8 +351,7 @@ export async function handleAction(ctx, id) {
       case 'bills': await handleSeveralBills(ctx, value.split(',')); return true;
       case 'suggest': await handleSuggestion(ctx, action, value); return true;
       case 'import': {
-        const session = await getSession(ctx.user.phone);
-        await clearSession(ctx.user.phone);
+        const session = await takeSession(ctx.user.phone);
         if (action === 'yes' && session?.step !== 'import') {
           await ctx.reply('That import is no longer open. Please send the file again.');
           return true;
@@ -376,8 +376,7 @@ export async function handleAction(ctx, id) {
       case 'trip': await deleteTrip(ctx.user, value); await ctx.reply('↩️ Trip removed.'); return true;
       case 'wipe': {
         // Only while the question is open, so an old button cannot erase anything.
-        const session = await getSession(ctx.user.phone);
-        await clearSession(ctx.user.phone);
+        const session = await takeSession(ctx.user.phone);
         if (action === 'yes' && session?.step !== 'wipe') {
           await ctx.reply('That question has expired. Send *delete my data* if you still want to.');
           return true;

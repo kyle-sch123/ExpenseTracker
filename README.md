@@ -64,17 +64,17 @@ createdb -O tracker tracker_test && createdb -O tracker tracker_demo_test
 
 npm install && npx prisma generate
 npm run demo     # the whole app with sample data; open the address it prints
-npm test         # more than 800 tests, about 20 seconds
+npm test         # more than 900 tests, about 30 seconds
 ```
 
 To run it for real, copy `.env.example` to `.env`, fill it in, then `npm run build && npm start`.
 
 ## Put it online
 
-1. **Supabase**: create a project. Under Connect, copy the *transaction pooler* address (port 6543) and add `?pgbouncer=true`. Copy a secret key. The app creates its tables and a private bucket by itself.
+1. **Supabase**: create a project. Under Connect, copy the *session pooler* address (port 5432). Copy a secret key. The app creates its tables and a private bucket by itself.
 2. **Gemini**: create a key on [aistudio.google.com](https://aistudio.google.com) and restrict it to the Gemini API.
 3. **Meta**: create an app with WhatsApp. You need a permanent token, the phone number ID and the app secret.
-4. **Render**: New > Blueprint, pick this repository, and fill in the values it asks for. [.env.example](.env.example) explains each one.
+4. **Render**: New > Blueprint, pick this repository, and fill in the values it asks for. [.env.example](.env.example) explains each one. Render puts a service in Oregon unless [render.yaml](render.yaml) names a region. The closer it is to your database, the faster the answers, and it can't be moved later.
 5. **Webhook**: in the Meta app, set the callback address to `https://your-app.onrender.com/webhook` with your `VERIFY_TOKEN`, and subscribe to `messages`.
 6. **Keep it awake**: this works by itself. As a safety net, add your address as a repository secret called `APP_URL` (Settings > Secrets and variables > Actions), or point an uptime monitor at `/health`.
 
