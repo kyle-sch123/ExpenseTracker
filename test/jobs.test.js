@@ -150,12 +150,13 @@ test('a reminder that could not be sent is tried again', async () => {
 });
 
 test('the last free messages of the month are kept for answers', async t => {
-  process.env.WHATSAPP_FREE_MESSAGES = '10';
-  t.after(() => { delete process.env.WHATSAPP_FREE_MESSAGES; });
+  process.env.MAX_WHATSAPP_MESSAGES_PER_MONTH = '10';
+  t.after(() => { delete process.env.MAX_WHATSAPP_MESSAGES_PER_MONTH; });
   await quiet();
   await bill();
   await app.prisma.usageDaily.create({ data: { phone: 'wa:sent', date: new Date().toISOString().slice(0, 7), count: 9 } });
   assert.equal((await runAt(at('08:00'))).length, 0);
+  assert.equal(await app.prisma.notice.count({ where: { kind: 'quota', userId: user.id } }), 1, 'and people hear about it with their next answer');
   assert.equal((await app.say(user, 'coffee 45')).length >= 1, true);
 });
 

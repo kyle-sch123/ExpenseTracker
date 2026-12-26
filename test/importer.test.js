@@ -199,4 +199,13 @@ test('files that are not statements get a clear answer', async () => {
   await assert.rejects(preview(''), /empty/);
   await assert.rejects(preview(['hello', 'world']), /could not find a date/);
   await assert.rejects(preview(['Name,Phone', 'Sam,082', 'Thandi,083']), /could not find a date/);
+  await assert.rejects(preview('x'.repeat(2_000_001)), /too big/);
+});
+
+test('endless descriptions take no time and are cut', async () => {
+  const started = performance.now();
+  const { rows } = await preview(['Date,Description,Amount', ...Array.from({ length: 1500 }, (_, i) => `01/12/2026,${'(eff'.repeat(300)}${i},-${i + 1}.00`)]);
+  assert.equal(rows.length, 1500);
+  assert.ok(rows.every(r => r.description.length <= 200 && r.merchant.length <= 80));
+  assert.ok(performance.now() - started < 3000);
 });

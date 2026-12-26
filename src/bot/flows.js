@@ -4,7 +4,6 @@
 import { UserError } from '../utils/errors.js';
 import { formatMoney } from '../utils/money.js';
 import { diffDays, extractDate, formatDay, nearestMonthDay, relativeDay, toYmd } from '../utils/dates.js';
-import { settings } from '../config/settings.js';
 import { clearSession, getSession, setSession } from '../services/conversationState.js';
 import { ownEntry } from '../services/expenses.js';
 import { commitImport } from '../services/importer.js';
@@ -158,10 +157,6 @@ async function finishImport(ctx, rows) {
 
 async function wipe(ctx, confirmed) {
   if (!confirmed) { await ctx.reply('👍 Nothing was erased.'); return true; }
-  if (settings.isUnsigned) {
-    await ctx.reply('🔒 I cannot do this over WhatsApp right now, because the server cannot check that messages really come from you. Use Settings on your dashboard instead.');
-    return true;
-  }
   await deleteUser(ctx.user);
   await ctx.reply('🗑️ Everything is erased, including your slips and your account. Goodbye, and thank you for trying it.');
   return true;

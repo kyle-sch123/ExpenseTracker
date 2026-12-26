@@ -3,6 +3,8 @@
 import { createHash } from 'node:crypto';
 import prisma from '../db.js';
 import { addDays, addMonths, diffDays, isYmd, todayIn } from '../utils/dates.js';
+import { UserError } from '../utils/errors.js';
+import { fileTypeOf } from '../utils/fileType.js';
 import { round2 } from '../utils/money.js';
 import { VAT_RATE } from '../config/tax.js';
 import { parseCorrection } from '../bot/corrections.js';
@@ -76,7 +78,9 @@ function readCaption(caption, context) {
  *   | { kind: 'unread', entry, reason: 'busy'|'no-total' }
  *   | { kind: 'same-file', entry } | { kind: 'statement', preview }>}
  */
-export async function processSlip(user, { buffer, mimeType, caption, source = 'photo', today = todayIn(user.timezone) }) {
+export async function processSlip(user, { buffer, caption, source = 'photo', today = todayIn(user.timezone) }) {
+  const mimeType = fileTypeOf(buffer);
+  if (!mimeType) throw new UserError('That file is not a photo or PDF that I can open.', { status: 415 });
   const fileHash = createHash('sha256').update(buffer).digest('hex');
   const same = await prisma.receipt.findFirst({ where: { userId: user.id, fileHash }, include: { items: true } });
   if (same) return { kind: 'same-file', entry: same };

@@ -240,6 +240,15 @@ test('leaving takes your own expenses along and closes an empty household', asyn
   assert.match(await say(`join ${code}`, partner), /does not work/);
 });
 
+test('an invite code works until someone leaves, and the owner hears who joins', async () => {
+  const { partner, code } = await makeHousehold();
+  assert.match(await say('coffee 45'), /———\n👋 \*Thandi\* joined The Dube family/);
+  const [ask] = await app.say(partner, 'leave household');
+  if (ask.buttons.length) await app.tap(partner, ask.buttons[0].id);
+  assert.match(await say(`join ${code}`, partner), /does not work/);
+  assert.equal(await app.prisma.household.count(), 1);
+});
+
 test('a wrong invite code, and joining twice', async () => {
   assert.match(await say('join AAAA2222'), /does not work/);
   const { code } = await makeHousehold();

@@ -13,6 +13,9 @@ const server = createServer().listen(port, () => {
   console.log(`[Server] Listening on port ${port}`);
   console.log(`[Server] Dashboard: ${settings.appUrl}`);
   console.log(`[Server] Webhook:   ${settings.appUrl}/webhook`);
+  if (settings.lacksAppSecret) {
+    console.error('[Server] META_APP_SECRET is not set, so every WhatsApp message is refused. You find it in the Meta app under Settings > Basic.');
+  }
 });
 
 // The server runs before these finish, so a slow database cannot fail the deploy.

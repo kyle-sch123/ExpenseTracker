@@ -13,6 +13,7 @@ import { customCategories } from './categories.js';
 import { createEntry, repairExchangeRates } from './expenses.js';
 import { deliverNotices, queueNotice } from './notifications.js';
 import { dueBetween, listRecurring, ownRecurring, suggestRecurring } from './recurring.js';
+import { sentThisMonth } from './whatsapp.js';
 
 const MORNING = 7;
 const SUMMARY_HOUR = 8;
@@ -222,12 +223,28 @@ async function runFor(user, now) {
   await deliverNotices(user, { now });
 }
 
+/** Tell everyone once when the month's messages are nearly used up. */
+async function announceQuiet(users, now) {
+  const month = toYmd(now).slice(0, 7);
+  if (await sentThisMonth() < settings.messagesPerMonth * 0.9) return;
+  await once(`quiet:${month}`, async () => {
+    for (const user of users) {
+      await queueNotice(user, {
+        kind: 'quota', dedupeKey: `quiet:${month}`, expiresAt: fromYmd(addMonths(`${month}-01`, 1)),
+        body: "🤫 This month's free WhatsApp replies are nearly used up. I keep saving everything you send, but may stop answering until the 1st. Your dashboard always works.",
+      });
+    }
+  });
+}
+
 async function runAll(now) {
   await once(`daily:${toYmd(now)}`, async () => {
     await cleanUp(now);
     await repairExchangeRates();
   });
-  for (const user of await prisma.user.findMany({ where: { status: 'active' } })) {
+  const users = await prisma.user.findMany({ where: { status: 'active' } });
+  await announceQuiet(users, now);
+  for (const user of users) {
     // One person's trouble is not everyone's.
     await runFor(user, now).catch(err => console.error(`[Jobs] ${user.id} failed:`, err.message));
   }

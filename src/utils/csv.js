@@ -7,31 +7,36 @@ function detectDelimiter(text) {
   return [',', ';', '\t', '|'].sort((a, b) => score(b) - score(a))[0];
 }
 
+const MAX_CELL = 500; // no bank writes more about one payment
+
 /** Parse CSV text into rows of trimmed strings. Handles quotes and line breaks in them. */
 export function parseCsv(text, delimiter = detectDelimiter(text)) {
   const rows = [];
   let row = [];
   let value = '';
+  let isEmpty = true; // nothing but spaces in this cell so far
   let quoted = false;
+  const add = c => {
+    if (isEmpty && c.trim()) isEmpty = false;
+    if (value.length < MAX_CELL) value += c;
+  };
+  const endCell = () => { row.push(value.trim()); value = ''; isEmpty = true; };
+  const endRow = () => { endCell(); if (row.some(Boolean)) rows.push(row); row = []; };
   const input = String(text).replace(/^\ufeff/, '');
   for (let i = 0; i < input.length; i++) {
     const c = input[i];
     if (quoted) {
-      if (c === '"' && input[i + 1] === '"') { value += '"'; i++; }
+      if (c === '"' && input[i + 1] === '"') { add('"'); i++; }
       else if (c === '"') quoted = false;
-      else value += c;
-    } else if (c === '"' && !value.trim()) { quoted = true; value = ''; }
-    else if (c === delimiter) { row.push(value.trim()); value = ''; }
+      else add(c);
+    } else if (c === '"' && isEmpty) { quoted = true; value = ''; }
+    else if (c === delimiter) endCell();
     else if (c === '\n' || c === '\r') {
       if (c === '\r' && input[i + 1] === '\n') i++;
-      row.push(value.trim());
-      if (row.some(Boolean)) rows.push(row);
-      row = [];
-      value = '';
-    } else value += c;
+      endRow();
+    } else add(c);
   }
-  row.push(value.trim());
-  if (row.some(Boolean)) rows.push(row);
+  endRow();
   return rows;
 }
 

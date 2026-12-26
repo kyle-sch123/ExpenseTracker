@@ -12,7 +12,7 @@ import { builtInCategory, isIncomeCategory } from '../config/categories.js';
 import { findMerchant, findMerchantByStart, merchantKey, normalizeMerchant } from '../config/merchants.js';
 import { matchCategory } from '../bot/quickAdd.js';
 import { customCategories } from './categories.js';
-import { maskCards } from './expenses.js';
+import { checkRoom, maskCards } from './expenses.js';
 
 const POSTING_DELAY_DAYS = 4; // banks can post a card payment a few days late
 const RATE_DIFFERENCE = 0.06; // between our exchange rate and the bank's
@@ -174,7 +174,7 @@ export async function previewCsv(user, text, { flipSigns } = {}) {
 export function previewTransactions(user, transactions) {
   const lines = (transactions || []).slice(0, MAX_ROWS).map(t => {
     const amount = Math.abs(Number(t.amount) || 0);
-    return { date: readDate(t.date), amount: t.direction === 'in' ? amount : -amount, texts: [t.description || ''], category: t.category };
+    return { date: readDate(t.date), amount: t.direction === 'in' ? amount : -amount, texts: [String(t.description || '').slice(0, 300)], category: t.category };
   });
   const usable = lines.filter(l => l.date && l.amount);
   return buildPreview(user, usable, { unreadable: lines.length - usable.length });
@@ -184,17 +184,20 @@ export function previewTransactions(user, transactions) {
 export async function commitImport(user, rows, { isPrivate = false } = {}) {
   if (!Array.isArray(rows) || !rows.length) throw new UserError('Choose at least one row to import.');
   if (rows.length > MAX_ROWS) throw new UserError(`Please import at most ${MAX_ROWS} rows at a time.`);
+  await checkRoom(user, rows.length);
+  const text = (value, max) => maskCards(String(value || '').slice(0, 500)).trim().slice(0, max);
   const custom = new Set((await customCategories(user.id)).map(c => c.name));
   const batchId = `import-${nanoid(12)}`;
-  const data = rows.map((r, i) => {
+  const data = rows.map((row, i) => {
+    const r = row || {};
     const type = r.type === 'income' ? 'income' : 'expense';
     const amount = round2(Number(r.amount));
     if (!isYmd(r.date) || !amount || !(Math.abs(amount) < 100_000_000) || (type === 'income' && amount < 0)) {
       throw new UserError(`Row ${i + 1} needs a valid date and amount.`);
     }
     const valid = custom.has(r.category) ? type === 'expense' : Boolean(builtInCategory(r.category)) && isIncomeCategory(r.category) === (type === 'income');
-    const merchant = maskCards(String(r.merchant || '')).trim().slice(0, 120) || 'Bank transaction';
-    const description = maskCards(String(r.description || '')).trim().slice(0, 200);
+    const merchant = text(r.merchant, 120) || 'Bank transaction';
+    const description = text(r.description, 200);
     return {
       type, source: 'import', merchant, date: fromYmd(r.date), total: amount, homeTotal: amount, currency: user.currency,
       category: valid ? r.category : (type === 'income' ? 'other-income' : 'other'),

@@ -122,20 +122,50 @@ test('other people cannot use admin commands or buttons', async () => {
   assert.equal((await app.prisma.user.findUnique({ where: { id: other.id } })).status, 'active');
 });
 
-test('without the app secret, a live server refuses admin commands and erasing by chat', async t => {
-  const boss = await app.prisma.user.update({ where: { phone: process.env.ADMIN_PHONE }, data: { welcomed: true } });
+test('without the app secret, a live server refuses every message and says why', async t => {
   const user = await app.user();
   const secret = process.env.META_APP_SECRET;
   t.after(() => { process.env.META_APP_SECRET = secret; delete process.env.RENDER; });
+  const message = envelope([{ id: 'wamid.unsigned', from: user.phone, type: 'text', text: { body: 'coffee 45' } }]);
   delete process.env.META_APP_SECRET;
   process.env.RENDER = 'true';
-  const [answer] = await app.say(boss, `block ${user.phone}`);
-  assert.match(answer.text, /META_APP_SECRET/);
-  assert.equal((await app.prisma.user.findUnique({ where: { id: user.id } })).status, 'active');
-  await app.say(user, 'delete my data');
-  await app.say(user, 'erase everything');
-  await app.tap(user, 'wipe:yes');
-  assert.ok(await app.prisma.user.findUnique({ where: { id: user.id } }));
+  assert.equal(await app.webhook(message), 503);
+  assert.equal(await count(), 0);
+  assert.match((await (await fetch(`${app.base}/health`)).json()).problem, /META_APP_SECRET/);
+
+  // Meta tries again later, and by then the secret is there.
+  process.env.META_APP_SECRET = secret;
+  assert.equal(await app.webhook(message), 200);
+  assert.equal(await count(), 1);
+  assert.equal((await (await fetch(`${app.base}/health`)).json()).problem, undefined);
+});
+
+test('strangers get one answer each, and only a few dozen a month', async () => {
+  assert.equal((await app.say('27835551000', 'hi')).length, 1);
+  await app.prisma.usageDaily.updateMany({ data: { date: '2026-01-01' }, where: { phone: { startsWith: 'wait:' }, NOT: { date: 'once' } } });
+  assert.equal((await app.say('27835551000', 'hello?')).length, 0, 'not even on another day');
+  await app.prisma.usageDaily.updateMany({ where: { phone: 'strangers' }, data: { count: 50 } });
+  assert.equal((await app.say('27835551001', 'hi')).length, 0);
+  assert.equal((await app.prisma.user.findUnique({ where: { phone: '27835551001' } })).status, 'pending', 'the admin still sees them under "users"');
+});
+
+test('at the monthly limit only the admin gets answers, and everything is still saved', async t => {
+  process.env.MAX_WHATSAPP_MESSAGES_PER_MONTH = '5';
+  t.after(() => { delete process.env.MAX_WHATSAPP_MESSAGES_PER_MONTH; });
+  const boss = await app.prisma.user.update({ where: { phone: process.env.ADMIN_PHONE }, data: { welcomed: true } });
+  const user = await app.user();
+  await app.prisma.usageDaily.create({ data: { phone: 'wa:sent', date: new Date().toISOString().slice(0, 7), count: 5 } });
+  assert.equal((await app.say(user, 'coffee 45')).length, 0);
+  assert.equal(await count(), 1);
+  assert.match((await app.say(boss, 'status'))[0].text, /5 of 5/);
+});
+
+test('only the number in ADMIN_PHONE is the admin after a restart', async () => {
+  const { ensureAdmin } = await import('../src/services/userService.js');
+  const former = await app.user({ role: 'admin' });
+  await ensureAdmin();
+  assert.equal((await app.prisma.user.findUnique({ where: { id: former.id } })).role, 'user');
+  assert.equal((await admin()).role, 'admin');
 });
 
 test('people who hide their number are known by their WhatsApp id', async () => {

@@ -1,7 +1,8 @@
 // Meta WhatsApp Cloud API client.
 //
 // Since October 2026 Meta gives each number 1,000 free replies a month, so the
-// bot answers with one message wherever it can, and counts what it sends.
+// bot answers with one message wherever it can, counts what it sends, and stops
+// at the limit.
 
 import prisma from '../db.js';
 import { MAX_FILE_MB, settings } from '../config/settings.js';
@@ -55,8 +56,12 @@ export async function sentThisMonth() {
   return row?.count || 0;
 }
 
-/** Send any message. Returns its id. */
+/** Send any message. Returns its id. At the month's limit only the admin still gets answers. */
 async function send(to, message) {
+  const isAdmin = to === String(process.env.ADMIN_PHONE || '').replace(/\D/g, '');
+  if (!isAdmin && await sentThisMonth() >= settings.messagesPerMonth) {
+    throw Object.assign(new Error('The messages of this month are used up'), { code: 'MONTH_LIMIT' });
+  }
   const data = await graph(`${process.env.WHATSAPP_PHONE_ID}/messages`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

@@ -45,8 +45,12 @@ function securityHeaders() {
 function handleErrors(err, req, res, next) {
   if (res.headersSent) return next(err);
   if (err instanceof UserError) return res.status(err.status).json({ error: err.message, code: err.code });
-  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'That file is too big.' });
-  if (err.type === 'entity.parse.failed' || err instanceof URIError) return res.status(400).json({ error: 'That request could not be read.' });
+  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'That is too big.' });
+  // Values of the wrong kind that got as far as the database client count as well.
+  if (err.type === 'entity.parse.failed' || err instanceof URIError || err.name === 'PrismaClientValidationError') {
+    console.warn(`[Server] ${req.method} ${req.path} could not be read:`, err.message.split('\n').pop());
+    return res.status(400).json({ error: 'That request could not be read.' });
+  }
   if (['QUOTA_EXCEEDED', 'AI_ERROR', 'NOT_CONFIGURED'].includes(err.code)) {
     return res.status(503).json({ error: "This can't be read automatically right now. Please try again later.", code: err.code });
   }
@@ -63,7 +67,7 @@ export function createServer() {
 
   // Meta signs the exact bytes it sent, so the webhook keeps them.
   app.use('/webhook', express.json({ limit: '3mb', verify: (req, _res, buffer) => { req.rawBody = buffer; } }), whatsappRouter);
-  app.use('/api', express.json({ limit: '3mb' }), apiRouter);
+  app.use('/api', apiRouter);
   app.use('/api', (_req, res) => res.status(404).json({ error: 'There is nothing at this address.' }));
   app.use('/download', downloadRouter);
 

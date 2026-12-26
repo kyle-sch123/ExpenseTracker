@@ -8,6 +8,7 @@ import {
 } from '../src/utils/dates.js';
 import { formatMoney, parseNumber, round2 } from '../src/utils/money.js';
 import { decodeText, parseCsv, toCsv } from '../src/utils/csv.js';
+import { fileTypeOf } from '../src/utils/fileType.js';
 import { createLimiter } from '../src/utils/limiter.js';
 
 const TODAY = '2026-12-26'; // a Saturday
@@ -122,6 +123,26 @@ test('reading CSV: quotes, line breaks, separators', () => {
   assert.deepEqual(parseCsv('\ufeffDatum;Bedrag\n01/12/2026;-45,50'), [['Datum', 'Bedrag'], ['01/12/2026', '-45,50']]);
   assert.deepEqual(parseCsv('a\tb\n1\t2'), [['a', 'b'], ['1', '2']]);
   assert.deepEqual(parseCsv(''), []);
+});
+
+test('a file made to be slow is still read in no time', () => {
+  const started = performance.now();
+  parseCsv(`Date,Description,Amount\n01/12/2026,${' '.repeat(400_000)}${'"'.repeat(400_000)}`);
+  parseCsv(`Date,Description,Amount\n01/12/2026,"${' "" '.repeat(200_000)}`);
+  assert.ok(performance.now() - started < 1000);
+  assert.equal(parseCsv(`a,${'x'.repeat(5000)}`)[0][1].length, 500, 'a cell is cut where no bank would still be writing');
+});
+
+test('what a file is follows from its first bytes', () => {
+  const type = (...parts) => fileTypeOf(Buffer.concat(parts.map(p => Buffer.from(p, 'latin1'))));
+  assert.equal(type('\xff\xd8\xff\xe0'), 'image/jpeg');
+  assert.equal(type('\x89PNG\r\n'), 'image/png');
+  assert.equal(type('RIFF\x00\x00\x00\x00WEBPVP8 '), 'image/webp');
+  assert.equal(type('\x00\x00\x00\x18ftypheic'), 'image/heic');
+  assert.equal(type('\x00\x00\x00\x18ftypmif1'), 'image/heif');
+  assert.equal(type('%PDF-1.7'), 'application/pdf');
+  assert.equal(type('\r\n%PDF-1.4'), 'application/pdf');
+  for (const other of ['', 'MZ', 'PK\x03\x04', 'GIF89a', '<html>', '\x00\x00\x00\x18ftypisom', 'RIFF\x00\x00\x00\x00WAVE']) assert.equal(type(other), null);
 });
 
 test('writing CSV: what goes in comes out, and formulas are defused', () => {

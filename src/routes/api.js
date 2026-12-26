@@ -2,13 +2,14 @@
 
 import express, { Router } from 'express';
 import prisma from '../db.js';
-import { requireAuth } from '../middleware/auth.js';
+import { limitWrites, requireAuth } from '../middleware/auth.js';
 import { MAX_FILE_MB, settings } from '../config/settings.js';
 import { TAX_CATEGORIES } from '../config/tax.js';
 import { PAYMENT_METHODS } from '../bot/quickAdd.js';
 import { UserError } from '../utils/errors.js';
 import { decodeText } from '../utils/csv.js';
-import { addDays, addMonths, fromYmd, taxYearOf, toYmd, todayIn } from '../utils/dates.js';
+import { addDays, addMonths, fromYmd, toYmd, todayIn } from '../utils/dates.js';
+import { fileTypeOf } from '../utils/fileType.js';
 import { MB, takeTurns } from '../utils/limiter.js';
 import { round2 } from '../utils/money.js';
 import { buildWhere, byDay, loadEntries, overview, priceHistory } from '../services/analytics.js';
@@ -16,7 +17,7 @@ import { budgetStatus, removeBudget, setBudget } from '../services/budgets.js';
 import { addCategory, listCategories, removeCategory } from '../services/categories.js';
 import { addDebt, deleteDebt, openDebts, settleDebt, splitEntry } from '../services/debts.js';
 import {
-  changeCurrency, createEntry, deleteBatch, deleteEntry, ownEntry, resolveReview, updateEntry, visibleTo,
+  changeCurrency, checkRoom, createEntry, deleteBatch, deleteEntry, ownEntry, resolveReview, updateEntry, visibleTo,
 } from '../services/expenses.js';
 import { buildPersonalData } from '../services/exporter.js';
 import { contribute, createGoal, deleteGoal, listGoals, updateGoal } from '../services/goals.js';
@@ -36,7 +37,7 @@ import { taxYearOverview } from '../services/tax.js';
 import { addTrip, deleteTrip, logbook, recordOdometer } from '../services/trips.js';
 import { checkDailyLimit, deleteUser, isAdmin, resetToken } from '../services/userService.js';
 import { createTicket } from './downloads.js';
-import { billJson, entryJson, readFilters, readPage, readPeriod, route } from './helpers.js';
+import { billJson, entryJson, readFilters, readPage, readPeriod, readTaxYear, route } from './helpers.js';
 
 const router = Router();
 const readFile = express.raw({ type: () => true, limit: MAX_FILE_MB * MB });
@@ -50,6 +51,12 @@ const withUpload = handler => (req, res, next) => takeTurns(Number(req.get('cont
 
 router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 router.use(requireAuth);
+router.use(limitWrites);
+// The database takes no NUL characters.
+router.use((req, _res, next) => next(req.url.includes('%00') ? new UserError('That address could not be read.') : undefined));
+const readJson = limit => express.json({ limit, reviver: (_key, value) => (typeof value === 'string' ? value.replaceAll('\u0000', '') : value) });
+router.use('/import/commit', readJson('3mb'));
+router.use(readJson('200kb'));
 
 const today = req => todayIn(req.user.timezone);
 
@@ -138,7 +145,7 @@ router.get('/prices', route(async req => {
 }));
 
 router.get('/tax', route(async req => {
-  const year = Number(req.query.year) || taxYearOf(today(req));
+  const year = readTaxYear(req.query.year, req.user);
   const { start, end, ...rest } = await taxYearOverview(req.user, year);
   return { ...rest, from: toYmd(start), to: addDays(toYmd(end), -1) };
 }));
@@ -158,7 +165,7 @@ router.get('/receipts', route(async req => {
   const { page, limit, skip } = readPage(req.query);
   const where = buildWhere(req.user, readFilters(req.query, req.user));
   const [entries, groups] = await Promise.all([
-    prisma.receipt.findMany({ where, orderBy: SORTS[req.query.sort] || SORTS.newest, skip, take: limit }),
+    prisma.receipt.findMany({ where, orderBy: Object.hasOwn(SORTS, req.query.sort) ? SORTS[req.query.sort] : SORTS.newest, skip, take: limit }),
     prisma.receipt.groupBy({ by: ['type'], where, _sum: { homeTotal: true }, _count: true }),
   ]);
   const group = type => groups.find(g => g.type === type);
@@ -201,6 +208,7 @@ router.post('/receipts', route(async (req, res) => {
   // Set by the server only.
   const { filePath, fileHash, fileType, rawJson, isUnread, reviewReasons, ...input } = req.body || {};
   if (!input.merchant) throw new UserError('Please enter a shop or description.');
+  await checkRoom(req.user);
   const result = await createEntry(req.user, fromForm(input), { source: 'web', today: today(req), findDuplicates: req.query.check === 'true' });
   res.status(201);
   return outcome(req, result);
@@ -213,7 +221,7 @@ router.post('/receipts/upload', withUpload(async (req, res) => {
   const { allowed, limit } = await checkDailyLimit(req.user, 'slip');
   if (!allowed) throw new UserError(`You can upload up to ${limit} slips a day. Please try again tomorrow.`, { status: 429 });
   const result = await processSlip(req.user, {
-    buffer: req.body, mimeType, source: mimeType === 'application/pdf' ? 'pdf' : 'photo', today: today(req),
+    buffer: req.body, source: mimeType === 'application/pdf' ? 'pdf' : 'photo', today: today(req),
   }).catch(err => {
     if (err.code === 'NOT_A_RECEIPT') throw new UserError("That doesn't look like a slip or invoice.", { status: 422, code: err.code });
     throw err;
@@ -361,7 +369,7 @@ router.post('/debts/settle', route(req => settleDebt(req.user, req.body?.person,
 router.delete('/debts/:id', route(async req => { await deleteDebt(req.user, req.params.id); }));
 
 router.get('/trips', route(async req => {
-  const year = Number(req.query.year) || taxYearOf(today(req));
+  const year = readTaxYear(req.query.year, req.user);
   const { start, end, ...period } = readPeriod({ taxyear: year }, req.user);
   const book = await logbook(req.user, { start, end });
   const reading = r => r && { ...r, date: toYmd(r.date) };
@@ -419,7 +427,7 @@ router.delete('/household/members/:id', route(async req => { await removeMember(
 
 router.post('/import/preview', withUpload(async req => {
   if (!Buffer.isBuffer(req.body) || !req.body.length) throw new UserError('That file is empty.');
-  const type = (req.get('content-type') || '').split(';')[0].trim();
+  const type = fileTypeOf(req.body);
   if (type === 'application/pdf') {
     const { allowed, limit } = await checkDailyLimit(req.user, 'slip');
     if (!allowed) throw new UserError(`You can upload up to ${limit} documents a day. Please try again tomorrow.`, { status: 429 });

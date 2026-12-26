@@ -1,5 +1,7 @@
 import { getUserByToken } from '../services/userService.js';
 
+const WRITES_PER_MINUTE = 120;
+
 /** Only a header, never a query parameter: addresses end up in logs. */
 export async function requireAuth(req, res, next) {
   try {
@@ -14,4 +16,18 @@ export async function requireAuth(req, res, next) {
   } catch (err) {
     return next(err);
   }
+}
+
+let minute = 0;
+let writes = new Map(); // changes per person in this minute
+
+/** Far more changes than a person makes by hand: a script, or a link in the wrong hands. */
+export function limitWrites(req, res, next) {
+  if (req.method === 'GET') return next();
+  const now = Math.floor(Date.now() / 60_000);
+  if (now !== minute) { minute = now; writes = new Map(); }
+  const count = (writes.get(req.user.id) || 0) + 1;
+  writes.set(req.user.id, count);
+  if (count > WRITES_PER_MINUTE) return res.status(429).json({ error: 'That is a lot at once. Please wait a minute.' });
+  return next();
 }

@@ -4,6 +4,9 @@ import { settings } from '../config/settings.js';
 import { todayIn } from '../utils/dates.js';
 import { deleteFiles } from './storage.js';
 import { leaveHousehold } from './household.js';
+import { queueNotice } from './notifications.js';
+
+const STRANGERS_PER_MONTH = 50;
 
 /**
  * The address we know someone by: their number as digits only, or WhatsApp's
@@ -70,6 +73,12 @@ export async function changeAddress(sender, notice) {
   if (!user || await findByAddress(next)) return;
   await prisma.user.update({ where: { id: user.id }, data: { phone: next } });
   console.log(`[Users] ${user.id} moved to another number.`);
+  if (isAdmin(user)) {
+    await queueNotice(user, {
+      kind: 'access', dedupeKey: `moved:${next}`,
+      body: '🔑 You have a new number. Please set *ADMIN_PHONE* to it on the server as well. Until then your old number becomes the admin again after a restart.',
+    });
+  }
 }
 
 export function markWelcomed(user) {
@@ -90,7 +99,7 @@ export async function deleteUser(user) {
   await prisma.$transaction([
     prisma.receipt.deleteMany({ where: { userId: user.id } }),
     prisma.session.deleteMany({ where: { phone: user.phone } }),
-    prisma.usageDaily.deleteMany({ where: { phone: { in: [user.phone, `msg:${user.phone}`, `ask:${user.phone}`, `wait:${user.phone}`] } } }),
+    prisma.usageDaily.deleteMany({ where: { phone: { in: [user.phone, `msg:${user.phone}`, `wait:${user.phone}`] } } }),
     prisma.user.delete({ where: { id: user.id } }), // the rest goes with it
   ]);
   await deleteFiles(slips.map(s => s.imageUrl));
@@ -104,13 +113,14 @@ export function listUsers() {
 
 export const isAdmin = user => user?.role === 'admin';
 
-/** Make sure the ADMIN_PHONE number exists as an active admin. Runs at start-up. */
+/** Make the ADMIN_PHONE number the one active admin. Runs at start-up. */
 export async function ensureAdmin() {
   const phone = normalizeAddress(process.env.ADMIN_PHONE);
   if (!phone) {
     console.warn('[Users] ADMIN_PHONE is not set, so nobody can approve new people.');
     return null;
   }
+  await prisma.user.updateMany({ where: { role: 'admin', NOT: { phone } }, data: { role: 'user' } });
   return prisma.user.upsert({
     where: { phone },
     update: { role: 'admin', status: 'active' },
@@ -118,10 +128,23 @@ export async function ensureAdmin() {
   });
 }
 
-/** True the first time it is called for a key on a day. */
-export async function checkOnce(key, date) {
-  const { count } = await prisma.usageDaily.createMany({ data: [{ phone: key, date, count: 1 }], skipDuplicates: true });
-  return count === 1;
+/** Add one to a counter and return where it stands. */
+async function countUp(key) {
+  const { count } = await prisma.usageDaily.upsert({
+    where: { phone_date: key }, update: { count: { increment: 1 } }, create: { ...key, count: 1 },
+  });
+  return count;
+}
+
+/**
+ * Whether to answer someone without access. Everyone gets one answer, and a
+ * month has room for a few dozen, or strangers could use up the free messages.
+ */
+export async function answersStranger(person) {
+  const { count } = await prisma.usageDaily.createMany({
+    data: [{ phone: `wait:${person.phone}`, date: 'once', count: 1 }], skipDuplicates: true,
+  });
+  return count === 1 && await countUp({ phone: 'strangers', date: todayIn('UTC').slice(0, 7) }) <= STRANGERS_PER_MONTH;
 }
 
 /**
@@ -130,9 +153,6 @@ export async function checkOnce(key, date) {
  */
 export async function checkDailyLimit(user, kind) {
   const limit = kind === 'slip' ? settings.receiptsPerDay : settings.aiMessagesPerDay;
-  const key = { phone: kind === 'slip' ? user.phone : `msg:${user.phone}`, date: todayIn(user.timezone) };
-  const { count } = await prisma.usageDaily.upsert({
-    where: { phone_date: key }, update: { count: { increment: 1 } }, create: { ...key, count: 1 },
-  });
+  const count = await countUp({ phone: kind === 'slip' ? user.phone : `msg:${user.phone}`, date: todayIn(user.timezone) });
   return { allowed: count <= limit, limit };
 }

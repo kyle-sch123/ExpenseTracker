@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { settings } from '../config/settings.js';
 import { beat } from '../services/heartbeat.js';
 import { runDueJobs } from '../services/scheduler.js';
 
@@ -16,7 +17,10 @@ router.get('/livez', (_req, res) => {
  */
 router.get('/health', async (_req, res) => {
   res.set('Cache-Control', 'no-store');
-  const base = { ts: Date.now(), uptime: Math.round(process.uptime()), commit: commit() };
+  const base = {
+    ts: Date.now(), uptime: Math.round(process.uptime()), commit: commit(),
+    ...(settings.lacksAppSecret && { problem: 'META_APP_SECRET is not set, so WhatsApp messages are refused' }),
+  };
   try {
     const { count, at } = await beat();
     res.json({ status: 'ok', db: 'ok', pings: count, lastWrite: new Date(at).toISOString(), ...base });

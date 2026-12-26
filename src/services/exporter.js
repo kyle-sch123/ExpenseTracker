@@ -15,6 +15,7 @@ import { logbook } from './trips.js';
 import { readFile } from './storage.js';
 
 const MAX_ENTRIES = 20_000;
+const MAX_IN_PDF = 5000; // 100 pages; nobody reads more
 const MAX_SLIPS = 1500;
 const PAGE = 1000;
 const WEIGHT = 8 * MB; // two exports at a time
@@ -28,7 +29,9 @@ export const MIME = {
 };
 
 const nothing = message => new UserError(message, { status: 404, code: 'EMPTY' });
-const tooMany = (max, what) => new UserError(`That is more than ${max.toLocaleString('en-ZA')} ${what}. Please choose a shorter period.`, { status: 413, code: 'TOO_MANY' });
+const tooMany = (max, what, instead = '') => new UserError(
+  `That is more than ${max.toLocaleString('en-US')} ${what}. Please choose a shorter period${instead && `, ${instead}`}.`, { status: 413, code: 'TOO_MANY' },
+);
 
 /** Entries, oldest first. Read in pages: one big answer takes several times as much memory. */
 async function loadInPages(query) {
@@ -166,6 +169,7 @@ async function exportEntries(user, format, period, filters = {}) {
   }
   const book = await logbook(user, range);
   if (format === 'pdf') {
+    if (count > MAX_IN_PDF) throw tooMany(MAX_IN_PDF, 'entries for a PDF', 'or Excel');
     return { count, filename: fileName(period.label, 'pdf'), mimeType: MIME.pdf, buffer: await buildPdf(user, entries, period, book) };
   }
   const sheets = [
@@ -253,43 +257,53 @@ async function buildPdf(user, entries, period, book) {
     }
   }
 
-  const table = (columns, rows) => {
+  /** Shorten a text to a width in halves, because measuring is the slow part. */
+  const fit = (text, room) => {
+    if (doc.widthOfString(text) <= room) return text;
+    let [short, long] = [0, text.length];
+    while (long - short > 1) {
+      const middle = Math.floor((short + long) / 2);
+      if (doc.widthOfString(`${text.slice(0, middle)}…`) <= room) short = middle; else long = middle;
+    }
+    return `${text.slice(0, short).trimEnd()}…`;
+  };
+
+  const table = async (columns, rows) => {
     const drawRow = (values, bold) => {
       const y = doc.y;
       let x = left;
       doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9).fillColor(bold ? MUTED : INK);
       columns.forEach((c, i) => {
-        let text = plain(values[i]);
-        while (text.length > 1 && doc.widthOfString(text) > c.width - 6) text = `${text.slice(0, -2).trimEnd()}…`;
-        doc.text(text, x, y, { width: c.width - 6, align: c.align || 'left', lineBreak: false });
+        doc.text(fit(plain(values[i]).slice(0, 100), c.width - 6), x, y, { width: c.width - 6, align: c.align || 'left', lineBreak: false });
         x += c.width;
       });
       doc.y = y + 14;
     };
     drawRow(columns.map(c => c.header), true);
-    for (const row of rows) {
+    for (const [i, row] of rows.entries()) {
       if (doc.y > bottom - 14) { doc.addPage(); drawRow(columns.map(c => c.header), true); }
       drawRow(row);
+      if (i % 50 === 49) await new Promise(setImmediate); // let other people's requests through
     }
   };
 
   const money2 = e => (e.currency === user.currency ? money(e.homeTotal) : `${money(e.homeTotal)} (${formatMoney(e.total, e.currency)})`);
   const listed = type => entries.filter(e => e.type === type);
   heading('Expenses');
-  table(
+  await table(
     [{ header: 'Date', width: 62 }, { header: 'Shop / description', width: 170 }, { header: 'Category', width: 90 }, { header: 'Payment', width: 62 }, { header: 'Amount', width: width - 384, align: 'right' }],
     listed('expense').map(e => [formatDay(e.date), `${e.merchant}${e.isBusiness ? ' [business]' : ''}`, categoryLabel(e.category), e.paymentMethod || '', money2(e)]),
   );
   if (listed('income').length) {
     heading('Money received');
-    table(
+    await table(
       [{ header: 'Date', width: 62 }, { header: 'From', width: 230 }, { header: 'Category', width: 90 }, { header: 'Amount', width: width - 382, align: 'right' }],
       listed('income').map(e => [formatDay(e.date), e.merchant, categoryLabel(e.category), money2(e)]),
     );
   }
   if (book.trips.some(t => t.isBusiness)) {
     heading(`Business travel: ${book.businessKm} km, worth ${money(book.claimValue)} at the SARS rate`);
-    table(
+    await table(
       [{ header: 'Date', width: 62 }, { header: 'From', width: 110 }, { header: 'To', width: 110 }, { header: 'Reason', width: width - 342 }, { header: 'Km', width: 60, align: 'right' }],
       book.trips.filter(t => t.isBusiness).map(t => [formatDay(t.date), t.origin || '', t.destination || '', t.reason || '', String(t.km)]),
     );

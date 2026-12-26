@@ -7,10 +7,9 @@ import { handleMessage } from '../bot/handler.js';
 import { notRegisteredText, welcomeText } from '../bot/messages.js';
 import { verifyWhatsappSignature } from '../middleware/whatsappSignature.js';
 import {
-  changeAddress, checkOnce, findSender, markWelcomed, registerPending, touchInbound,
+  answersStranger, changeAddress, findSender, markWelcomed, registerPending, touchInbound,
 } from '../services/userService.js';
 import { sendText } from '../services/whatsapp.js';
-import { todayIn } from '../utils/dates.js';
 
 const router = Router();
 const GREETING = /^(?:hi|hello|hey|hallo|start|help|menu|sawubona|molo|howzit|good (?:morning|day|afternoon|evening))\b[\s!.]*$/i;
@@ -101,8 +100,8 @@ async function processMessage(message, sender) {
 
   if (user.status === 'blocked') return undefined;
   if (user.status !== 'active') {
-    // Once a day: strangers should not use up the free messages.
-    if (await checkOnce(`wait:${user.phone}`, todayIn(user.timezone))) await sendText(user.phone, notRegisteredText());
+    if (!(await answersStranger(user))) return undefined;
+    await sendText(user.phone, notRegisteredText()).catch(err => console.error('[WhatsApp] Could not answer:', err.message));
     return announceRequest(user);
   }
   if (!user.name && sender.name) {

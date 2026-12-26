@@ -53,7 +53,7 @@ export async function deliverNotices(user, { now = new Date(), urgent } = {}) {
   if (user.status !== 'active' || !windowIsOpen(user, now)) return 0;
   const hour = hourIn(user.timezone, now);
   if (!urgent && (hour >= QUIET.from || hour < QUIET.to)) return 0;
-  if (await sentThisMonth() >= settings.freeMessagesPerMonth * RESERVED_SHARE) return 0;
+  if (await sentThisMonth() >= settings.messagesPerMonth * RESERVED_SHARE) return 0;
 
   const notices = await claimNotices(user, { now, kind: urgent });
   const plain = notices.filter(n => !n.buttons);

@@ -9,6 +9,7 @@ import { parseNumber, round2 } from './money.js';
 import { MONTHS, makeYmd } from './dates.js';
 
 export const MAX_ROWS = 3000;
+const MAX_LENGTH = 2_000_000;
 
 // Tried in this order: the day of the purchase is worth more than the day it was posted.
 const DATE_HEADERS = [/^transaction date/i, /^(?:date|datum)(?:\/time| time)?$/i, /^started date$/i, /^[a-z]+ date$/i];
@@ -119,6 +120,7 @@ function columnsFromContent(rows) {
  *   (negative: money out), texts, currency, category and isFee
  */
 export function readBankCsv(csv, { today, flipSigns }) {
+  if (csv.length > MAX_LENGTH) throw new UserError('That file is too big. Please export fewer months at a time.', { status: 413 });
   const table = parseCsv(csv).map(row => row.map(cell => cell.replace(/^'(.*)'$/, '$1').trim()));
   if (!table.length) throw new UserError('That file is empty.');
   if (table.length > MAX_ROWS + 50) throw new UserError(`That file has too many rows. Please import at most ${MAX_ROWS} at a time.`);

@@ -77,6 +77,8 @@ function simplify(body, complaint) {
  */
 async function askForJson({ instruction, parts, schema }) {
   if (!process.env.GEMINI_API_KEY) throw new GeminiError('GEMINI_API_KEY is not set', 'NOT_CONFIGURED');
+  const { _sum: today } = await prisma.usageDaily.aggregate({ where: { phone: { startsWith: 'ai:' }, date: todayIn('UTC') }, _sum: { count: true } });
+  if (today.count >= settings.aiCallsPerDay) throw new GeminiError(`All ${settings.aiCallsPerDay} AI calls of today are used`, 'QUOTA_EXCEEDED');
   const body = {
     systemInstruction: { parts: [{ text: instruction }] },
     contents: [{ role: 'user', parts }],

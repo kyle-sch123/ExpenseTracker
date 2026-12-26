@@ -17,6 +17,7 @@ import { matchRecurring, recordPayment, undoPayment } from './recurring.js';
 import { budgetAlerts } from './budgets.js';
 
 const MAX_AMOUNT = 100_000_000;
+const MAX_ENTRIES = 50_000; // per person, so nobody fills up the free database for everyone
 const GENERIC_MERCHANTS = new Set(['manual expense', 'unknown merchant', 'income', 'expense']);
 // "Groceries 500" names a category, not a shop, so there is nothing to learn from it.
 const CATEGORY_NAMES = new Set(EXPENSE_CATEGORIES.flatMap(c => [merchantKey(c.label), merchantKey(c.key)]));
@@ -63,7 +64,7 @@ function cleanTags(tags) {
 }
 
 function cleanItems(items) {
-  return (Array.isArray(items) ? items : []).slice(0, 300).map(item => {
+  return (Array.isArray(items) ? items : []).slice(0, 300).filter(Boolean).map(item => {
     const number = (value, fallback) => (Number.isFinite(Number(value)) && value !== null && value !== '' ? Number(value) : fallback);
     const quantity = number(item.quantity, 1) || 1;
     const total = number(item.total, null);
@@ -82,6 +83,12 @@ async function convert(user, total, currency, ymd) {
   if (currency === user.currency) return { fxRate: null, homeTotal: total };
   const fxRate = await getRate(currency, user.currency, ymd);
   return { fxRate, homeTotal: fxRate ? round2(total * fxRate) : total };
+}
+
+/** Refuse more entries than anyone needs. */
+export async function checkRoom(user, extra = 1) {
+  if (await prisma.receipt.count({ where: { userId: user.id } }) + extra <= MAX_ENTRIES) return;
+  throw new UserError(`An account holds up to ${MAX_ENTRIES.toLocaleString('en-US')} entries. Please export and delete old ones first.`, { status: 409 });
 }
 
 // ── Who can see what ─────────────────────────────────────────────────────────
@@ -156,7 +163,8 @@ export async function createEntry(user, input, { source = 'manual', batchId = nu
   const type = input.type === 'income' ? 'income' : 'expense';
   const total = cleanAmount(input.amount ?? input.total);
   if (total === 0 && !input.isUnread) throw new UserError('The amount cannot be zero.');
-  const currency = /^[A-Z]{3}$/.test(String(input.currency || '').toUpperCase()) ? input.currency.toUpperCase() : user.currency;
+  const code = String(input.currency || '').toUpperCase();
+  const currency = /^[A-Z]{3}$/.test(code) ? code : user.currency;
   const ymd = input.date ? cleanDay(input.date) : today;
   const merchant = cleanText(input.merchant, 120) || (type === 'income' ? 'Income' : 'Manual expense');
 

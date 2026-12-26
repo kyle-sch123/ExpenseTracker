@@ -18,6 +18,12 @@ const whole = (value, fallback, min, max) => {
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
 };
 
+const FIRST_DAY = '1990-01-01';
+const LAST_DAY = '2100-12-31';
+const dayIn = (value, fallback) => (isYmd(value) && value >= FIRST_DAY && value <= LAST_DAY ? value : fallback);
+
+export const readTaxYear = (value, user) => whole(value, taxYearOf(todayIn(user.timezone)), 2000, 2100);
+
 /**
  * Read a period from the query: month=2026-12, year=2026, taxyear=2027,
  * week=this|last, or from=…&to=… (both included). Defaults to this month.
@@ -26,14 +32,14 @@ const whole = (value, fallback, min, max) => {
 export function readPeriod(query, user) {
   const today = todayIn(user.timezone);
   if (query.from || query.to) {
-    const from = isYmd(query.from) ? query.from : '2000-01-01';
-    const to = isYmd(query.to) ? query.to : today;
+    const from = dayIn(query.from, FIRST_DAY);
+    const to = dayIn(query.to, today);
     if (from > to) throw new UserError('The first day has to come before the last.');
     const label = query.from ? `${formatDay(from)} – ${formatDay(to)}` : 'All time';
     return { start: fromYmd(from), end: fromYmd(addDays(to, 1)), kind: query.from ? 'custom' : 'all', label };
   }
   if (query.taxyear) {
-    const year = whole(query.taxyear, taxYearOf(today), 2000, 2100);
+    const year = readTaxYear(query.taxyear, user);
     return { ...taxYearRange(year), kind: 'taxyear', label: `${year} tax year` };
   }
   if (query.year) {

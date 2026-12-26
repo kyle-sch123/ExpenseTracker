@@ -99,11 +99,13 @@ It is private. The number in `ADMIN_PHONE` is the admin, and decides about every
 | `remove <number>` | Delete someone and everything stored about them |
 | `users` · `status` · `adminhelp` | Who is in, how the service is doing, this list |
 
-Send `dashboard` for your private link. Whoever has the link sees your expenses, so keep it to yourself; `new link` replaces it.
+Someone the admin has not approved gets one answer, once. Send `dashboard` for your private link. Whoever has the link sees your expenses, so keep it to yourself; `new link` replaces it.
+
+In a household everyone sees what the others share, but only the person who logged an expense can change it. Shared budgets belong to all: every member can change them.
 
 ## Privacy and safety
 
-- Messages count only when Meta signed them. Without `META_APP_SECRET`, admin commands and erasing by chat are off on a live server.
+- Messages count only when Meta signed them. Without `META_APP_SECRET`, a live server refuses all messages.
 - Slips are in a private bucket and shown through links that expire. The tables can't be reached through Supabase's public API.
 - `my data` sends you a copy. `delete my data` erases all of it, slips included.
 - Photos, voice notes and long sentences go to Google Gemini. On its free plan Google may use them to improve its products, so tell the people you invite.
@@ -114,7 +116,7 @@ Send `dashboard` for your private link. Whoever has the link sees your expenses,
 |---|---|---|
 | Render | 750 hours a month for **all** free services together | Enough to keep one awake. With a second one awake too, both stop before the month ends. |
 | Supabase | Two active free projects per person | A paused one can be restored for a while. |
-| WhatsApp | 1,000 free replies a month | The bot answers with one message and stops reminders at 90%. |
-| Gemini | A number of requests per day | Short messages never use it. `MAX_RECEIPTS_PER_DAY` and `MAX_AI_MESSAGES_PER_DAY` limit each person. |
+| WhatsApp | 1,000 free replies a month | One message per answer. Reminders stop at 90%, answers at 100%, and everything you send is still saved. `MAX_WHATSAPP_MESSAGES_PER_MONTH` changes that; more than 1,000 costs money. |
+| Gemini | A number of requests per day | Short messages never use it. `MAX_RECEIPTS_PER_DAY` and `MAX_AI_MESSAGES_PER_DAY` limit each person, `MAX_AI_CALLS_PER_DAY` everyone together. |
 
 This helps to keep records. It is not tax advice, and the AI can misread a slip.

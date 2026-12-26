@@ -5,7 +5,7 @@ import { settings } from '../config/settings.js';
 import { todayIn } from '../utils/dates.js';
 import { deliverNotices, queueNotice, windowIsOpen } from '../services/notifications.js';
 import {
-  checkOnce, deleteUser, findByAddress, isAdmin, listUsers, markWelcomed, normalizeAddress, setStatus,
+  deleteUser, findByAddress, isAdmin, listUsers, markWelcomed, normalizeAddress, setStatus,
 } from '../services/userService.js';
 import { sendText, sentThisMonth } from '../services/whatsapp.js';
 import { adminHelpText, showAddress, userListText, welcomeText } from './messages.js';
@@ -59,7 +59,7 @@ async function status(ctx) {
     [
       `Up for ${minutes < 120 ? `${minutes} minutes` : `${Math.round(minutes / 60)} hours`}${process.env.RENDER_GIT_COMMIT ? `, version ${process.env.RENDER_GIT_COMMIT.slice(0, 7)}` : ''}`,
       heartbeat && `Database: ${heartbeat.count} keep-alive writes, last ${Math.max(0, Math.round((Date.now() - heartbeat.lastPingAt) / 60_000))} minutes ago`,
-      `Messages sent this month: ${sent} of ${settings.freeMessagesPerMonth} free`,
+      `Messages sent this month: ${sent} of ${settings.messagesPerMonth}`,
       `AI calls today: ${calls.length ? calls.map(c => `${c.count} on ${c.phone.slice(3)}`).join(', ') : 'none'}`,
       `People: ${count('active')} active, ${count('pending')} waiting`,
       failed > 0 && `${failed} expenses are waiting for an exchange rate`,
@@ -95,9 +95,6 @@ export async function runAdminCommand(ctx, input) {
 }
 
 async function act(ctx, verb, { address, name }) {
-  if (settings.isUnsigned) {
-    return ctx.reply('🔒 Admin commands are off, because META_APP_SECRET is not set on the server. Without it anyone could pretend to be you. Add it under Environment in Render (you find it in the Meta app under Settings, Basic).');
-  }
   if (normalizeAddress(address) === ctx.user.phone) return ctx.reply("That's your own number.");
   if (verb === 'block') {
     const user = await setStatus(address, 'blocked');
@@ -115,20 +112,17 @@ export async function handleAdminAction(ctx, id) {
   return true;
 }
 
-/** Tell the admin that someone wants access. Repeated at most once a day. */
+/** Tell the admin that someone wants access. */
 export async function announceRequest(person) {
-  const today = todayIn(person.timezone);
-  if (!(await checkOnce(`ask:${person.phone}`, today))) return false;
   const admins = await prisma.user.findMany({ where: { role: 'admin', status: 'active', NOT: { id: person.id } } });
   for (const admin of admins) {
     await queueNotice(admin, {
       kind: 'access',
-      dedupeKey: `access:${person.phone}:${today}`,
+      dedupeKey: `access:${person.phone}`,
       body: `👤 *${person.name || 'Someone'}* (${showAddress(person)}) wants to use the bot.\n\nOr send *approve ${person.phone}*.`,
       buttons: [{ id: `adm:approve:${person.phone}`, title: '✅ Approve' }, { id: `adm:block:${person.phone}`, title: '🚫 Block' }],
       expiresAt: new Date(Date.now() + 30 * 86_400_000),
     });
     await deliverNotices(admin, { urgent: 'access' }).catch(err => console.error('[Admin] Notice failed:', err.message));
   }
-  return true;
 }

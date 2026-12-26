@@ -4,6 +4,7 @@
 import { customAlphabet } from 'nanoid';
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
+import { queueNotice } from './notifications.js';
 
 const MAX_MEMBERS = 10;
 const newCode = customAlphabet('23456789ABCDEFGHJKMNPQRSTUVWXYZ', 8); // no look-alikes
@@ -43,6 +44,10 @@ export async function joinHousehold(user, code) {
     throw new UserError(`Everyone in a household needs the same currency. This one uses ${household.members[0].currency}.`, { status: 409 });
   }
   await prisma.user.update({ where: { id: user.id }, data: { householdId: household.id } });
+  await queueNotice({ id: household.ownerId }, {
+    kind: 'household', dedupeKey: `joined:${user.id}:${Date.now()}`,
+    body: `👋 *${memberName(user)}* joined ${household.name} and sees everything you share. Not expected? Remove them under Settings on your dashboard.`,
+  });
   return household;
 }
 
@@ -55,7 +60,10 @@ export async function leaveHousehold(user) {
     prisma.receipt.updateMany({ where: { userId: user.id, householdId: household.id }, data: { householdId: null } }),
     prisma.user.update({ where: { id: user.id }, data: { householdId: null } }),
     others.length
-      ? prisma.household.update({ where: { id: household.id }, data: household.ownerId === user.id ? { ownerId: others[0].id } : {} })
+      // The old invite would let them straight back in.
+      ? prisma.household.update({
+        where: { id: household.id }, data: { inviteCode: newCode(), ...(household.ownerId === user.id && { ownerId: others[0].id }) },
+      })
       : prisma.household.delete({ where: { id: household.id } }),
   ]);
   return household;
@@ -72,7 +80,6 @@ export async function removeMember(user, memberId) {
   const member = household.members.find(m => m.id === memberId);
   if (!member || member.id === user.id) throw new UserError('That person is not in your household.', { status: 404 });
   await leaveHousehold({ ...member, householdId: household.id });
-  await renewCode(user); // the old invite would let them straight back in
   return member;
 }
 

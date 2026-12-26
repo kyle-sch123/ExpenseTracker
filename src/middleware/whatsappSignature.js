@@ -1,6 +1,5 @@
-import crypto from 'crypto';
-
-let warned = false;
+import crypto from 'node:crypto';
+import { settings } from '../config/settings.js';
 
 /**
  * Verify Meta's X-Hub-Signature-256 header on incoming webhook POSTs.
@@ -9,16 +8,16 @@ let warned = false;
  *   X-Hub-Signature-256: sha256=<HMAC_SHA256(appSecret, rawBody)>
  *
  * Requires req.rawBody (captured via express.json's verify option in server.js).
- * If META_APP_SECRET is not configured, verification is skipped with a warning
- * so local development stays frictionless.
+ * Without META_APP_SECRET anyone could write messages in someone else's name, so
+ * a live server then takes none. On your own computer they are let through.
  */
 export function verifyWhatsappSignature(req, res, next) {
-  const secret = process.env.META_APP_SECRET;
-  if (!secret) {
-    if (!warned) console.warn('[WhatsApp] META_APP_SECRET is not set, so anyone can send fake messages. Admin commands are off on the live server.');
-    warned = true;
-    return next();
+  if (settings.lacksAppSecret) {
+    console.error('[WhatsApp] Refused a message: META_APP_SECRET is not set.');
+    return res.sendStatus(503); // Meta tries again for days, so nothing is lost
   }
+  const secret = process.env.META_APP_SECRET;
+  if (!secret) return next();
 
   const signature = req.get('x-hub-signature-256');
   if (!signature || !req.rawBody) {

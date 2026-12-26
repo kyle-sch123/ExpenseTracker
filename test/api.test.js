@@ -3,7 +3,7 @@
 import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { strFromU8, unzipSync } from 'fflate';
-import { slip, startApp } from './helpers/app.js';
+import { jpeg, slip, startApp } from './helpers/app.js';
 
 let app;
 let user;
@@ -174,17 +174,18 @@ test('changing many at once', async () => {
 
 test('uploading a slip, opening it and refusing other files', async () => {
   app.state.aiAnswers.push(slip({ date: day(0) }));
-  const { status: code, data } = await app.api(user, 'POST', '/receipts/upload', Buffer.from('photo'), { 'Content-Type': 'image/jpeg' });
+  const { status: code, data } = await app.api(user, 'POST', '/receipts/upload', jpeg('photo'), { 'Content-Type': 'image/jpeg' });
   assert.deepEqual([code, data.kind, data.entry.merchant], [201, 'entry', 'Checkers']);
   const { url, type } = await api('GET', `/receipts/${data.entry.id}/file`);
   assert.equal(type, 'image/jpeg');
-  assert.equal(await (await fetch(url)).text(), 'photo');
-  assert.equal((await app.api(user, 'POST', '/receipts/upload', Buffer.from('photo'), { 'Content-Type': 'image/jpeg' })).data.kind, 'same-file');
+  assert.deepEqual(Buffer.from(await (await fetch(url)).arrayBuffer()), jpeg('photo'));
+  assert.equal((await app.api(user, 'POST', '/receipts/upload', jpeg('photo'), { 'Content-Type': 'image/jpeg' })).data.kind, 'same-file');
   assert.equal((await app.api(user, 'POST', '/receipts/upload', Buffer.from('MZ'), { 'Content-Type': 'application/x-msdownload' })).status, 415);
   assert.equal((await app.api(user, 'POST', '/receipts/upload', Buffer.alloc(14 * 1024 * 1024 + 1), { 'Content-Type': 'image/jpeg' })).status, 413);
   assert.equal((await app.api(user, 'POST', '/receipts/upload', Buffer.from('GIF89a'), { 'Content-Type': 'image/gif' })).status, 415);
   app.state.aiAnswers.push(slip({ document_type: 'other' }));
-  assert.equal((await app.api(user, 'POST', '/receipts/upload', Buffer.from('cat'), { 'Content-Type': 'image/png' })).status, 422);
+  assert.equal((await app.api(user, 'POST', '/receipts/upload', jpeg('cat'), { 'Content-Type': 'image/png' })).status, 422);
+  assert.equal((await app.api(user, 'POST', '/receipts/upload', Buffer.from('MZ'), { 'Content-Type': 'image/png' })).status, 415, 'a label does not make it a photo');
 });
 
 // ── Overview ─────────────────────────────────────────────────────────────────
@@ -324,14 +325,14 @@ test('CSV: formulas are defused, special characters survive', async () => {
 });
 
 test('PDF and zip downloads', async () => {
-  await app.photo(user, slip({ date: day(0) }), { buffer: Buffer.from('the photo') });
+  await app.photo(user, slip({ date: day(0) }), { buffer: jpeg('the photo') });
   const pdf = await download({ format: 'pdf' });
   assert.equal(pdf.buffer.subarray(0, 5).toString(), '%PDF-');
   const zip = await download({ format: 'zip' });
   const parts = unzipSync(new Uint8Array(zip.buffer));
   const slipName = Object.keys(parts).find(n => n.startsWith('slips/'));
   assert.match(slipName, /Checkers 50\.03\.jpg$/);
-  assert.equal(strFromU8(parts[slipName]), 'the photo');
+  assert.match(strFromU8(parts[slipName], true), /the photo$/);
   assert.ok(Object.keys(parts).some(n => n.endsWith('.xlsx')));
 });
 
@@ -370,6 +371,75 @@ test('exports contain only what the person may see', async () => {
   const text = (await download({ format: 'csv' })).buffer.toString();
   assert.match(text, /Mine/);
   assert.doesNotMatch(text, /Theirs/);
+});
+
+// ── Bad input and too much of it ─────────────────────────────────────────────
+
+test('nonsense gets a clear answer instead of a server error', async () => {
+  const { id } = await create();
+  const requests = [
+    ['GET', '/receipts?sort=constructor'], ['GET', '/receipts?sort[]=x&page[]=2'], ['GET', '/receipts/%00'], ['GET', '/receipts?search=%00'],
+    ['GET', '/receipts?from=0001-01-01&to=9999-12-31'], ['GET', '/overview?from=0001-01-01&to=9999-12-31'], ['GET', '/overview?month[]=1'],
+    ['GET', '/tax?year=-5'], ['GET', '/tax?year=99999'], ['GET', '/trips?year=x'], ['GET', '/budgets?month=2026-13'],
+    ['POST', '/receipts', { merchant: 'X', amount: 5, currency: ['USD'] }], ['POST', '/receipts', { merchant: ['X'], amount: '5', items: [null, 5, 'x'], tags: { a: 1 } }],
+    ['POST', '/receipts', { merchant: 'X', amount: { a: 1 } }], ['PATCH', `/receipts/${id}`, { note: { a: 1 }, items: 5 }],
+    ['PATCH', `/receipts/${id}`, { category: { startsWith: 'g' } }], ['POST', '/import/commit', { rows: [null] }], ['POST', '/import/commit', { rows: 'x' }],
+    ['PUT', '/budgets', { category: { a: 1 }, amount: 5 }], ['POST', '/bills', { merchant: 'X', amount: 5, remaining: 'x', nextDue: 5 }],
+    ['POST', '/goals', { name: ['x'], target: 'x' }], ['POST', '/debts', { person: 'Nul\u0000l', amount: 5 }], ['POST', '/debts/settle', {}],
+    ['POST', '/trips', { km: [] }], ['POST', '/odometer', { reading: 'x' }], ['POST', '/categories', { name: 5 }], ['POST', '/rules', { merchant: 5, category: [] }],
+    ['POST', '/household/join', { code: {} }], ['POST', '/receipts/bulk', { ids: [{ a: 1 }], action: 'delete' }], ['PATCH', '/me', { name: ['x'], timezone: 5 }],
+    ['POST', '/exports', { format: 'xlsx', category: { a: 1 }, search: ['x'] }], ['POST', '/bills/suggestions', { key: { a: 1 } }],
+  ];
+  for (const [method, path, body] of requests) {
+    const code = await status(user, method, path, body);
+    assert.ok(code < 500, `${method} ${path} ${JSON.stringify(body) || ''} → ${code}`);
+  }
+  const broken = await fetch(`${app.base}/api/receipts`, { method: 'POST', body: '{"a":', headers: { Authorization: `Bearer ${user.dashboardToken}`, 'Content-Type': 'application/json' } });
+  assert.equal(broken.status, 400);
+});
+
+test('only people with access can make the server read a request', async () => {
+  const huge = JSON.stringify({ rows: 'x'.repeat(1_000_000) });
+  assert.equal((await fetch(`${app.base}/api/import/commit`, { method: 'POST', body: huge, headers: { 'Content-Type': 'application/json' } })).status, 401);
+  assert.equal(await status(user, 'POST', '/goals', { name: 'x'.repeat(300_000), target: 5 }), 413);
+});
+
+test('a script gets no further than 120 changes a minute', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Math.ceil(Date.now() / 60_000) * 60_000 + 1000 });
+  const codes = [];
+  for (let i = 0; i < 122; i++) codes.push(await status(user, 'DELETE', '/goals/none'));
+  assert.deepEqual([codes[119], codes[120]], [404, 429]);
+  assert.equal(await status(user, 'GET', '/goals'), 200, 'looking still works');
+  assert.equal(await status(await app.user(), 'DELETE', '/goals/none'), 404, 'and so does everyone else');
+  t.mock.timers.tick(60_000);
+  assert.equal(await status(user, 'DELETE', '/goals/none'), 404);
+});
+
+test('an account is full at 50,000 entries', async () => {
+  await app.prisma.$executeRaw`INSERT INTO "Receipt" (id, "userId", merchant, date, total, "homeTotal", category) SELECT 'full-' || n, ${user.id}, 'Shop', '2020-01-01', 1, 1, 'other' FROM generate_series(1, 49999) n`;
+  const rows = [1, 2].map(n => ({ date: day(0), merchant: 'Spar', amount: n, type: 'expense', category: 'groceries' }));
+  assert.equal(await status(user, 'POST', '/import/commit', { rows }), 409);
+  assert.equal((await create()).total, 100);
+  assert.equal(await status(user, 'POST', '/receipts', { merchant: 'Spar', amount: 5 }), 409);
+});
+
+test('a PDF of thousands of entries does not hold up other people', async () => {
+  const long = 'A very long description of a shop that does not fit in the column at all, not even nearly';
+  await app.prisma.receipt.createMany({ data: Array.from({ length: 5000 }, (_, i) => ({ userId: user.id, merchant: `${long} ${i}`, date: new Date(day(0)), total: 5, homeTotal: 5, category: 'other' })) });
+  const pdf = download({ format: 'pdf' });
+  let slowest = 0;
+  for (let i = 0; i < 20; i++) {
+    const from = performance.now();
+    await fetch(`${app.base}/livez`);
+    slowest = Math.max(slowest, performance.now() - from);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.equal((await pdf).buffer.subarray(0, 5).toString(), '%PDF-');
+  assert.ok(slowest < 500, `another request waited ${Math.round(slowest)} ms`);
+  await create();
+  const refused = await download({ format: 'pdf' });
+  assert.equal(refused.status, 413);
+  assert.match(refused.buffer.toString(), /5,000 entries for a PDF.*or Excel/);
 });
 
 // ── Account ──────────────────────────────────────────────────────────────────

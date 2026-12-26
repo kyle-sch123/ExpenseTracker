@@ -71,7 +71,7 @@ export async function startApp({ port = 0, copyDatabase = true } = {}) {
     replyTo: (user, messageId, text) => app.say(user, text, { context: { id: messageId } }),
     tap: (user, id, title = 'x') => app.receive(user, { type: 'interactive', interactive: { type: 'button_reply', button_reply: { id, title } } }),
 
-    file(buffer = randomBytes(64), mimeType = 'image/jpeg') {
+    file(buffer = jpeg(), mimeType = 'image/jpeg') {
       const id = `media-${++counter}`;
       state.media.set(id, { buffer: Buffer.from(buffer), mimeType });
       return id;
@@ -105,6 +105,9 @@ export async function startApp({ port = 0, copyDatabase = true } = {}) {
   };
   return app;
 }
+
+/** Just enough of a photo to be recognised as one. */
+export const jpeg = (text = randomBytes(64)) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from(text)]);
 
 /** What Gemini would answer for a slip. */
 export const slip = (fields = {}) => ({

@@ -2,7 +2,7 @@
 
 import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { heard, slip, startApp } from './helpers/app.js';
+import { heard, jpeg, slip, startApp } from './helpers/app.js';
 
 let app;
 let user;
@@ -48,7 +48,7 @@ test('deleting a slip deletes its photo', async () => {
 });
 
 test('the same photo twice is not saved twice', async () => {
-  const buffer = Buffer.from('the same photo');
+  const buffer = jpeg('the same photo');
   await app.photo(user, slip({ date: day(0) }), { buffer });
   const [answer] = await app.photo(user, [], { buffer });
   assert.match(answer.text, /already sent this slip/);
@@ -136,6 +136,22 @@ test('the second model takes over when the first is out of quota or retired', as
   assert.deepEqual(app.state.aiRequests.map(r => r.model), ['model-a', 'model-b', 'model-a', 'model-b']);
 });
 
+test('everyone together stays below the daily number of AI calls', async t => {
+  process.env.MAX_AI_CALLS_PER_DAY = '2';
+  t.after(() => { delete process.env.MAX_AI_CALLS_PER_DAY; });
+  await app.photo(user, slip({ date: day(0) }));
+  await app.photo(await app.user(), slip({ date: day(0), total: 60, items: [], vat: null }));
+  const [ask] = await app.photo(user, []);
+  assert.match(ask.text, /saved your slip, but I can't read it right now/);
+  assert.equal(app.state.aiRequests.length, 2);
+});
+
+test('a file with a wrong label is not kept', async () => {
+  const [answer] = await document([], Buffer.from('MZ not a pdf'), 'invoice.pdf', 'application/pdf');
+  assert.match(answer.text, /not a photo or PDF/);
+  assert.deepEqual([(await entries()).length, app.state.files.size, app.state.aiRequests.length], [0, 0, 0]);
+});
+
 test('a photo that is no slip is thrown away', async () => {
   const [answer] = await app.photo(user, slip({ document_type: 'other', readable: false, total: null, items: [] }));
   assert.match(answer.text, /doesn't look like a slip/);
@@ -202,7 +218,7 @@ test('a PDF bank statement becomes a preview too', async () => {
       { date: '2026-12-01', description: 'Checkers Sandton', amount: 350.5, direction: 'out', category: 'groceries' },
       { date: '2026-12-03', description: 'Acme Salary', amount: 25000, direction: 'in', category: 'salary' },
     ] },
-  ], Buffer.from('%PDF statement'), 'statement.pdf', 'application/pdf');
+  ], Buffer.from('%PDF-1.7 statement'), 'statement.pdf', 'application/pdf');
   assert.match(preview.text, /2 transactions/);
   await app.say(user, 'yes');
   assert.equal((await entries()).length, 2);
