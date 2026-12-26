@@ -1,19 +1,38 @@
+# Render reads this only for a service that was created as a Blueprint. For a
+# service made by hand, check the same settings on its Settings page.
 services:
   - type: web
     name: receipt-tracker
     runtime: node
     plan: free
+    # The build also updates the database. It is safe to run again and again.
     buildCommand: npm install && npm run build
     startCommand: npm start
+    # Render restarts the service when this address fails, so it must not depend
+    # on the database. Never use /health here: that one writes to the database.
+    healthCheckPath: /livez
     envVars:
       - key: NODE_ENV
         value: production
       - key: PORT
         value: 3000
-      # Set these in the Render dashboard (Settings → Environment):
-      # APP_URL, GEMINI_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_KEY,
-      # DATABASE_URL, WHATSAPP_TOKEN, WHATSAPP_PHONE_ID, VERIFY_TOKEN,
-      # META_APP_SECRET, ADMIN_PHONE, MAX_RECEIPTS_PER_DAY
-      #
-      # Tip: point DATABASE_URL at the Supabase connection pooler (port 6543,
-      # ?pgbouncer=true) for better connection behaviour.
+      # Render asks for these once, when the Blueprint is created.
+      # .env.example explains each of them.
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: WHATSAPP_TOKEN
+        sync: false
+      - key: WHATSAPP_PHONE_ID
+        sync: false
+      - key: VERIFY_TOKEN
+        sync: false
+      - key: META_APP_SECRET
+        sync: false
+      - key: ADMIN_PHONE
+        sync: false

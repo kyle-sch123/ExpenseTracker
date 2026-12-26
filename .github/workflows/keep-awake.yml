@@ -1,0 +1,34 @@
+name: Keep awake
+
+# The service pings itself every five minutes. This is the safety net that wakes
+# it when it fell asleep anyway, for example after a crash at night. The answer
+# comes after a write to the database, so Supabase sees activity as well.
+#
+# Needs one repository secret, APP_URL, such as https://your-app.onrender.com
+# (Settings > Secrets and variables > Actions). It is a secret only to keep the
+# address out of the public logs.
+#
+# GitHub switches this off when the repository had no activity for 60 days.
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Call /health
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+        run: |
+          if [ -z "$APP_URL" ]; then
+            echo "::notice::Add the repository secret APP_URL to switch this on."
+            exit 0
+          fi
+          # A sleeping free service needs about a minute to wake up.
+          curl --fail --silent --show-error --max-time 90 --retry 2 --retry-delay 10 --retry-all-errors "${APP_URL%/}/health"

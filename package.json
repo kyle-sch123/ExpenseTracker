@@ -1,11 +1,11 @@
 {
   "name": "receipt-tracker",
-  "version": "1.0.0",
-  "description": "WhatsApp receipt bot with OCR and spending dashboard",
+  "version": "2.0.0",
+  "description": "Expense tracking in WhatsApp, with a private web dashboard",
   "type": "module",
   "main": "src/index.js",
   "engines": {
-    "node": ">=20"
+    "node": ">=22 <25"
   },
   "scripts": {
     "start": "node src/index.js",
@@ -26,9 +26,11 @@
     "express": "^4.21.0",
     "fflate": "^0.8.4",
     "nanoid": "^5.0.0",
-    "pdfkit": "^0.21.0"
-  },
-  "devDependencies": {
+    "pdfkit": "^0.21.0",
     "prisma": "^6.4.0"
+  },
+  "overrides": {
+    "effect": "^3.22.6",
+    "deepmerge-ts": "^8.0.0"
   }
 }
