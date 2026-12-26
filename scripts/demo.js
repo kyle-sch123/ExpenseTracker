@@ -154,5 +154,6 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   await app.reset();
   await seed(app.prisma, app.state);
   app.state.answerAi = answerAi;
-  console.log(`\nDemo is ready: ${app.base}/#token=${TOKEN}\n`);
+  // Not console.log: the test helpers keep that quiet.
+  process.stdout.write(`\nDemo is ready: ${app.base}/#token=${TOKEN}\nPress Ctrl+C to stop it.\n\n`);
 }

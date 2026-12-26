@@ -1,5 +1,7 @@
 # WhatsApp Receipt Bot — Full Architecture Guide
 
+> This is the original plan, from before the app was built. The app took other choices along the way (Meta's own API, Google Gemini, a dashboard without a framework). For how it works today, see the [README](README.md).
+
 ## Overview
 
 A WhatsApp bot that receives receipt images, extracts data using OCR/AI, stores structured records in a database, and displays everything in a beautiful web dashboard.
