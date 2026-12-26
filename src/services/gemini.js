@@ -48,6 +48,9 @@ async function callModel(model, body) {
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(TIMEOUT_MS),
+  }).catch(err => {
+    // Who waited a minute does not wait another one for the same model.
+    throw new GeminiError(`No answer: ${err.cause?.message || err.message}`, 'AI_ERROR', err.name === 'TimeoutError' ? 408 : undefined);
   });
   await counted;
   const data = await res.json().catch(() => ({}));

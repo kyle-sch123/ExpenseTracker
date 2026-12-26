@@ -33,5 +33,10 @@
   "overrides": {
     "effect": "^3.22.6",
     "deepmerge-ts": "^8.0.0"
+  },
+  "allowScripts": {
+    "@prisma/client": true,
+    "@prisma/engines": true,
+    "prisma": true
   }
 }

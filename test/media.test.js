@@ -129,6 +129,13 @@ test('with Gemini down the slip is saved for later', async () => {
   assert.ok(app.state.files.has(entry.imageUrl));
 });
 
+test('a slip is also saved for later when Gemini cannot be reached at all', async () => {
+  const [ask] = await app.photo(user, Array(4).fill({ hangUp: true }));
+  assert.match(ask.text, /saved your slip, but I can't read it right now/);
+  assert.deepEqual(app.state.aiRequests.map(r => r.model), ['model-a', 'model-a', 'model-b', 'model-b']);
+  assert.ok(app.state.files.has((await only()).imageUrl));
+});
+
 test('the second model takes over when the first is out of quota or retired', async () => {
   await app.photo(user, [{ status: 429, error: 'quota' }, slip({ date: day(0) })]);
   await app.photo(user, [{ status: 404, error: 'model not found' }, slip({ date: day(0), total: 99, items: [], vat: null })]);

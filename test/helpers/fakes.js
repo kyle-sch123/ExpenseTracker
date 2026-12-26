@@ -64,6 +64,7 @@ export async function startFakes() {
       const request = JSON.parse(body);
       state.aiRequests.push({ model: parts[2].split(':')[0], request });
       const answer = state.aiAnswers.shift() || state.answerAi?.(request) || { status: 500, error: 'No fake answer prepared' };
+      if (answer.hangUp) return req.socket.destroy();
       if (answer.status) return json({ error: { message: answer.error || 'Fake error' } }, answer.status);
       return json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(answer) }] } }] });
     }
