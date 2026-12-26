@@ -28,6 +28,13 @@ const paragraphs = (...parts) => parts.flat().filter(Boolean).join('\n\n');
 
 const NEARLY_USED = 0.1; // of the limit of a credit card is left
 
+// Paid from something they do not keep here: it did not leave the bank, and this is how to follow it too.
+const FOLLOW = {
+  savings: '_That did not come out of your bank account. To follow your savings too, send *balance savings 5000* with what is in it._',
+  'credit card': '_To follow your credit card too, send *balance credit card 3500* with what you owe on it._',
+  cash: '_To follow your cash too, send *balance cash 350* with what is in your wallet._',
+};
+
 /**
  * What is in these accounts now, for people who keep them. Null when none of them is an account.
  * @param {string} [day] - of what moved them, because a balance already holds what came before it
@@ -96,6 +103,7 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
     card = dividedCard(entry, parts, { custom, today });
   }
   notes.push(await accountNote(user, saved.map(e => e.accountId), saved.map(e => toYmd(e.date)).sort().at(-1)));
+  if (ctx.accounts.length) notes.push(...new Set(single.map(e => FOLLOW[e.unkept])));
   const id = saved.length === 1
     ? await ctx.reply(paragraphs(card, notes), entryButtons(saved[0], { isPart: Boolean(results[0].bill?.part) }))
     : await ctx.reply(paragraphs(card, notes), [

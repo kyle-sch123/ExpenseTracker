@@ -17,6 +17,7 @@ import {
 import { budgetName, budgetStatus, describeBudget, removeBudget, setBudget } from '../services/budgets.js';
 import { addCategory, listCategories, removeCategory } from '../services/categories.js';
 import { clearSession, setSession } from '../services/conversationState.js';
+import { listAccounts, together } from '../services/accounts.js';
 import { openDebts } from '../services/debts.js';
 import { changeCurrency } from '../services/expenses.js';
 import { MIME, buildExport, buildLogbook } from '../services/exporter.js';
@@ -30,13 +31,13 @@ import { taxYearOverview } from '../services/tax.js';
 import { addTrip, currentTaxYear, logbook, recordOdometer } from '../services/trips.js';
 import { resetToken } from '../services/userService.js';
 import { answerQuestion, findCategories } from '../services/questions.js';
-import { goalDeadline } from './corrections.js';
+import { goalDeadline, nameOfPlace } from './corrections.js';
 import { extractAmount } from './quickAdd.js';
 import { ACCOUNT_COMMANDS, moved, showAccounts } from './accounts.js';
 import { BILL_COMMANDS, stopBill } from './bills.js';
 import { CARD_COMMANDS } from './cards.js';
 import { showReview } from './entries.js';
-import { HELP_MENU, clean, entryLine, helpText, money, plural } from './messages.js';
+import { HELP_MENU, accountLine, clean, entryLine, helpText, money, plural } from './messages.js';
 import { NAME, PEOPLE_COMMANDS } from './people.js';
 
 const bar = percent => '▓'.repeat(Math.min(10, Math.max(0, Math.round(percent / 10)))) + '░'.repeat(10 - Math.min(10, Math.max(0, Math.round(percent / 10))));
@@ -155,6 +156,21 @@ async function left(ctx, { asked } = {}) {
     : `🔴 *${money(ctx, -l.room, 0)} over your income this month*\n\n${rows}${hint}`);
 }
 
+/** "How much do I have?": what is in their accounts, and what is left to spend when that can be worked out. */
+async function have(ctx) {
+  const accounts = await listAccounts(ctx.user);
+  if (!accounts.length) return left(ctx);
+  const l = await leftToSpend(ctx.user, ctx.today);
+  const toSpend = !l.hasIncome ? '_Tell me what comes in, like *my income is 25000*, and I also work out what is left to spend this month._'
+    : l.left > 0 ? `💵 *${money(ctx, l.left, 0)} left to spend* this month, after bills${l.forGoals ? ' and goals' : ''}. That is ${money(ctx, l.perDay, 0)} a day.`
+      : `🟠 Nothing is left to spend this month: ${money(ctx, l.spent + l.comingBills, 0)} is spent or still due, of ${money(ctx, l.expected, 0)} coming in.`;
+  return ctx.reply([
+    `🏦 *You have ${money(ctx, together(accounts))}*`,
+    accounts.map(a => accountLine(a, ctx.user.currency)).join('\n'),
+    toSpend,
+  ].join('\n\n'));
+}
+
 /** "Am I on track?": where the month is heading, against the budget or the income. */
 async function onTrack(ctx) {
   const { user, today, custom } = ctx;
@@ -227,7 +243,7 @@ async function budget(ctx, text) {
   if (!amount && /\s0(?:[.,]0+)?$/.test(input)) return ctx.reply(`A budget has to be more than zero. To take it away, send *remove budget ${clean(input.replace(/\s0(?:[.,]0+)?$/, ''))}*.`);
   const category = budgetCategory(ctx, amount ? amount.rest : input);
   if (!category) {
-    const name = clean(amount ? amount.rest : input);
+    const name = nameOfPlace(clean(amount ? amount.rest : input));
     return ctx.reply(`I don't have a category called "${name}". Send *categories* to see them, or *add category ${name}* first.`);
   }
   if (!amount) return showBudgets(ctx, category);
@@ -242,6 +258,19 @@ async function budget(ctx, text) {
   };
   await ctx.done('budget', { id: saved.id, before });
   return ctx.reply(`🎯 *Budget set${status.shared ? ' for the household' : ''}*\n${describeBudget(status, ctx.user.currency, ctx.custom)}${status.rollover ? '\nWhat you do not use moves to next month.' : ''}${perMonth === 1 ? '' : `\nBudgets run by the month, so I turned ${money(ctx, amount.amount, 0)} ${every[2]} into this.`}${named ? '\nIt holds for every month, until you change it.' : ''}`);
+}
+
+/** "Make it private", straight after a budget was set for the household: it becomes theirs alone. */
+export async function ownBudget(ctx, { id }) {
+  const { user, today, custom } = ctx;
+  const shared = (await budgetStatus(user, today)).find(b => b.id === id);
+  if (!shared?.shared) return ctx.reply(shared ? `👍 Your budget for ${shared.label} is yours alone already.` : 'That budget is no longer there. Send *budgets* to see them.');
+  await removeBudget(user, id);
+  const own = await setBudget(user, { category: shared.category, amount: shared.amount, rollover: shared.rollover, shared: false });
+  const status = (await budgetStatus(user, today)).find(b => b.id === own.id);
+  const again = `*budget ${shared.category === 'total' ? 'total' : shared.label.toLowerCase()} ${shared.amount}*`;
+  await ctx.done('final', { text: `Send ${again} to set it for the household again.` });
+  return ctx.reply(`🔒 *Budget set, only for you*\n${describeBudget(status, user.currency, custom)}\nThe household no longer has one for ${shared.label}. Send ${again} to share it again.`);
 }
 
 async function dropBudget(ctx, text) {
@@ -285,6 +314,12 @@ async function showGoals(ctx) {
   const goals = await listGoals(ctx.user, ctx.today);
   if (!goals.length) return ctx.reply('🐖 No savings goals yet. Start one like this: *goal holiday 10000 by december*');
   return ctx.reply(`🐖 *Goals*\n\n${goals.map(g => goalLine(ctx, g)).join('\n\n')}\n\n_Add to one with *save 500 ${goals[0].name.toLowerCase()}*._`);
+}
+
+/** "Savings", by itself: the account they keep it in, otherwise what they are saving for. */
+function showSavings(ctx) {
+  const kept = ctx.accounts.find(a => a.kind === 'savings');
+  return kept ? showAccounts(ctx, kept.name) : showGoals(ctx);
 }
 
 async function goal(ctx, text) {
@@ -510,9 +545,48 @@ async function household(ctx) {
   return ctx.reply(`👪 *${home.name}* this month: ${money(ctx, totals(shared).spent)}\n${home.members.map(line).join('\n')}\n\n*Invite someone*\n${inviteText(home)}\n\n_Mark something as *private* to keep it to yourself. *leave household* stops sharing._`);
 }
 
+const NO_CODE = '👪 To join a household I need its code. It is in the invitation you got, and you send it like this: *join AB12CD34*.\nNo invitation yet? Ask someone in the household to send me *household*, and they get the code.';
+
 async function join(ctx, code) {
   const home = await joinHousehold(ctx.user, code);
   return ctx.reply(`👪 You joined *${home.name}*. What you log from now on is shared; what you logged before stays yours. Reply *private* to keep something to yourself.`);
+}
+
+const PARTNER = /^(?:partner|wife|husband|spouse|girlfriend|boyfriend|fianc[ée]e?|housemate|flatmate|roommate|other half|better half|vrou|man|maat)$/i;
+const EVERYONE = /^(?:everyone|everybody|each of us|we each|each person|all of us|the others?|)$/i;
+
+/**
+ * "How much did my partner spend?": what each person in the household spent.
+ * @returns {Promise<*>|false} false without a household, or when it names somebody who is not in it
+ */
+async function spentBy(ctx, who, when = '') {
+  const home = await getHousehold(ctx.user);
+  const period = periodOf(ctx, when.replace(/^(?:so far|in total|altogether)\s*/i, ''));
+  if (!home || !period) return false;
+  const name = clean(who).replace(/^(?:my|our|the)\s+/i, '').toLowerCase();
+  const others = home.members.filter(m => m.id !== ctx.user.id);
+  const meant = others.find(m => [memberName(m).toLowerCase(), memberName(m).toLowerCase().split(' ')[0]].includes(name))
+    || (others.length === 1 && PARTNER.test(name) ? others[0] : null);
+  if (!meant && !EVERYONE.test(name) && !PARTNER.test(name)) return false;
+  const spending = (await loadEntries(ctx.user, { start: period.start, end: period.end, view: 'home' })).filter(e => e.type === 'expense');
+  const spent = m => totals(spending.filter(e => e.userId === m.id)).spent;
+  return ctx.reply([
+    meant ? `👪 *${memberName(meant)} spent ${money(ctx, spent(meant))}*, ${period.label}` : `👪 *${home.name}*, ${period.label}: ${money(ctx, totals(spending).spent)}`,
+    home.members.map(m => `• ${memberName(m)}${m.id === ctx.user.id ? ' (you)' : ''}: ${money(ctx, spent(m))}`).join('\n'),
+    '_What somebody marked as private is not in it._',
+  ].join('\n\n'));
+}
+
+// ── Invoices ─────────────────────────────────────────────────────────────────
+
+/** "Invoiced Acme 15000": money that was asked for is not money yet. Nothing is saved. */
+function invoiced(ctx, text) {
+  const amount = extractAmount(text);
+  const words = clean(amount ? amount.rest : text);
+  const to = words.match(/\b(?:to|aan)\s+(.+?)(?:\s+for\b.*)?$/i);
+  const who = clean((to ? to[1] : words.replace(/\s+for\b.*$/i, '')).replace(/^(?:(?:for|an?|the|my)\s+)+/i, '')).slice(0, 40);
+  const name = who ? who.charAt(0).toUpperCase() + who.slice(1) : 'Acme';
+  return ctx.reply(`🧾 An invoice that is sent is not money yet, so I saved nothing.\nOnce ${who ? name : 'it'} ${who ? 'pays' : 'is paid'}, send *${name} paid me ${amount ? amount.amount : 15000}* and I count it as income.`);
 }
 
 // ── Settings and data ────────────────────────────────────────────────────────
@@ -590,7 +664,8 @@ const COMMANDS = [
   [/^(?:recent|latest|last)(?:\s+(\d{1,2}))?$/i, (ctx, m) => recent(ctx, Number(m[1]) || 5)],
   [/^(?:search|find|soek)\s+(.+)$/i, (ctx, m) => search(ctx, clean(m[1]))],
   [/^compare(?:\s+(.+))?$/i, (ctx, m) => compare(ctx, m[1])],
-  [/^(?:left|what'?s left|left to spend|safe to spend|how much (?:can i (?:still )?spend|(?:money )?do i (?:still )?have(?: left)?|(?:is )?left|money is left)|can i still spend)\??$/i, ctx => left(ctx)],
+  [/^(?:left|what'?s left|left to spend|safe to spend|how much (?:can i (?:still )?spend|(?:is )?left|money is left)|can i still spend)\??$/i, ctx => left(ctx)],
+  [/^(?:how much|what)(?: money)? (?:do (?:i|we)|have (?:i|we)) (?:still |now |got )*(?:have|got)(?: left| now| in total| altogether)*\??$/i, have],
   [/^(?:(?:what'?s |what is )?(?:my |the )?(?:(?:current|account) )*balance)\??$/i, async ctx => (await showAccounts(ctx)) || left(ctx, { asked: 'balance' })],
   [/^(?:(?:am i|are we)(?: still)? on track|on track|how (?:am i|are we) doing|forecast)\??$/i, onTrack],
   [/^(?:insights?|tips?)$/i, showInsights],
@@ -602,11 +677,16 @@ const COMMANDS = [
   [/^(?:set\s+)?(?:a\s+)?(?:(my|personal)\s+)?budget\s+(.+)$/i, (ctx, m) => budget(ctx, `${m[1] || ''} ${m[2]}`.trim())],
   [/^(?:set\s+)?((?:my\s+)?[\p{L} &-]+?)\s+budget\s+(?:to\s+|of\s+|is\s+)?(\S.*)$/iu, (ctx, m) => (extractAmount(m[2]) ? budget(ctx, `${m[1]} ${m[2]}`) : false)],
 
+  [/^(?:i\s+)?(?:(?:have|just)\s+)*invoiced\s+(.+)$/i, (ctx, m) => invoiced(ctx, m[1])],
+  [/^(?:i\s+)?(?:(?:have|just)\s+)*(?:sent|send|emailed|gave|issued|raised|made|wrote)\s+([^\d]{1,40}?\s+)?(?:an?\s+|the\s+|my\s+)?(?:invoice|faktuur)\b(.*)$/i, (ctx, m) => invoiced(ctx, `${m[1] || ''}${m[2]}`)],
+  [/^(?:(?:new|sent)\s+)?(?:invoice|faktuur)\s+(?=.*\d)(?=.*\b(?:to|aan)\s)(.+)$/i, (ctx, m) => invoiced(ctx, m[1])],
+
   ...CARD_COMMANDS,
 
   ...BILL_COMMANDS,
 
   [/^(?:goals?|how much have i saved(?: so far| up)?)\??$/i, showGoals],
+  [/^(?:my\s+)?(?:savings|spaargeld)$/i, showSavings],
   [/^(?:remove|delete|cancel|stop)\s+(?:goal\s+(.+)|(.+?)\s+goal)$/i, (ctx, m) => dropGoal(ctx, m[1] || m[2])],
   [/^(?:new\s+|add\s+|set\s+)?(?:a\s+)?(?:savings?\s+)?goal\s*:?\s+(.+)$/i, (ctx, m) => goal(ctx, m[1])],
   // Plans are goals and budgets, not spending: "i want to save 10000 for a holiday by december".
@@ -650,11 +730,15 @@ const COMMANDS = [
     const home = await createHousehold(ctx.user, m[1]);
     return ctx.reply(`👪 *${home.name}* is ready. What you log from now on is shared with everyone in it.\n\n${inviteText(home)}`);
   }],
-  [/^join\s+([a-z0-9]{8})$/i, (ctx, m) => join(ctx, m[1])],
+  [/^join\s+(?:(?:with\s+)?code\s+)?([a-z0-9]{8})$/i, (ctx, m) => join(ctx, m[1])],
+  [/^(?:(?:i\s+)?(?:want|would like)\s+to\s+)?join(?:\s+(?:an?|the|my|our|your))?(?:\s+(?:household|family|us|code))?$/i, ctx => ctx.reply(NO_CODE)],
   [/^leave\s+(?:the\s+|my\s+)?(?:household|family)$/i, async ctx => {
     const home = await leaveHousehold(ctx.user);
     return ctx.reply(`👋 You left ${home.name}. Your own expenses came with you and are no longer shared.`);
   }],
+
+  [/^(?:how\s+much|what)\s+(?:did|has|have|does|do)\s+(?!(?:i|we|you|it)\s)(.{2,40}?)\s+(?:spend|spent)(?:\s+(.+?))?\??$/i, (ctx, m) => spentBy(ctx, m[1], m[2])],
+  [/^who\s+(?:spent|spends)\s+(?:what|how\s+much|the\s+most|more|most)(?:\s+(.+?))?\??$/i, (ctx, m) => spentBy(ctx, '', m[1])],
 
   [/^prices?\s+(?:of\s+|for\s+)?(.+)$/i, (ctx, m) => (extractAmount(m[1]) ? false : priceOf(ctx, clean(m[1])))],
   [/^(?:warranty|warranties|returns)$/i, warranties],
@@ -716,7 +800,7 @@ const COMMANDS = [
   }],
 
   [/^(?:remove|delete)\s+(.+)$/i, (ctx, m) => deleteByName(ctx, m[1])],
-  [/^(?:stop|cancel|unsubscribe(?:\s+from)?)\s+(.+)$/i, async (ctx, m) => (await stopBill(ctx, m[1])) || ctx.reply(`I don't track a bill called "${m[1]}". Send *bills* to see them.`)],
+  [/^(?:stop|cancel|unsubscribe(?:\s+from)?)\s+(.+)$/i, async (ctx, m) => (await stopBill(ctx, m[1])) || ctx.reply(`I don't track a bill called "${nameOfPlace(m[1])}". Send *bills* to see them.`)],
 
   // A period by itself: "last week", "november", "today"
   [/^.{3,40}$/, (ctx, m) => {

@@ -4,7 +4,7 @@
 import { categoryEmoji } from '../config/categories.js';
 import { merchantKey } from '../config/merchants.js';
 import { formatMoney } from '../utils/money.js';
-import { addDays, extractDate, formatDay, nearestMonthDay, relativeDay, toYmd } from '../utils/dates.js';
+import { addDays, addMonths, extractDate, formatDay, nearestMonthDay, relativeDay, toYmd, weekStart } from '../utils/dates.js';
 import { setSession } from '../services/conversationState.js';
 import {
   dueBetween, findRecurring, isOnce, listRecurring, monthlyCost, rhythm, skipRecurring, toPay, updateRecurring,
@@ -13,7 +13,7 @@ import { cardsToPay } from '../services/reminders.js';
 import { PAY_OFF_COMMANDS } from './accounts.js';
 import { billName, dueNote, knownBill, knownNote, saveBill, saveEntries } from './entries.js';
 import { cardLines, clean, money, plural } from './messages.js';
-import { extractAmount, extractFrequency, looksLikeQuestion, parseQuickAdd, readBillDay } from './quickAdd.js';
+import { extractAmount, extractFrequency, looksLikeQuestion, parseQuickAdd, readBillDay, takeSource } from './quickAdd.js';
 
 const EXAMPLE = '*remind me to pay the plumber 850 on friday*';
 
@@ -44,19 +44,78 @@ export async function showBills(ctx) {
   ].filter(Boolean).join('\n\n'));
 }
 
-/** Log a payment for each of these bills. Also used by the buttons. */
-export async function payBills(ctx, bills, { amount, currency, date = ctx.today } = {}) {
+/**
+ * Log a payment for each of these bills. Also used by the buttons.
+ * @param {Object} [payment.source] - where the money came from, as takeSource() read it
+ */
+export async function payBills(ctx, bills, { amount, currency, date = ctx.today, source: { rest, paymentMethod, ...source } = {} } = {}) {
   await saveEntries(ctx, bills.map(bill => ({
     type: bill.type, amount: amount ?? toPay(bill), currency: currency || bill.currency, merchant: bill.merchant,
-    category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date, bill,
+    category: bill.category, categoryIsExplicit: true, paymentMethod: paymentMethod || bill.paymentMethod, date, bill, ...source,
   })));
+}
+
+// ── Questions ────────────────────────────────────────────────────────────────
+
+/** "On the 1st", "this week", "tomorrow" → the days that are meant, `end` not included. Null when it is no time ahead. */
+function daysAhead(text, today) {
+  const said = clean(text).replace(/^(?:on|in|by|for|during)\s+/i, '');
+  const monthStart = `${today.slice(0, 7)}-01`;
+  if (!said || /^(?:soon|next|the next (?:week|7 days|seven days))$/i.test(said)) return { start: today, end: addDays(today, 8), label: 'in the next 7 days' };
+  if (/^this week$/i.test(said)) return { start: today, end: addDays(weekStart(today), 7), label: 'for the rest of this week' };
+  if (/^next week$/i.test(said)) return { start: addDays(weekStart(today), 7), end: addDays(weekStart(today), 14), label: 'next week' };
+  if (/^(?:this month|the rest of (?:this|the) month|before month[- ]?end)$/i.test(said)) return { start: today, end: addMonths(monthStart, 1), label: 'for the rest of this month' };
+  if (/^next month$/i.test(said)) return { start: addMonths(monthStart, 1), end: addMonths(monthStart, 2), label: 'next month' };
+  const day = readBillDay(said);
+  const read = day ? null : extractDate(said, today, { future: true });
+  const start = day ? nearestMonthDay(day, today, true) : read.date >= today && !read.rest ? read.date : null;
+  return start ? { start, end: addDays(start, 1), label: `on ${formatDay(start, { today, weekday: true })}` } : null;
+}
+
+/** "What comes off on the 1st?", "what is coming off this week?": the bills due then. */
+async function comingOff(ctx, when) {
+  const days = daysAhead(when || '', ctx.today);
+  if (!days) return false;
+  const bills = (await listRecurring(ctx.user)).filter(b => b.type === 'expense');
+  if (!bills.length) return showBills(ctx);
+  // What is overdue belongs to today, and not to a day further on.
+  const due = dueBetween(bills, ctx.today, days.end).filter(d => d.date >= days.start || days.start === ctx.today);
+  if (!due.length) return ctx.reply(`👍 Nothing comes off ${days.label}. Send *bills* to see all ${bills.length}.`);
+  const line = d => `• ${formatDay(d.date, { today: ctx.today })}: *${d.bill.merchant}* ${formatMoney(d.amount, d.bill.currency)}${d.overdue ? ' (was due)' : ''}${d.bill.paymentMethod === 'Debit order' ? ', debit order' : ''}`;
+  return ctx.reply(`📅 *${money(ctx, due.reduce((n, d) => n + d.homeAmount, 0))} comes off ${days.label}*\n\n${due.slice(0, 15).map(line).join('\n')}${due.length > 15 ? `\n… and ${due.length - 15} more` : ''}`, [{ id: 'cmd:bills', title: '🔁 All bills' }]);
+}
+
+const KINDS = [
+  [/debit|debiet/i, 'debit orders', b => b.paymentMethod === 'Debit order'],
+  [/sub/i, 'subscriptions', b => b.category === 'subscriptions'],
+];
+
+/** "How much are my debit orders?": what they come to in a month. */
+async function costPerMonth(ctx, word) {
+  const bills = (await listRecurring(ctx.user)).filter(b => b.type === 'expense' && monthlyCost(b) > 0);
+  const [, name, isOne] = KINDS.find(([said]) => said.test(word)) || [];
+  const chosen = isOne ? bills.filter(isOne) : bills;
+  // Subscriptions that are not on the list as bills may still be found in what was spent.
+  if (name === 'subscriptions' && !chosen.length) return false;
+  if (!bills.length) return showBills(ctx);
+  // Which bills leave by debit order is often not said, so then all of them are shown.
+  const shown = chosen.length ? chosen : bills;
+  const title = chosen.length && name ? `Your ${name}` : 'Your bills';
+  const line = b => `• *${b.merchant}*: ${formatMoney(b.amount, b.currency)} ${rhythm(b)}`;
+  return ctx.reply([
+    `🔁 *${title}: ${money(ctx, shown.reduce((n, b) => n + monthlyCost(b), 0))} a month*`,
+    shown.slice(0, 20).map(line).join('\n') + (shown.length > 20 ? `\n… and ${shown.length - 20} more` : ''),
+    !chosen.length && name && `_I can't tell which of these are ${name}, so this is all of them._`,
+  ].filter(Boolean).join('\n\n'));
 }
 
 async function paid(ctx, text) {
   if (looksLikeQuestion(text)) return false;
   const { date, rest } = extractDate(text, ctx.today);
-  const amount = extractAmount(rest);
-  const name = clean(amount ? amount.rest : rest).replace(/^(?:the|my|for)\s+|\s+(?:bill|debit order|subscription|for|of)$/gi, '');
+  // "Paid sars 12000 from savings": where it came from is not part of the name.
+  const source = takeSource(` ${rest}`, ctx.accounts);
+  const amount = extractAmount(source.rest);
+  const name = clean(amount ? amount.rest : source.rest).replace(/^(?:the|my|for)\s+|\s+(?:bill|debit order|subscription|for|of)$/gi, '');
   const bill = name && await findRecurring(ctx.user, name).catch(err => {
     // Several with that name: the amount may tell which.
     const fitting = err.bills?.filter(b => [b.amount, toPay(b)].includes(amount?.amount));
@@ -68,7 +127,7 @@ async function paid(ctx, text) {
   if (!amount && bill.lastPaidAt && toYmd(bill.lastPaidAt) === (date || ctx.today)) {
     return ctx.reply(`👍 You already logged ${bill.merchant} for ${relativeDay(bill.lastPaidAt, ctx.today, { inline: true })}. Send *paid ${bill.merchant.toLowerCase()} ${bill.amount}* to log it again.`);
   }
-  return payBills(ctx, [bill], { amount: amount?.amount, currency: amount?.currency, date: date || ctx.today });
+  return payBills(ctx, [bill], { amount: amount?.amount, currency: amount?.currency, date: date || ctx.today, source });
 }
 
 /** "gym is now 650", "change netflix to 229": a tracked bill gets a new amount. */
@@ -219,6 +278,9 @@ async function askedToRemind(ctx, text) {
 // ── The list ─────────────────────────────────────────────────────────────────
 
 export const BILL_COMMANDS = [
+  [/^(?:what(?:'?s|\s+is|\s+are)?|which(?:\s+\p{L}+){0,2}|how\s+much)\b[^\d?]{0,30}?\b(?:com(?:es?|ing)|go(?:es|ing)?)\s+(?:off|out)(?:\s+(?:of\s+)?my\s+(?:account|bank))?(?:\s+(.+?))?\??$/iu, (ctx, m) => comingOff(ctx, m[1])],
+  [/^(?:how\s+much|what)\s+(?:are|is|do)\s+(?:all\s+)?(?:my|our|the)\s+(debit\s+orders?|debietorders?|subscriptions?|subs|bills|recurring\s+payments)(?:\s+(?:cost(?:ing)?|come\s+to|add\s+up\s+to|in\s+total|altogether|together|me|us|a\s+month|per\s+month|monthly|each\s+month|every\s+month))*\??$/i, (ctx, m) => costPerMonth(ctx, m[1])],
+  [/^(?:total|sum)\s+(?:of\s+)?(?:all\s+)?(?:my\s+|our\s+)?(debit\s+orders?|subscriptions?|subs|bills)(?:\s+(?:a|per)\s+month)?\??$/i, (ctx, m) => costPerMonth(ctx, m[1])],
   [/^(?:show\s+)?(?:me\s+)?(?:my\s+|the\s+)?(?:upcoming\s+)?(?:bills?|subscriptions?|subs|recurring|debit orders?|reminders?)$/i, showBills],
   [/^(?:add\s+)?(?:a\s+)?(?:bill|subscription|debit order|recurring)\s*:?\s+(.+)$/i, (ctx, m) => addBill(ctx, m[1])],
   [/^(?:(?:(?:what|which)(?:'?s|\s+is|\s+are|\s+bills?)?\b.*?|how\s+much\b.*?)\b(?:due|(?:(?:still\s+)?(?:have|need)|left)\s+to\s+pay|must\s+(?:i|we)(?:\s+still)?\s+pay|coming\s+up)|upcoming|due)\b(?:\s+(?:is|are|still|this|next|in|the|coming|for|week|month|today|tomorrow|now|soon|\d+|days))*\??$/i, showBills],

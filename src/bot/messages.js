@@ -108,11 +108,18 @@ export function entryButtons(entry, { isPart = false } = {}) {
   ];
 }
 
+const MAX_LINES = 12;
+const SHOWN_OF_MANY = 10;
+
 export function batchCard(entries, { user, today, custom }) {
   const spent = entries.filter(e => e.type === 'expense').reduce((n, e) => n + e.homeTotal, 0);
   const received = entries.filter(e => e.type === 'income').reduce((n, e) => n + e.homeTotal, 0);
   const totals = [spent && formatMoney(spent, user.currency), received && `${formatMoney(received, user.currency)} received`].filter(Boolean).join(', ');
-  return `✅ *${entries.length} saved: ${totals}*\n${entries.map(e => entryLine(e, user, today, custom)).join('\n')}`;
+  // A long list is not read line by line: the first ones show that it went well, the total says the rest.
+  const shown = entries.length > MAX_LINES ? entries.slice(0, SHOWN_OF_MANY) : entries;
+  const more = entries.slice(shown.length);
+  const rest = more.length ? `\n… and ${more.length} more, ${formatMoney(more.reduce((n, e) => n + e.homeTotal, 0), user.currency)}` : '';
+  return `✅ *${entries.length} saved: ${totals}*\n${shown.map(e => entryLine(e, user, today, custom)).join('\n')}${rest}`;
 }
 
 const nameList = names => {
