@@ -4,7 +4,7 @@
 import prisma from '../db.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import {
-  MONTHS, addDays, addMonths, daysInMonth, diffDays, formatDay, fromYmd, monthRange, toYmd,
+  MONTHS, addDays, addMonths, daysInMonth, diffDays, formatDay, fromYmd, monthRange, toYmd, todayIn,
 } from '../utils/dates.js';
 import { categoryLabel } from '../config/categories.js';
 import { FULL_INVOICE_ABOVE } from '../config/tax.js';
@@ -128,23 +128,13 @@ export async function monthlyTrend(user, { months = 6, endMonth, view, category 
   });
 }
 
-/** Same number of days in the month before, so half a month is not compared with a whole one. */
+/** The period before. For one that is still running only its first days, so half a month is not compared with a whole one. */
 export function previousPeriod({ start, end }, kind, today) {
-  const startYmd = toYmd(start);
-  const endYmd = toYmd(end);
-  if (kind === 'month') {
-    const previousStart = addMonths(startYmd, -1);
-    const running = today >= startYmd && today < endYmd;
-    const sameDays = addDays(previousStart, Number(today.slice(8)));
-    return { start: fromYmd(previousStart), end: fromYmd(running && sameDays < startYmd ? sameDays : startYmd), partial: running };
-  }
-  if (kind === 'year' || kind === 'taxyear') {
-    const running = today >= startYmd && today < endYmd;
-    const stop = running ? addDays(addMonths(today, -12), 1) : startYmd;
-    return { start: fromYmd(addMonths(startYmd, -12)), end: fromYmd(stop), partial: running };
-  }
-  const length = diffDays(endYmd, startYmd);
-  return { start: fromYmd(addDays(startYmd, -length)), end: start, partial: false };
+  const [from, to] = [toYmd(start), toYmd(end)];
+  const months = { month: 1, year: 12, taxyear: 12 }[kind];
+  const back = ymd => (months ? addMonths(ymd, -months) : addDays(ymd, diffDays(from, to)));
+  const running = today >= from && today < addDays(to, -1);
+  return { start: fromYmd(back(from)), end: running ? fromYmd(addDays(back(today), 1)) : start, partial: running };
 }
 
 /**
@@ -161,7 +151,7 @@ export function forecast(entries, bills, today) {
   // One unusual purchase should not be multiplied across the month.
   const largest = everyday.length > 4 ? Math.max(...everyday.map(e => e.homeTotal)) : 0;
   const pace = Math.max(0, sum(everyday) - largest) / day;
-  const comingBills = sum(dueBetween(bills.filter(b => b.type === 'expense'), today, toYmd(monthRange(year, month).end)), d => d.bill.homeAmount);
+  const comingBills = sum(dueBetween(bills.filter(b => b.type === 'expense'), today, toYmd(monthRange(year, month).end)), d => d.homeAmount);
   return {
     spent,
     comingBills,
@@ -178,24 +168,31 @@ export async function leftToSpend(user, today) {
   const [entries, bills, goals] = await Promise.all([
     loadEntries(user, { ...range, view: 'me' }),
     listRecurring(user),
-    prisma.goal.findMany({ where: { userId: user.id }, include: { entries: { where: { createdAt: { gte: range.start, lt: range.end } } } } }),
+    prisma.goal.findMany({ where: { userId: user.id }, include: { entries: { where: { createdAt: { gte: fromYmd(addDays(toYmd(range.start), -1)) } } } } }),
   ]);
   const { spent, income } = totals(entries);
   const due = dueBetween(bills, today, toYmd(range.end));
-  const comingBills = sum(due.filter(d => d.bill.type === 'expense'), d => d.bill.homeAmount);
-  const comingIncome = sum(due.filter(d => d.bill.type === 'income'), d => d.bill.homeAmount);
+  const comingBills = sum(due.filter(d => d.bill.type === 'expense'), d => d.homeAmount);
+  // Money that came in under another name than the regular income is not still to come.
+  const received = earning(entries).filter(e => !e.recurringId);
+  const isIn = d => {
+    const i = received.findIndex(e => Math.abs(e.homeTotal - d.homeAmount) <= d.homeAmount * 0.1 && Math.abs(diffDays(d.date, toYmd(e.date))) <= 10);
+    return i >= 0 && received.splice(i, 1).length > 0;
+  };
+  const comingIncome = sum(due.filter(d => d.bill.type === 'income' && !isIn(d)), d => d.homeAmount);
   const expected = Math.max(user.monthlyIncome || 0, income + comingIncome);
   // This month's share of every goal with a deadline, or what was already put aside if that is more.
   const forGoals = round2(goals.reduce((total, g) => {
-    const saved = sum(g.entries, e => e.amount);
+    const saved = sum(g.entries.filter(e => todayIn(user.timezone, e.createdAt).slice(0, 7) === today.slice(0, 7)), e => e.amount);
     const planned = !g.completedAt && g.deadline && toYmd(g.deadline) >= today
       ? (g.target - g.saved + saved) / monthsLeft(g.deadline, today) : 0;
     return total + Math.max(0, planned, saved);
   }, 0));
-  const left = round2(expected - spent - comingBills - forGoals);
+  const room = round2(expected - spent - comingBills); // before anything is put aside
+  const left = round2(room - forGoals);
   const daysLeft = diffDays(toYmd(range.end), today);
   return {
-    hasIncome: expected > 0, expected, received: income, spent, comingBills, forGoals, left, daysLeft,
+    hasIncome: expected > 0, expected, received: income, spent, comingBills, forGoals, room, left, daysLeft,
     perDay: left > 0 ? round2(left / daysLeft) : 0,
   };
 }
@@ -270,6 +267,9 @@ export async function priceHistory(user, item) {
   }));
 }
 
+/** An item from dueBetween() as the dashboard sees it. */
+export const upcomingJson = ({ bill: { id, merchant, currency, type, category }, ...due }) => ({ id, merchant, currency, type, category, ...due });
+
 /** Everything the overview page shows, in one answer to keep data use low. */
 export async function overview(user, { period, view, today }) {
   const { start, end, kind } = period;
@@ -279,6 +279,8 @@ export async function overview(user, { period, view, today }) {
   const thisMonth = today.slice(0, 7);
   const month = kind === 'month' ? toYmd(start).slice(0, 7) : thisMonth;
   const isCurrentMonth = kind === 'month' && month === thisMonth;
+  // The bills of others in the household are theirs, so there is no forecast for everyone.
+  const isOwn = !user.householdId || view === 'me';
   const [entries, allBefore, trend, bills, budgets, household] = await Promise.all([
     loadEntries(user, { start, end, view }),
     loadEntries(user, { start: previous.start, end: previousEnd, view }),
@@ -301,10 +303,9 @@ export async function overview(user, { period, view, today }) {
     previousDays: kind === 'month' ? byDay(allBefore) : {},
     trend,
     budgets,
-    forecast: isCurrentMonth ? forecast(entries.filter(e => toYmd(e.date) <= today), bills, today) : null,
+    forecast: isCurrentMonth && isOwn ? forecast(entries.filter(e => toYmd(e.date) <= today), bills, today) : null,
     left: isCurrentMonth ? await leftToSpend(user, today) : null,
     insights: isCurrentMonth ? await insights(user, { today, view }) : [],
-    upcoming: dueBetween(bills, today, addDays(today, 31)).slice(0, 6)
-      .map(({ bill, date, overdue }) => ({ id: bill.id, merchant: bill.merchant, amount: bill.amount, homeAmount: bill.homeAmount, currency: bill.currency, type: bill.type, category: bill.category, date, overdue })),
+    upcoming: dueBetween(bills, today, addDays(today, 31)).slice(0, 6).map(upcomingJson),
   };
 }

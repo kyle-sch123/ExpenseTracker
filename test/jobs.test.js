@@ -34,7 +34,8 @@ test('a bill reminder goes out once, the morning before, with a paid button', as
   assert.equal((await runAt(at('06:30'))).length, 0, 'not at night');
   const sent = await runAt(at('07:30'));
   assert.equal(sent.length, 1);
-  assert.match(sent[0].text, /Bill due tomorrow[\s\S]*Netflix: R 199\.00/);
+  // The day itself, not "tomorrow": the message may be read later.
+  assert.match(sent[0].text, /Netflix is due on Tue 5 Jan[\s\S]*R 199\.00/);
   assert.equal((await runAt(at('07:35'))).length, 0);
   assert.equal((await runAt(at('07:30', '2027-01-05'))).length, 0, 'not again on the day itself');
 
@@ -49,7 +50,7 @@ test('several bills share one message, and "all paid" logs each once', async () 
   await bill({ merchant: 'Gym', amount: 500, nextDue: day('2027-01-04'), anchorDay: 4 });
   const [sent, ...rest] = await runAt(at('08:00'));
   assert.equal(rest.length, 0);
-  assert.match(sent.text, /Bills due[\s\S]*Gym[\s\S]*Netflix/);
+  assert.match(sent.text, /Bills due[\s\S]*Gym.*due Mon 4 Jan[\s\S]*Netflix.*due Tue 5 Jan/);
   await app.tap(user, sent.buttons[0].id);
   await app.tap(user, sent.buttons[0].id);
   assert.equal(await app.prisma.receipt.count(), 2);
@@ -63,6 +64,18 @@ test('outside the 24-hour window a reminder waits for the next message', async (
   assert.equal(sent.length, 2, 'the reminder has its own buttons, so it follows the reply');
   assert.match(sent[1].text, /Netflix/);
   assert.equal((await app.say(user, 'coffee 45')).length, 1);
+});
+
+test('a due date that was missed is still announced, once', async () => {
+  await quiet();
+  await bill({ nextDue: day('2026-12-31'), paidSoFar: 100 });
+  const [sent, ...rest] = await runAt(at('08:00'));
+  assert.equal(rest.length, 0);
+  assert.match(sent.text, /Netflix was due on Thu 31 Dec 2026[\s\S]*R 99\.00 still to pay/);
+  const [next, ...more] = await runAt(at('08:00', '2027-01-05'));
+  assert.equal(more.length, 0);
+  assert.match(next.text, /Netflix is due on Tue 5 Jan\*\nR 199\.00/, 'and so is the next one, on its own day');
+  assert.equal((await runAt(at('08:00', '2027-01-06'))).length, 0);
 });
 
 test('people who switched reminders off get none', async () => {
@@ -104,6 +117,17 @@ test('the weekly summary: Monday morning, once, compared with the week before', 
   assert.ok(!(await runAt(at('09:00'))).some(m => /Your week/.test(m.text)));
 });
 
+test('in a household a summary is about yourself, with one line for everyone', async () => {
+  const home = await app.prisma.household.create({ data: { name: 'Home', inviteCode: 'ABCDEFGH', ownerId: user.id } });
+  const partner = await app.user({ name: 'Thandi', householdId: home.id });
+  user = await app.prisma.user.update({ where: { id: user.id }, data: { householdId: home.id } });
+  await spend('Checkers', 300, '2026-12-30', { householdId: home.id });
+  await spend('Gift', 50, '2026-12-30'); // private
+  await spend('Spar', 700, '2026-12-30', { householdId: home.id, userId: partner.id });
+  const weekly = (await runAt(at('08:05'))).find(m => /Your week/.test(m.text));
+  assert.match(weekly.text, /Spent: \*R 350\*\n👪 Household together: R 1,000/);
+});
+
 test('no summary when there is nothing to say or it is switched off', async () => {
   assert.equal((await runAt(at('08:05'))).length, 0);
   await quiet();
@@ -125,7 +149,7 @@ test('the monthly summary in the first days of a month', async () => {
 test('a repeating expense is offered as a bill, and accepting tracks it', async () => {
   for (const date of ['2026-10-05', '2026-11-05', '2026-12-05']) await spend('Showmax', 99, date, { category: 'subscriptions' });
   const sent = await runAt(at('08:05'));
-  const offer = sent.find(m => /looks like a monthly bill/.test(m.text));
+  const offer = sent.find(m => /looks like a bill that comes monthly/.test(m.text));
   await app.tap(user, offer.buttons[0].id);
   // Answered "today", which in this test is the real date: the bill may or may not exist yet,
   // but a second tap must never create another one.

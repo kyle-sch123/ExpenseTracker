@@ -52,7 +52,9 @@ test('previous periods', () => {
   assert.deepEqual(range('month', '2026-03-01', '2026-04-01', '2026-03-31'), ['2026-02-01', '2026-03-01'], 'February has no 31st');
   assert.deepEqual(range('year', '2026-01-01', '2027-01-01'), ['2025-01-01', '2025-12-16']);
   assert.deepEqual(range('taxyear', '2026-03-01', '2027-03-01'), ['2025-03-01', '2025-12-16']);
-  assert.deepEqual(range('week', '2026-12-14', '2026-12-21'), ['2026-12-07', '2026-12-14']);
+  assert.deepEqual(range('week', '2026-12-14', '2026-12-21'), ['2026-12-07', '2026-12-09'], 'a week of two days so far');
+  assert.deepEqual(range('week', '2026-12-07', '2026-12-14'), ['2026-11-30', '2026-12-07']);
+  assert.deepEqual(range('day', '2026-12-15', '2026-12-16'), ['2026-12-14', '2026-12-15']);
   assert.deepEqual(range('custom', '2026-12-01', '2026-12-11'), ['2026-11-21', '2026-12-01']);
 });
 
@@ -116,6 +118,123 @@ test('unused budget moves on when asked to', async () => {
   assert.deepEqual([b.carried, b.limit, b.spent, b.remaining, b.percent, b.daysLeft], [200, 1200, 600, 600, 50, 17]);
 });
 
+test('a budget set halfway a month is not to blame for what was spent before', async () => {
+  const data = { userId: user.id, category: 'groceries', amount: 1000, rollover: true };
+  await spend('Checkers', 5000, '2026-11-05');
+  const { id } = await app.prisma.budget.create({ data: { ...data, carryFrom: '2026-11-20' } });
+  assert.equal((await budgets.budgetStatus(user, TODAY))[0].carried, 0);
+  await app.prisma.budget.update({ where: { id }, data: { carryFrom: '2026-11-01' } });
+  assert.equal((await budgets.budgetStatus(user, TODAY))[0].carried, -4000, 'a whole month does count');
+});
+
+test('changing a budget leaves the months before alone', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(`${TODAY}T10:00:00Z`) });
+  await app.prisma.budget.create({ data: { userId: user.id, category: 'groceries', amount: 1000, rollover: true, carryFrom: '2026-10-01' } });
+  await spend('Checkers', 700, '2026-10-05');
+  await spend('Checkers', 900, '2026-11-05');
+  const carried = async () => (await budgets.budgetStatus(user, TODAY)).map(b => [b.amount, b.carried, b.limit])[0];
+  assert.deepEqual(await carried(), [1000, 400, 1400]);
+  const { earlier } = await budgets.setBudget(user, { category: 'groceries', amount: 3000 });
+  assert.deepEqual(await carried(), [3000, 400, 3400], 'not 4,400: October and November had 1,000');
+  await budgets.setBudget(user, { category: 'groceries', amount: 2000 });
+  assert.deepEqual(await carried(), [2000, 400, 2400], 'twice in one month');
+  assert.deepEqual((await budgets.budgetStatus(user, '2027-01-10')).map(b => b.carried), [2400], 'and December counts with its own amount');
+  await budgets.setBudget(user, { ...earlier, shared: false, carry: { carryFrom: earlier.carryFrom, carried: earlier.carried } });
+  assert.deepEqual(await carried(), [1000, 400, 1400], 'undo');
+  // Switched off and on again starts afresh.
+  await budgets.setBudget(user, { category: 'groceries', amount: 1000, rollover: false });
+  await budgets.setBudget(user, { category: 'groceries', amount: 1000, rollover: true });
+  assert.deepEqual(await carried(), [1000, 0, 1000]);
+});
+
+// ── Goals ────────────────────────────────────────────────────────────────────
+
+test('deposits at the same moment all count, and nothing goes below zero', async () => {
+  const goals = await import('../src/services/goals.js');
+  const { id } = await goals.createGoal(user, { name: 'Car', target: 1000 });
+  await Promise.all(Array.from({ length: 10 }, () => goals.contribute(user, id, 100.1)));
+  const goal = await app.prisma.goal.findUnique({ where: { id }, include: { entries: true } });
+  assert.deepEqual([goal.saved, goal.entries.length, Boolean(goal.completedAt)], [1001, 10, true]);
+  await assert.rejects(goals.contribute(user, id, -2000), /not that much/);
+  assert.equal(await app.prisma.goalEntry.count(), 10);
+  assert.equal((await goals.contribute(user, id, -1)).completedAt instanceof Date, true, 'still 1,000');
+  assert.equal((await goals.contribute(user, id, -0.01)).completedAt, null);
+  assert.equal((await goals.createGoal(user, { name: 'car', target: 900 })).completedAt instanceof Date, true, 'a lower target is reached already');
+  assert.equal((await goals.createGoal(user, { name: 'car', target: 5000 })).completedAt, null);
+});
+
+test('a deposit just after midnight on the 1st belongs to the new month', async () => {
+  await app.prisma.user.update({ where: { id: user.id }, data: { monthlyIncome: 1000 } });
+  user.monthlyIncome = 1000;
+  const goal = await app.prisma.goal.create({ data: { userId: user.id, name: 'Car', target: 6000, saved: 300 } });
+  const save = createdAt => app.prisma.goalEntry.create({ data: { goalId: goal.id, amount: 100, createdAt } });
+  await save(new Date('2026-11-30T21:59:00Z')); // 23:59 in South Africa
+  await save(new Date('2026-11-30T22:30:00Z')); // 00:30 on 1 December
+  assert.equal((await analytics.leftToSpend(user, TODAY)).forGoals, 100);
+});
+
+// ── Household ────────────────────────────────────────────────────────────────
+
+test('in a household, "on track" compares like with like', async () => {
+  const today = new Date(Date.now() + 2 * 3_600_000).toISOString().slice(0, 10);
+  const home = await app.prisma.household.create({ data: { name: 'Home', inviteCode: 'ABCDEFGH', ownerId: user.id } });
+  const partner = await app.user({ name: 'Thandi', householdId: home.id });
+  user = await app.prisma.user.update({ where: { id: user.id }, data: { householdId: home.id, monthlyIncome: 10000 } });
+  await spend('Hotel', 3000, today, { category: 'home', householdId: home.id });
+  await spend('Gift', 500, today, { category: 'home' }); // private
+  await spend('Kitchen', 90000, today, { category: 'home', householdId: home.id, userId: partner.id });
+  const say = async text => (await app.say(user, text))[0].text;
+  assert.match(await say('am i on track'), /Yes\.\* You are heading for about R 3,500 by month end, R 6,500 under your income/);
+  const overview = async view => (await app.api(user, 'GET', `/overview?view=${view}`)).data.forecast?.projected ?? null;
+  assert.deepEqual([await overview('all'), await overview('me')], [null, 3500], 'the bills of the others are not known');
+  assert.match(await say('household'), /this month: R 93,000\.00[\s\S]*\(you\): R 3,000\.00/, 'without what is private');
+  await say('budget total 100000');
+  assert.match(await say('am i on track'), /Together you are heading for about R 93,000 by month end, R 7,000 under your budget/);
+});
+
+// ── Refunds and shares ───────────────────────────────────────────────────────
+
+test('VAT on a refund is taken off again', async () => {
+  const { createEntry, updateEntry } = await import('../src/services/expenses.js');
+  const { entry } = await createEntry(user, { merchant: 'Makro', amount: -115, tax: 15, subtotal: 100, isBusiness: true });
+  assert.deepEqual([entry.total, entry.tax, entry.subtotal], [-115, -15, -100]);
+  const { entry: bought } = await updateEntry(user, entry.id, { total: 230 });
+  assert.deepEqual([bought.total, bought.tax, bought.subtotal], [230, 15, 100]);
+  assert.equal((await updateEntry(user, entry.id, { total: -230, tax: 30 })).entry.tax, -30);
+});
+
+test('shares follow when the amount of a split expense is corrected', async () => {
+  const say = async text => (await app.say(user, text)).map(m => m.text).join('\n');
+  await say('dinner 300 split with Sam and Thandi');
+  assert.match(await say('it was 360'), /Sam and Thandi each owe you \*R 120\.00\* now/);
+  assert.match(await say('undo'), /Changed back/);
+  assert.deepEqual((await app.prisma.debt.findMany()).map(d => d.amount), [100, 100]);
+});
+
+// ── Changing the main currency ───────────────────────────────────────────────
+
+test('another main currency converts everything, and never counts francs as rand', async () => {
+  const { changeCurrency } = await import('../src/services/expenses.js');
+  Object.assign(user, await app.prisma.user.update({ where: { id: user.id }, data: { monthlyIncome: 18000 } }));
+  await spend('Checkers', 180, '2026-12-01');
+  await spend('AWS', 10, '2026-12-01', { currency: 'USD', fxRate: 18, homeTotal: 180 });
+  await spend('Hotel', 20, '2026-12-01', { currency: 'XXX', homeTotal: 0 });
+  await bill({ merchant: 'Rent', amount: 9000, nextDue: day('2026-12-20') });
+  await app.prisma.budget.create({ data: { userId: user.id, category: 'groceries', amount: 1800, carried: 36 } });
+  const goal = await app.prisma.goal.create({ data: { userId: user.id, name: 'Car', target: 36000, saved: 1800, entries: { create: { amount: 1800 } } } });
+  await app.prisma.debt.create({ data: { userId: user.id, person: 'Sam', amount: -90 } });
+  user = await changeCurrency(user, 'usd');
+  assert.deepEqual([user.currency, user.monthlyIncome], ['USD', 1000]);
+  const entries = await app.prisma.receipt.findMany({ orderBy: { merchant: 'asc' } });
+  assert.deepEqual(entries.map(e => [e.merchant, e.homeTotal, e.reviewReasons]), [['AWS', 10, []], ['Checkers', 10, []], ['Hotel', 0, ['no-rate']]]);
+  const row = await app.prisma.goal.findUnique({ where: { id: goal.id }, include: { entries: true } });
+  assert.deepEqual([row.target, row.saved, row.entries[0].amount], [2000, 100, 100]);
+  assert.deepEqual([(await app.prisma.budget.findFirst()).amount, (await app.prisma.budget.findFirst()).carried, (await app.prisma.debt.findFirst()).amount], [100, 2, -5]);
+  const [rent] = await recurring.listRecurring(user);
+  assert.deepEqual([rent.amount, rent.currency, rent.homeAmount], [9000, 'ZAR', 500], 'bills keep their own currency');
+  await assert.rejects(changeCurrency(user, 'QQQ'), /exchange rates/);
+});
+
 // ── Bills in other currencies ────────────────────────────────────────────────
 
 test('a bill in dollars is added up in rand', async () => {
@@ -177,12 +296,16 @@ test('the tax year adds up business, other deductions and travel', async () => {
   await spend('Makro', 999, '2027-03-01', { isBusiness: true });
   await spend('Checkers', 50, '2026-12-01');
   await app.prisma.trip.createMany({ data: [
-    { userId: user.id, date: day('2026-12-02'), km: 100, isBusiness: true, ratePerKm: 4.95 }, { userId: user.id, date: day('2026-12-03'), km: 40, isBusiness: false, ratePerKm: 4.95 },
+    { userId: user.id, date: day('2026-12-02'), km: 100, isBusiness: true }, { userId: user.id, date: day('2026-12-03'), km: 40, isBusiness: false },
   ] });
   const year = await taxYearOverview(user, 2027);
   assert.deepEqual(year.business, { total: 14450, count: 3, vat: 1830 });
   assert.deepEqual(year.others.map(o => [o.key, o.total]), [['medical', 400]]);
-  assert.deepEqual([year.travel.km, year.travel.value, year.withoutSlip, year.withoutInvoice], [100, 495, 2, 1]);
+  assert.deepEqual([year.travel.km, year.travel.value, year.travel.isRateMissing, year.withoutSlip, year.withoutInvoice], [100, 495, false, 2, 1]);
+  // A year without a rate says so.
+  await app.prisma.trip.create({ data: { userId: user.id, date: day('2035-06-01'), km: 10, isBusiness: true } });
+  const later = await taxYearOverview(user, 2036);
+  assert.deepEqual([later.travel.value > 0, later.travel.isRateMissing], [true, true]);
 
   // The same entries can be listed.
   const list = async query => (await app.api(user, 'GET', `/receipts?taxyear=2027&sort=oldest&${query}`)).data.entries.map(e => e.merchant);

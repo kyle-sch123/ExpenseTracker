@@ -50,7 +50,7 @@ test('a rollover budget carries over what was left', async () => {
   await say('budget groceries 1000 with rollover');
   const [y, m] = day(0).split('-').map(Number);
   const lastMonth = new Date(Date.UTC(y, m - 2, 10));
-  await app.prisma.budget.updateMany({ data: { createdAt: lastMonth } });
+  await app.prisma.budget.updateMany({ data: { carryFrom: lastMonth.toISOString().slice(0, 10) } });
   await add({ category: 'groceries', total: 600, date: lastMonth });
   const text = await say('budgets');
   assert.match(text, /R 1,400 used/);

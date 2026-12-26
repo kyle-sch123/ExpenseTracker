@@ -13,6 +13,7 @@ import { findMerchant, findMerchantByStart, merchantKey, normalizeMerchant } fro
 import { matchCategory } from '../bot/quickAdd.js';
 import { customCategories } from './categories.js';
 import { checkRoom, maskCards } from './expenses.js';
+import { matchPayments } from './recurring.js';
 
 const POSTING_DELAY_DAYS = 4; // banks can post a card payment a few days late
 const RATE_DIFFERENCE = 0.06; // between our exchange rate and the bank's
@@ -180,7 +181,10 @@ export function previewTransactions(user, transactions) {
   return buildPreview(user, usable, { unreadable: lines.length - usable.length });
 }
 
-/** Save the chosen rows. They can be removed again together with the batch id. */
+/**
+ * Save the chosen rows. They can be removed again together with the batch id.
+ * @returns {Promise<{ batchId: string, count: number, bills: string[] }>} `bills` were paid by one of the rows
+ */
 export async function commitImport(user, rows, { isPrivate = false } = {}) {
   if (!Array.isArray(rows) || !rows.length) throw new UserError('Choose at least one row to import.');
   if (rows.length > MAX_ROWS) throw new UserError(`Please import at most ${MAX_ROWS} rows at a time.`);
@@ -205,6 +209,7 @@ export async function commitImport(user, rows, { isPrivate = false } = {}) {
       userId: user.id, householdId: isPrivate ? null : user.householdId, batchId,
     };
   });
-  const { count } = await prisma.receipt.createMany({ data });
-  return { batchId, count };
+  const { updates, names } = await matchPayments(user, data);
+  const [{ count }] = await prisma.$transaction([prisma.receipt.createMany({ data }), ...updates]);
+  return { batchId, count, bills: names };
 }

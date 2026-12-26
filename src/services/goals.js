@@ -1,5 +1,7 @@
 // Savings goals.
 
+import { Prisma } from '@prisma/client';
+import { nanoid } from 'nanoid';
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { round2 } from '../utils/money.js';
@@ -50,7 +52,7 @@ export async function listGoals(user, today) {
 export async function createGoal(user, input) {
   const data = clean({ ...input, name: input.name ?? '', target: input.target ?? 0 });
   const existing = await findGoal(user, data.name, { exact: true });
-  if (existing) return prisma.goal.update({ where: { id: existing.id }, data });
+  if (existing) return updateGoal(user, existing.id, input);
   return prisma.goal.create({ data: { ...data, userId: user.id } });
 }
 
@@ -87,15 +89,18 @@ export async function deleteGoal(user, id) {
 export async function contribute(user, id, amount) {
   const goal = await ownGoal(user, id);
   const value = round2(Number(amount));
-  if (!Number.isFinite(value) || value === 0) throw new UserError('Please enter an amount.');
-  if (goal.saved + value < 0) throw new UserError('There is not that much saved in this goal.');
-  const [updated] = await prisma.$transaction([
-    prisma.goal.update({ where: { id: goal.id }, data: { saved: { increment: value } } }),
-    prisma.goalEntry.create({ data: { goalId: goal.id, amount: value } }),
-  ]);
-  const saved = round2(updated.saved);
-  const justCompleted = saved >= goal.target && !goal.completedAt;
-  const completedAt = saved >= goal.target ? (goal.completedAt || new Date()) : null;
-  const result = await prisma.goal.update({ where: { id: goal.id }, data: { saved, completedAt } });
-  return { ...result, justCompleted };
+  if (!Number.isFinite(value) || value === 0 || Math.abs(value) >= 100_000_000) throw new UserError('Please enter an amount.');
+  // In one statement, so two deposits at the same moment both count.
+  const saved = Prisma.sql`ROUND(("saved" + ${value}::float8)::numeric, 2)`;
+  const count = await prisma.$executeRaw`
+    WITH "changed" AS (
+      UPDATE "Goal"
+      SET "saved" = ${saved}, "completedAt" = CASE WHEN ${saved} >= "target" THEN COALESCE("completedAt", now() AT TIME ZONE 'UTC') END
+      WHERE "id" = ${goal.id} AND ${saved} >= 0
+      RETURNING "id"
+    )
+    INSERT INTO "GoalEntry" ("id", "goalId", "amount") SELECT ${nanoid()}, "id", ${value}::float8 FROM "changed"`;
+  if (!count) throw new UserError('There is not that much saved in this goal.');
+  const result = await ownGoal(user, id);
+  return { ...result, justCompleted: Boolean(result.completedAt) && !goal.completedAt };
 }

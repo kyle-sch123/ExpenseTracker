@@ -316,6 +316,28 @@ test('Excel: opens as a valid workbook with the right numbers', async () => {
   }
 });
 
+test('Excel in a household: everybody\'s spending, but only your own tax sheets', async () => {
+  const home = await app.prisma.household.create({ data: { name: 'Home', inviteCode: 'ABCDEFGH', ownerId: user.id } });
+  const partner = await app.user({ name: 'Thandi', householdId: home.id });
+  user = await app.prisma.user.update({ where: { id: user.id }, data: { householdId: home.id } });
+  await app.api(partner, 'POST', '/receipts', { merchant: 'Partner Tools', amount: 230, isBusiness: true, category: 'shopping' });
+  await create({ merchant: 'My Groceries', amount: 50 });
+  const read = async () => {
+    const parts = unzipSync(new Uint8Array((await download({ format: 'xlsx', month: day(0).slice(0, 7) })).buffer));
+    const names = [...strFromU8(parts['xl/workbook.xml']).matchAll(/sheet name="([^"]+)"/g)].map(m => m[1]);
+    return Object.fromEntries(names.map((name, i) => [name, strFromU8(parts[`xl/worksheets/sheet${i + 1}.xml`])]));
+  };
+  let sheets = await read();
+  assert.deepEqual(Object.keys(sheets), ['Expenses', 'By category']);
+  assert.match(sheets.Expenses, /Partner Tools/);
+  await create({ merchant: 'My Laptop', amount: 1150, isBusiness: true });
+  sheets = await read();
+  for (const name of ['VAT (business)', 'For SARS']) {
+    assert.match(sheets[name], /My Laptop/, name);
+    assert.doesNotMatch(sheets[name], /Partner Tools/, name);
+  }
+});
+
 test('CSV: formulas are defused, special characters survive', async () => {
   await create({ merchant: '=1+1', note: 'a "quoted", note' });
   const file = await download({ format: 'csv', from: day(-1), to: day(0) });

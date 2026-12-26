@@ -9,10 +9,12 @@ import { extractDate, formatDay, relativeDay, toYmd } from '../utils/dates.js';
 import {
   EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryEmoji, categoryLabel,
 } from '../config/categories.js';
-import { ownEntry, createEntry, deleteBatch, deleteEntry, latestEntry, resolveReview, updateEntry } from '../services/expenses.js';
+import {
+  createEntry, deleteBatch, deleteEntry, latestEntry, ownEntry, payInFull, resolveReview, updateEntry,
+} from '../services/expenses.js';
 import { askWhatToUndo, removedText, restorePatch, reverse } from './undo.js';
 import { splitEntry } from '../services/debts.js';
-import { createRecurring, shiftDue } from '../services/recurring.js';
+import { createRecurring, rhythm, shiftDue } from '../services/recurring.js';
 import { applyRuleToPast } from '../services/rules.js';
 import { clearSession, getSession, setSession } from '../services/conversationState.js';
 import { parseCorrection, readDeadline } from './corrections.js';
@@ -64,7 +66,7 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
 
   if (people?.length && saved.length === 1) notes.unshift(await splitNote(ctx, saved[0], people));
   const id = saved.length === 1
-    ? await ctx.reply(paragraphs(entryCard(saved[0], { user, today, custom }), notes), entryButtons(saved[0]))
+    ? await ctx.reply(paragraphs(entryCard(saved[0], { user, today, custom }), notes), entryButtons(saved[0], { isPart: Boolean(results[0].bill?.part) }))
     : await ctx.reply(paragraphs(batchCard(saved, { user, today, custom }), notes), [
       { id: `undo:${batchId}`, title: '↩️ Undo all' }, { id: 'cmd:summary', title: '📊 This month' },
     ]);
@@ -89,14 +91,19 @@ export async function saveBill(ctx, entry) {
   const bill = await createRecurring(user, {
     type: entry.type || 'expense', merchant: entry.merchant, amount: Math.abs(entry.amount), currency: entry.currency || user.currency,
     ...(entry.category && { category: entry.category }), paymentMethod: entry.paymentMethod,
-    frequency: recurring.frequency, ...(nextDue && { nextDue }), ...(recurring.day && { anchorDay: recurring.day }),
+    frequency: recurring.frequency, interval: recurring.interval || 1, remaining: recurring.remaining ?? null,
+    ...(nextDue && { nextDue }), ...(recurring.day && { anchorDay: recurring.day }),
   });
   const income = bill.type === 'income';
   const due = relativeDay(bill.nextDue, today, { inline: true });
   const reminder = !income && user.reminders && (due === 'today' ? ' After that I will remind you the day before.' : ' I will remind you the day before.');
-  const was = bill.earlier?.active && (bill.earlier.amount !== bill.amount || bill.earlier.frequency !== bill.frequency)
-    ? ` (was ${formatMoney(bill.earlier.amount, bill.earlier.currency)} ${bill.earlier.frequency})` : '';
-  const note = `🔁 *${bill.merchant}*: ${formatMoney(bill.amount, bill.currency)} ${bill.frequency}${was}\n${income ? 'Next expected' : 'Next due'}: ${due}.${reminder || ''}`;
+  const price = b => `${formatMoney(b.amount, b.currency)} ${rhythm(b)}`;
+  const was = bill.earlier?.active && price(bill.earlier) !== price(bill) ? ` (was ${price(bill.earlier)})` : '';
+  const note = [
+    `🔁 *${bill.merchant}*: ${price(bill)}${was}`,
+    `${income ? 'Next expected' : 'Next due'}: ${due}.${reminder || ''}`,
+    bill.remaining && `It stops after ${bill.remaining} ${bill.remaining === 1 ? 'payment' : 'payments'}.`,
+  ].filter(Boolean).join('\n');
   return { bill, note, buttons: billButtonsFor(bill) };
 }
 
@@ -152,10 +159,12 @@ export async function answerSlip(ctx, { id }, text) {
   return true;
 }
 
+const owes = names => `${names.join(' and ')} ${names.length === 1 ? 'owes' : 'each owe'}`;
+
 export async function splitNote(ctx, entry, people, ways) {
   const { share, names } = await splitEntry(ctx.user, entry, people, ways);
   await ctx.done('split', { id: entry.id });
-  return `🤝 Split: ${names.join(' and ')} ${names.length === 1 ? 'owes' : 'each owe'} you *${formatMoney(share, ctx.user.currency)}*. Send *owed* to see who owes what.`;
+  return `🤝 Split: ${owes(names)} you *${formatMoney(share, ctx.user.currency)}*. Send *owed* to see who owes what.`;
 }
 
 // ── Finding the entry someone means ──────────────────────────────────────────
@@ -227,10 +236,11 @@ export async function tryCorrection(ctx, text) {
 /** Change an entry and show the result. */
 async function applyPatch(ctx, id, patch, { learn } = {}) {
   const { user, today, custom } = ctx;
-  const { entry, before, learned, alerts } = await updateEntry(user, id, patch, { today, learn });
+  const { entry, before, learned, bill, shares, alerts } = await updateEntry(user, id, patch, { today, learn });
   const lesson = learned && `🧠 From now on I file ${learned.merchant} under ${categoryLabel(learned.category)}.`;
+  const split = shares && `🤝 ${owes(shares.names)} you *${formatMoney(shares.share, user.currency)}* now.`;
   const sentId = await ctx.reply(
-    paragraphs(entryCard(entry, { user, today, custom, title: '✏️ *Updated*' }), lesson, alerts),
+    paragraphs(entryCard(entry, { user, today, custom, title: '✏️ *Updated*' }), lesson, billNote(bill, today), split, alerts),
     learned ? [
       { id: `past:${learned.id}`, title: 'Fix older ones too' },
       { id: `norule:${learned.id}`, title: 'Only this one' },
@@ -254,15 +264,16 @@ async function repeatEntry(ctx, entry, recurring) {
   const anchorDay = recurring.day || Number(paidOn.slice(8));
   const bill = await createRecurring(ctx.user, {
     type: entry.type, merchant: entry.merchant, amount: Math.abs(entry.total), currency: entry.currency,
-    category: entry.category, paymentMethod: entry.paymentMethod, frequency: recurring.frequency,
-    nextDue: recurring.day ? firstDueDate(recurring, ctx.today) : shiftDue({ frequency: recurring.frequency, anchorDay }, paidOn), anchorDay,
+    category: entry.category, paymentMethod: entry.paymentMethod,
+    frequency: recurring.frequency, interval: recurring.interval || 1, remaining: recurring.remaining ?? null,
+    nextDue: recurring.day ? firstDueDate(recurring, ctx.today) : shiftDue({ ...recurring, anchorDay }, paidOn), anchorDay,
   });
   await prisma.$transaction([
     prisma.receipt.update({ where: { id: entry.id }, data: { recurringId: bill.id } }),
     prisma.recurring.update({ where: { id: bill.id }, data: { lastPaidAt: entry.date } }),
   ]);
   await ctx.reply(
-    `🔁 *${bill.merchant}* is now a ${bill.frequency} bill of ${formatMoney(bill.amount, bill.currency)}. Next one: ${formatDay(bill.nextDue, { today: ctx.today })}.${ctx.user.reminders && bill.type === 'expense' ? ' I will remind you the day before.' : ''}`,
+    `🔁 *${bill.merchant}* is now a bill: ${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)}. Next one: ${formatDay(bill.nextDue, { today: ctx.today })}.${ctx.user.reminders && bill.type === 'expense' ? ' I will remind you the day before.' : ''}`,
     billButtonsFor(bill).slice(1),
   );
   await ctx.done('bills', { bills: [{ id: bill.id, before: bill.earlier }] });
@@ -412,6 +423,11 @@ export async function handleEntryAction(ctx, id) {
       case 'setcat': await clearSession(user.phone); await applyPatch(ctx, a, { category: b }); return true;
       case 'edit': await showEditMenu(ctx, a); return true;
       case 'ed': await chooseEdit(ctx, a, b); return true;
+      case 'full': {
+        const bill = await payInFull(user, a);
+        await ctx.reply(bill ? billNote(bill, ctx.today) : '👍 That bill is already sorted.');
+        return true;
+      }
       case 'ok': await resolveReview(user, a, 'ok'); await showReview(ctx, '👍 Marked as right.'); return true;
       case 'rev': await deleteEntry(user, b); await showReview(ctx, '🗑️ Removed.'); return true;
       case 'dup':

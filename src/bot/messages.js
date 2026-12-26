@@ -2,7 +2,7 @@
 
 import { settings, dashboardUrl } from '../config/settings.js';
 import { formatMoney } from '../utils/money.js';
-import { formatDay, relativeDay, toYmd } from '../utils/dates.js';
+import { formatDay, relativeDay } from '../utils/dates.js';
 import { categoryEmoji, categoryLabel } from '../config/categories.js';
 
 const SOURCE_ICON = { photo: '🧾', pdf: '🧾', voice: '🎙️' };
@@ -61,10 +61,11 @@ export function entryCard(entry, { user, today, custom = [], title } = {}) {
   ].filter(Boolean).join('\n');
 }
 
-export function entryButtons(entry) {
+/** @param {{ isPart?: boolean }} options - for a part payment of a bill */
+export function entryButtons(entry, { isPart = false } = {}) {
   return [
     { id: `undo:${entry.batchId || entry.id}`, title: '↩️ Undo' },
-    { id: `cat:${entry.id}`, title: '🏷️ Category' },
+    isPart ? { id: `full:${entry.id}`, title: '✅ Paid in full' } : { id: `cat:${entry.id}`, title: '🏷️ Category' },
     { id: `edit:${entry.id}`, title: '✏️ Edit' },
   ];
 }
@@ -76,15 +77,21 @@ export function batchCard(entries, { user, today, custom }) {
   return `✅ *${entries.length} saved: ${totals}*\n${entries.map(e => entryLine(e, user, today, custom)).join('\n')}`;
 }
 
-/** What a bill payment changed. */
+/** What a payment did to a bill, as planPayment() worked it out. */
 export function billNote(bill, today) {
   if (!bill) return null;
-  const parts = [bill.finished ? `🎉 That was the last payment for ${bill.merchant}.` : `🔁 Counts as your ${bill.merchant} bill. Next one: ${formatDay(toYmd(bill.nextDue), { today })}.`];
-  if (bill.priceChange) {
-    const { from, to } = bill.priceChange;
-    parts.push(`${to > from ? '📈' : '📉'} It went from ${formatMoney(from, bill.currency)} to ${formatMoney(to, bill.currency)}.`);
-  }
-  return parts.join('\n');
+  const money = n => formatMoney(n, bill.currency);
+  const name = `${bill.merchant} ${bill.type === 'income' ? 'income' : 'bill'}`;
+  const next = `Next one: ${formatDay(bill.nextDue, { today })}.`;
+  if (bill.part) return `🔁 ${money(bill.part.paid)} of your ${name} so far, *${money(bill.part.toGo)}* to go.`;
+  if (bill.isExtra) return `🔁 Your ${name} was already logged for this time, so this one is extra. ${next}`;
+  const { priceChange, missed } = bill;
+  return [
+    bill.finished ? `🎉 That was the last payment for ${bill.merchant}.` : `🔁 Counts as your ${name}${missed ? ` of ${formatDay(bill.paidFor, { today })}` : ''}. ${next}`,
+    missed > 0 && `⚠️ ${missed === 1 ? 'The one before that was' : `The ${missed} before that were`} never logged.`,
+    priceChange && `${priceChange.to > priceChange.from ? '📈' : '📉'} It went from ${money(priceChange.from)} to ${money(priceChange.to)}.`,
+    bill.keepsPrice && !bill.finished && `I keep expecting ${money(bill.amount)} the next time.`,
+  ].filter(Boolean).join('\n');
 }
 
 export function helpText() {

@@ -3,7 +3,7 @@
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
-import { addMonths, daysInMonth, fromYmd, monthRange, toYmd } from '../utils/dates.js';
+import { addMonths, daysInMonth, fromYmd, monthRange, toYmd, todayIn } from '../utils/dates.js';
 import { categoryEmoji, categoryLabel, isIncomeCategory } from '../config/categories.js';
 import { customCategories, isValidCategory } from './categories.js';
 
@@ -12,13 +12,19 @@ const MAX_ROLLOVER_MONTHS = 12;
 
 const ownedBy = user => ({ OR: [{ userId: user.id }, ...(user.householdId ? [{ householdId: user.householdId }] : [])] });
 const monthStart = ymd => `${ymd.slice(0, 7)}-01`;
+/** The day from which unused money moves on. */
+const carryStart = budget => budget.carryFrom || toYmd(budget.createdAt);
 
 export function budgetName(category) {
   return category === 'total' ? 'Total spending' : categoryLabel(category);
 }
 
-/** Create or change a budget. In a household it is shared unless told otherwise. */
-export async function setBudget(user, { category, amount, rollover, shared = Boolean(user.householdId) }) {
+/**
+ * Create or change a budget. In a household it is shared unless told otherwise.
+ * @param {Object} [input.carry] - { carryFrom, carried }, to put an earlier budget back
+ * @returns {Promise<Object>} the budget; `earlier` is how it was before
+ */
+export async function setBudget(user, { category, amount, rollover, shared = Boolean(user.householdId), carry }) {
   const value = round2(Number(amount));
   if (!(value > 0) || value >= 100_000_000) throw new UserError('Please enter a budget amount above zero.');
   if (category !== 'total' && (isIncomeCategory(category) || !(await isValidCategory(user.id, category)))) {
@@ -28,11 +34,18 @@ export async function setBudget(user, { category, amount, rollover, shared = Boo
   const where = owner.householdId
     ? { householdId_category: { ...owner, category } }
     : { userId_category: { ...owner, category } };
-  return prisma.budget.upsert({
-    where,
-    update: { amount: value, ...(rollover !== undefined && { rollover: Boolean(rollover) }) },
-    create: { ...owner, category, amount: value, rollover: Boolean(rollover) },
-  });
+  const today = todayIn(user.timezone);
+  const earlier = await prisma.budget.findUnique({ where });
+  const data = { amount: value, rollover: rollover === undefined ? Boolean(earlier?.rollover) : Boolean(rollover) };
+  if (carry) Object.assign(data, carry);
+  else if (data.rollover && !earlier?.rollover) Object.assign(data, { carryFrom: today, carried: 0 });
+  else if (data.rollover && value !== earlier.amount && carryStart(earlier) < monthStart(today)) {
+    // Earlier months keep the amount they had.
+    const now = (await budgetStatus(user, today)).find(b => b.id === earlier.id);
+    Object.assign(data, { carryFrom: monthStart(today), carried: now.carried });
+  }
+  const saved = await prisma.budget.upsert({ where, update: data, create: { ...owner, category, ...data } });
+  return { ...saved, earlier };
 }
 
 export async function removeBudget(user, id) {
@@ -61,15 +74,24 @@ async function spendingByMonth(budget, startYmd, end) {
   return (month, category) => totals.get(`${month}|${category}`) || 0;
 }
 
+/** What was left (or overspent) in the months before. */
+function carriedInto(budget, spentIn, month) {
+  if (!budget.rollover) return 0;
+  const now = `${month}-01`;
+  const start = carryStart(budget);
+  const oldest = addMonths(now, -MAX_ROLLOVER_MONTHS);
+  let carried = start >= oldest && monthStart(start) <= now ? budget.carried : 0;
+  for (let past = monthStart(start > oldest ? start : oldest); past < now; past = addMonths(past, 1)) {
+    const left = budget.amount - spentIn(past.slice(0, 7), budget.category);
+    // A budget set halfway a month is not to blame for what was spent before.
+    carried += past < start ? Math.max(0, left) : left;
+  }
+  return carried;
+}
+
 function status(budget, spentIn, month, today) {
   const [year, m] = month.split('-').map(Number);
-  let carried = 0;
-  if (budget.rollover) {
-    const first = [toYmd(budget.createdAt).slice(0, 7), addMonths(`${month}-01`, -MAX_ROLLOVER_MONTHS).slice(0, 7)].sort().pop();
-    for (let past = first; past < month; past = addMonths(`${past}-01`, 1).slice(0, 7)) {
-      carried += budget.amount - spentIn(past, budget.category);
-    }
-  }
+  const carried = carriedInto(budget, spentIn, month);
   const spent = round2(spentIn(month, budget.category));
   const limit = round2(budget.amount + carried);
   const remaining = round2(limit - spent);

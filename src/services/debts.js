@@ -34,6 +34,17 @@ export async function splitEntry(user, entry, people, ways = people.length + 1) 
   return { share, names };
 }
 
+/** Keep shares in line when the amount of a split expense is corrected. */
+export async function rescaleDebts(user, entry, oldHomeTotal) {
+  if (!(oldHomeTotal > 0) || !(entry.homeTotal > 0) || entry.homeTotal === oldHomeTotal) return null;
+  const shares = await prisma.debt.findMany({ where: { userId: user.id, receiptId: entry.id, settledAt: null } });
+  if (!shares.length) return null;
+  const changed = await prisma.$transaction(shares.map(s => prisma.debt.update({
+    where: { id: s.id }, data: { amount: round2(s.amount * entry.homeTotal / oldHomeTotal) },
+  })));
+  return { share: changed[0].amount, names: changed.map(s => s.person) };
+}
+
 /** Open balance per person, largest first. */
 export async function openDebts(user) {
   const rows = await prisma.debt.findMany({ where: { userId: user.id, settledAt: null }, orderBy: { createdAt: 'desc' } });

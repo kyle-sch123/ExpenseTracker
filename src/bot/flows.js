@@ -145,8 +145,8 @@ export async function offerImport(ctx, preview) {
 /** Save the rows, or drop them when `rows` is null. */
 async function finishImport(ctx, rows) {
   if (!rows) { await ctx.reply('👍 Nothing was saved.'); return true; }
-  const { batchId, count } = await commitImport(ctx.user, rows);
-  await ctx.reply(`✅ Saved ${count} transactions.`, [
+  const { batchId, count, bills } = await commitImport(ctx.user, rows);
+  await ctx.reply(`✅ Saved ${count} ${count === 1 ? 'transaction' : 'transactions'}.${bills.length ? `\n🔁 Paid with these: ${bills.join(', ')}.` : ''}`, [
     { id: `undo:${batchId}`, title: '↩️ Undo all' }, { id: 'cmd:summary', title: '📊 This month' },
   ]);
   await ctx.done('entries', { batchId });

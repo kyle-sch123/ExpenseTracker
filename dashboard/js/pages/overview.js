@@ -96,7 +96,7 @@ function hero(data, period, to) {
   const { totals, previous, forecast } = data;
   const diff = Math.round((totals.spent - previous.spent) * 100) / 100;
   const against = previous.partial
-    ? (period.kind === 'month' ? 'by this day last month' : 'by this day the year before')
+    ? { month: 'by this day last month', week: 'by this day last week', year: 'by this day last year', taxyear: 'by this day the tax year before' }[period.kind] || 'in the same number of days before'
     : { month: 'the month before', week: 'the week before', year: 'the year before', taxyear: 'the tax year before' }[period.kind] || 'the same number of days before';
   const spentIn = /^(This|Last) /.test(periodLabel(period)) ? `Spent ${periodLabel(period).toLowerCase()}` : `Spent in ${periodLabel(period)}`;
   const compare = previous.spent <= 0

@@ -221,6 +221,7 @@ const messageSchema = (categories, voice) => object({
     payment_method: nullable('string'),
     note: nullable('string'),
     repeats: { type: 'string', enum: [UNKNOWN, 'weekly', 'monthly', 'yearly'], description: 'Only for a bill or income they say comes back regularly' },
+    repeats_every: { type: 'integer', description: 'Usually 1. Every two weeks is weekly with 2, quarterly is monthly with 3' },
   })),
   query: object({
     metric: { type: 'string', enum: [UNKNOWN, 'total', 'count', 'average', 'largest', 'list', 'by_category', 'by_merchant', 'by_month', 'compare', 'income', 'left'] },

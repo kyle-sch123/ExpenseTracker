@@ -25,7 +25,7 @@ import {
   createHousehold, getHousehold, joinHousehold, leaveHousehold, memberName,
 } from '../services/household.js';
 import {
-  dueBetween, findRecurring, listRecurring, monthlyCost, skipRecurring, updateRecurring,
+  dueBetween, findRecurring, listRecurring, monthlyCost, rhythm, skipRecurring, toPay, updateRecurring,
 } from '../services/recurring.js';
 import { applyRuleToPast, deleteRule, learnRule, listRules } from '../services/rules.js';
 import { taxYearOverview } from '../services/tax.js';
@@ -76,8 +76,10 @@ async function summary(ctx, period, view) {
   const lines = categories.slice(0, 8).map(c => `${categoryEmoji(c.key, custom)} ${c.label}: ${money(ctx, c.total)} (${c.share}%)`);
   if (categories.length > 8) lines.push(`…and ${categories.length - 8} more`);
   const tight = period.label === 'this month' ? budgets.filter(b => b.percent >= 80).slice(0, 3) : [];
-  const running = period.label === 'this month' ? forecast(entries.filter(e => toYmd(e.date) <= today), await listRecurring(user), today) : null;
-  const shared = user.householdId && view !== 'me' ? sharedLine(ctx, entries, await getHousehold(user)) : null;
+  // Not for a whole household: the bills of the others are theirs.
+  const isOwn = !user.householdId || view === 'me';
+  const running = period.label === 'this month' && isOwn ? forecast(entries.filter(e => toYmd(e.date) <= today), await listRecurring(user), today) : null;
+  const shared = isOwn ? null : sharedLine(ctx, entries, await getHousehold(user));
 
   return ctx.reply([
     `📊 *${title}*`,
@@ -146,27 +148,29 @@ async function left(ctx) {
     `Income: ${money(ctx, l.expected, 0)}`, `Spent: ${money(ctx, l.spent, 0)}`,
     l.comingBills && `Bills to come: ${money(ctx, l.comingBills, 0)}`, l.forGoals && `For your goals: ${money(ctx, l.forGoals, 0)}`,
   ].filter(Boolean).join('\n');
-  return ctx.reply(l.left > 0
-    ? `💵 *${money(ctx, l.left, 0)} left to spend*\nThat is ${money(ctx, l.perDay, 0)} a day for ${l.daysLeft} ${l.daysLeft === 1 ? 'day' : 'days'}.\n\n${rows}`
-    : `🔴 *${money(ctx, -l.left, 0)} over your income this month*\n\n${rows}`);
+  if (l.left > 0) return ctx.reply(`💵 *${money(ctx, l.left, 0)} left to spend*\nThat is ${money(ctx, l.perDay, 0)} a day for ${plural(l.daysLeft, 'day')}.\n\n${rows}`);
+  return ctx.reply(l.room >= 0
+    ? `🟠 *${money(ctx, l.room, 0)} left, but not enough for your goals*\nThey ask for ${money(ctx, l.forGoals, 0)} this month.\n\n${rows}`
+    : `🔴 *${money(ctx, -l.room, 0)} over your income this month*\n\n${rows}`);
 }
 
 /** "Am I on track?": where the month is heading, against the budget or the income. */
 async function onTrack(ctx) {
   const { user, today, custom } = ctx;
   const { start, end } = currentMonth(today);
-  const [entries, bills, budgets, l] = await Promise.all([
-    loadEntries(user, { start, end }), listRecurring(user), budgetStatus(user, today), leftToSpend(user, today),
-  ]);
+  const [bills, budgets, l] = await Promise.all([listRecurring(user), budgetStatus(user, today), leftToSpend(user, today)]);
+  const total = budgets.find(b => b.category === 'total');
+  // One person's income says nothing about what a whole household spends.
+  const entries = await loadEntries(user, { start, end, view: total?.shared ? 'home' : 'me' });
   const { projected } = forecast(entries.filter(e => toYmd(e.date) <= today), bills, today);
   if (!projected) return ctx.reply('Nothing logged this month yet, so I cannot tell. Send me something like *coffee 45*.');
-  const total = budgets.find(b => b.category === 'total');
   const limit = total?.limit || (l.hasIncome ? l.expected : 0);
-  const heading = `heading for about ${money(ctx, projected, 0)} by month end`;
+  const who = total?.shared ? 'Together you' : 'You';
+  const heading = `${who} are heading for about ${money(ctx, projected, 0)} by month end`;
   const room = round2(limit - projected);
   const verdict = limit > 0
-    ? `${room >= 0 ? '🟢 *Yes.*' : '🟠 *Not quite.*'} You are ${heading}, ${money(ctx, Math.abs(room), 0)} ${room >= 0 ? 'under' : 'over'} your ${total ? 'budget' : 'income'} of ${money(ctx, limit, 0)}.`
-    : `📈 You are ${heading}. Set a limit with *budget total 15000* and I can tell you if that is on track.`;
+    ? `${room >= 0 ? '🟢 *Yes.*' : '🟠 *Not quite.*'} ${heading}, ${money(ctx, Math.abs(room), 0)} ${room >= 0 ? 'under' : 'over'} your ${total ? 'budget' : 'income'} of ${money(ctx, limit, 0)}.`
+    : `📈 ${heading}. Set a limit with *budget total 15000* and I can tell you if that is on track.`;
   const ahead = budgets.filter(b => b.category !== 'total' && (b.percent >= 100 || b.spent > b.expected * 1.1)).slice(0, 4);
   return ctx.reply([
     verdict,
@@ -212,13 +216,15 @@ async function budget(ctx, text) {
     return ctx.reply(`I don't have a category called "${name}". Send *categories* to see them, or *add category ${name}* first.`);
   }
   if (!amount) return showBudgets(ctx, category);
-  const earlier = await budgetStatus(ctx.user, ctx.today);
-  const saved = await setBudget(ctx.user, {
+  const { earlier, ...saved } = await setBudget(ctx.user, {
     category, amount: amount.amount, ...(rollover && { rollover: !/\bno\s+roll/i.test(text) }), ...(personal && { shared: false }),
   });
   const status = (await budgetStatus(ctx.user, ctx.today)).find(b => b.id === saved.id);
-  const before = earlier.find(b => b.id === saved.id);
-  await ctx.done('budget', { id: saved.id, before: before ? { category, amount: before.amount, rollover: before.rollover, shared: before.shared } : null });
+  const before = earlier && {
+    category, amount: earlier.amount, rollover: earlier.rollover, shared: Boolean(earlier.householdId),
+    carry: { carryFrom: earlier.carryFrom, carried: earlier.carried },
+  };
+  await ctx.done('budget', { id: saved.id, before });
   return ctx.reply(`🎯 *Budget set${status.shared ? ' for the household' : ''}*\n${describeBudget(status, ctx.user.currency, ctx.custom)}${status.rollover ? '\nWhat you do not use moves to next month.' : ''}`);
 }
 
@@ -237,7 +243,12 @@ async function showBills(ctx) {
   const { today } = ctx;
   const bills = await listRecurring(ctx.user);
   if (!bills.length) return ctx.reply('🔁 No bills yet. Add one like this: *bill netflix 199 monthly on the 5th*. I will remind you the day before.');
-  const line = b => `${categoryEmoji(b.category, ctx.custom)} *${b.merchant}*: ${formatMoney(b.amount, b.currency)} ${b.frequency}, ${toYmd(b.nextDue) < today ? 'was due' : 'due'} ${relativeDay(b.nextDue, today, { inline: true })}${b.remaining ? `, ${b.remaining} left` : ''}`;
+  const line = b => [
+    `${categoryEmoji(b.category, ctx.custom)} *${b.merchant}*: ${formatMoney(b.amount, b.currency)} ${rhythm(b)}`,
+    `${toYmd(b.nextDue) < today ? 'was due' : 'due'} ${relativeDay(b.nextDue, today, { inline: true })}`,
+    b.paidSoFar > 0 && `${formatMoney(toPay(b), b.currency)} still to pay`,
+    b.remaining && `${plural(b.remaining, 'payment')} left`,
+  ].filter(Boolean).join(', ');
   const out = bills.filter(b => b.type === 'expense');
   const income = bills.filter(b => b.type === 'income');
   const month = out.reduce((n, b) => n + monthlyCost(b), 0);
@@ -246,7 +257,7 @@ async function showBills(ctx) {
     `🔁 *Bills: ${money(ctx, month, 0)} a month*`,
     out.map(line).join('\n'),
     income.length && `💰 *Regular income*\n${income.map(line).join('\n')}`,
-    week.length && `Due in the next 7 days: *${money(ctx, week.reduce((n, d) => n + d.bill.homeAmount, 0), 0)}*`,
+    week.length && `Due in the next 7 days: *${money(ctx, week.reduce((n, d) => n + d.homeAmount, 0), 0)}*`,
     '_Send *paid netflix*, *skip netflix* or *stop netflix*._',
   ].filter(Boolean).join('\n\n'));
 }
@@ -262,9 +273,9 @@ async function addBill(ctx, text) {
 }
 
 /** Log a payment for each of these bills. Also used by the buttons. */
-export async function payBills(ctx, bills, { amount, date = ctx.today } = {}) {
+export async function payBills(ctx, bills, { amount, currency, date = ctx.today } = {}) {
   await saveEntries(ctx, bills.map(bill => ({
-    type: bill.type, amount: amount ?? bill.amount, currency: bill.currency, merchant: bill.merchant,
+    type: bill.type, amount: amount ?? toPay(bill), currency: currency || bill.currency, merchant: bill.merchant,
     category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date, bill,
   })));
 }
@@ -441,6 +452,8 @@ function parseTrip(input, today) {
   return trip;
 }
 
+const RATE_NOTE = 'I do not know the SARS rate for this tax year yet, so this uses the last one.';
+
 async function trip(ctx, text) {
   const parsed = parseTrip(text, ctx.today);
   if (!parsed) return false;
@@ -452,7 +465,7 @@ async function trip(ctx, text) {
     `🚗 *${saved.km} km* ${saved.isBusiness ? 'for business' : 'private'} (${relativeDay(saved.date, ctx.today)})`,
     [saved.origin, saved.destination].filter(Boolean).join(' → '),
     saved.reason,
-    saved.isBusiness && `Worth ${formatMoney(saved.km * saved.ratePerKm)} at R ${saved.ratePerKm.toFixed(2)} per km. This tax year: ${year.businessKm} km, ${formatMoney(year.claimValue)}.`,
+    saved.isBusiness && `Worth ${formatMoney(saved.km * saved.ratePerKm)} at R ${saved.ratePerKm.toFixed(2)} per km. This tax year: ${year.businessKm} km, ${formatMoney(year.claimValue)}.${year.isRateMissing ? ` ${RATE_NOTE}` : ''}`,
     missing?.length && `SARS also wants ${missing.join(' and ')}. For example: *trip 45km from office to Sandton for client meeting*`,
   ].filter(Boolean).join('\n'), [{ id: `trip:del:${saved.id}`, title: '↩️ Undo' }, { id: 'cmd:export logbook', title: '📤 Logbook' }]);
 }
@@ -463,7 +476,7 @@ async function showLogbook(ctx) {
   if (!book.trips.length) return ctx.reply('🚗 No trips yet. Send for example *trip 45km from office to Sandton for client meeting*.');
   return ctx.reply([
     `🚗 *Travel logbook, ${taxYearOf(ctx.today)} tax year*`,
-    `Business: *${book.businessKm} km*, worth ${formatMoney(book.claimValue)}\nPrivate: ${book.privateKm} km`,
+    `Business: *${book.businessKm} km*, worth ${formatMoney(book.claimValue)}\nPrivate: ${book.privateKm} km${book.isRateMissing ? `\n${RATE_NOTE}` : ''}`,
     book.trips.slice(-5).reverse().map(t => `• ${formatDay(t.date, { today: ctx.today })}: ${t.km} km${t.destination ? ` to ${t.destination}` : ''}${t.reason ? ` (${t.reason})` : ''}`).join('\n'),
     !book.opening && 'SARS wants your odometer reading on the first and last day of the tax year. Send *odometer 45210*.',
   ].filter(Boolean).join('\n\n'), [{ id: 'cmd:export logbook', title: '📤 Excel' }]);
@@ -495,7 +508,7 @@ async function tax(ctx, text) {
     [
       `💼 Business: *${money(ctx, t.business.total)}* in ${plural(t.business.count, 'expense')}, VAT ${money(ctx, t.business.vat)}`,
       ...t.others.map(o => `🗂️ ${o.label}: ${money(ctx, o.total)}`),
-      t.travel.km > 0 && `🚗 Travel: ${t.travel.km} km, worth ${formatMoney(t.travel.value)}`,
+      t.travel.km > 0 && `🚗 Travel: ${t.travel.km} km, worth ${formatMoney(t.travel.value)}${t.travel.isRateMissing ? `. ${RATE_NOTE}` : ''}`,
     ].filter(Boolean).join('\n'),
     [
       t.withoutSlip && `⚠️ ${t.withoutSlip} of these have no slip attached.`,
@@ -559,7 +572,7 @@ async function household(ctx) {
   const home = await getHousehold(ctx.user);
   if (!home) return ctx.reply('👪 Share expenses and budgets with your family or housemates. Start with *create household*, or send *join CODE* if someone invited you.');
   const range = currentMonth(ctx.today);
-  const entries = await loadEntries(ctx.user, { start: range.start, end: range.end });
+  const entries = await loadEntries(ctx.user, { start: range.start, end: range.end, view: 'home' });
   const shared = entries.filter(e => e.type === 'expense');
   const line = m => `• ${memberName(m)}${m.id === ctx.user.id ? ' (you)' : ''}: ${money(ctx, shared.filter(e => e.userId === m.id).reduce((n, e) => n + e.homeTotal, 0))}`;
   return ctx.reply(`👪 *${home.name}* this month: ${money(ctx, totals(shared).spent)}\n${home.members.map(line).join('\n')}\n\n*Invite someone*\n${inviteText(home)}\n\n_Mark something as *private* to keep it to yourself. *leave household* stops sharing._`);
@@ -722,7 +735,7 @@ const COMMANDS = [
   [/^(?:income|salary)\s+is\s+(.+)$/i, (ctx, m) => setIncome(ctx, m[1])],
   [/^(?:set\s+|change\s+)?currency\s+(?:to\s+)?([a-z]{3})$/i, async (ctx, m) => {
     const user = await changeCurrency(ctx.user, m[1]);
-    return ctx.reply(`💱 Everything is now shown in *${user.currency}*, converted at the rate on each day.`);
+    return ctx.reply(`💱 Everything is now shown in *${user.currency}*, converted at the rate on each day.\nYour income, budgets, goals and what people owe went over at today's rate, so give them a look: *budgets*, *goals*, *settings*.`);
   }],
   [/^(?:set\s+)?time ?zone\s+([a-z]+\/[a-z_/-]+)$/i, async (ctx, m) => {
     try { new Intl.DateTimeFormat('en', { timeZone: m[1] }); } catch { return ctx.reply('I don\'t know that time zone. Use a name such as *Africa/Johannesburg*.'); }

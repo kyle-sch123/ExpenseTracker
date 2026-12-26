@@ -4,10 +4,14 @@
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { round2 } from '../utils/money.js';
-import { fromYmd, isYmd, taxYearOf, taxYearRange, todayIn } from '../utils/dates.js';
-import { ratePerKm } from '../config/tax.js';
+import { fromYmd, isYmd, taxYearOf, taxYearRange, todayIn, toYmd } from '../utils/dates.js';
+import { isRateKnown, ratePerKm } from '../config/tax.js';
 
 const text = (value, max = 120) => (value ? String(value).replace(/\s+/g, ' ').trim().slice(0, max) || null : null);
+
+const yearOf = trip => taxYearOf(toYmd(trip.date));
+// Looked up when reading, so trips from before a new rate was known get it too.
+const withRate = trip => ({ ...trip, ratePerKm: ratePerKm(yearOf(trip)) });
 
 export async function addTrip(user, input) {
   const date = input.date ? String(input.date).slice(0, 10) : todayIn(user.timezone);
@@ -17,7 +21,7 @@ export async function addTrip(user, input) {
   const to = reading(input.odometerTo);
   const km = input.km ? Number(input.km) : (from !== null && to !== null ? to - from : NaN);
   if (!(km > 0) || km > 5000) throw new UserError('Please enter the distance in kilometres.');
-  return prisma.trip.create({
+  return withRate(await prisma.trip.create({
     data: {
       userId: user.id,
       date: fromYmd(date),
@@ -28,9 +32,8 @@ export async function addTrip(user, input) {
       isBusiness: input.isBusiness !== false,
       odometerFrom: from,
       odometerTo: to,
-      ratePerKm: ratePerKm(taxYearOf(date)),
     },
-  });
+  }));
 }
 
 export async function deleteTrip(user, id) {
@@ -53,10 +56,11 @@ export async function recordOdometer(user, reading, date = todayIn(user.timezone
 /** Trips and totals for a period, with what the business part is worth. */
 export async function logbook(user, { start, end }) {
   const range = { gte: start, lt: end };
-  const [trips, readings] = await Promise.all([
+  const [rows, readings] = await Promise.all([
     prisma.trip.findMany({ where: { userId: user.id, date: range }, orderBy: [{ date: 'asc' }, { createdAt: 'asc' }] }),
     prisma.odometer.findMany({ where: { userId: user.id, date: range }, orderBy: { date: 'asc' } }),
   ]);
+  const trips = rows.map(withRate);
   const business = trips.filter(t => t.isBusiness);
   const sum = (list, value) => round2(list.reduce((total, t) => total + value(t), 0));
   const opening = readings[0] || null;
@@ -67,6 +71,7 @@ export async function logbook(user, { start, end }) {
     businessKm: sum(business, t => t.km),
     privateKm: sum(trips.filter(t => !t.isBusiness), t => t.km),
     claimValue: sum(business, t => t.km * t.ratePerKm),
+    isRateMissing: business.some(t => !isRateKnown(yearOf(t))),
     totalKm: opening && closing ? round2(closing.reading - opening.reading) : null,
     opening,
     closing,

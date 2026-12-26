@@ -166,7 +166,7 @@ function tax(url) {
               h('p', { class: 'small muted', text: `${plural(data.business.count, 'entry', 'entries')} · VAT on the slips ${money(data.business.vat)}` })),
             h('section', { class: 'card stack-sm' }, h('h2', { class: 'card-title', text: 'Work travel' }),
               h('a', { class: 'figure num', href: link('/reports', { tab: 'logbook', year: url.searchParams.get('year') || '' }), text: `${data.travel.km.toLocaleString('en-US')} km` }),
-              h('p', { class: 'small muted', text: `Worth ${money(data.travel.value)} at the SARS rate per kilometre.` })),
+              h('p', { class: 'small muted', text: `Worth ${money(data.travel.value, 'ZAR')} at ${data.travel.isRateMissing ? 'the last known SARS rate: the one for this tax year is not in the app yet.' : 'the SARS rate per kilometre.'}` })),
             h('section', { class: 'card stack-sm' }, h('h2', { class: 'card-title', text: 'Other deductions' }),
               data.others.length
                 ? h('ul', { class: 'list' }, data.others.map(o => h('li', { class: 'list-row' },
@@ -205,7 +205,7 @@ function logbook(url) {
         h('section', { class: 'card stack-sm' }, h('h2', { class: 'card-title', text: 'Business kilometres' }), h('p', { class: 'figure num', text: `${data.businessKm.toLocaleString('en-US')} km` }),
           h('p', { class: 'small muted', text: data.privateKm > 0 ? `Plus ${data.privateKm.toLocaleString('en-US')} km private trips logged.` : 'Only business trips are logged.' })),
         h('section', { class: 'card stack-sm' }, h('h2', { class: 'card-title', text: 'Worth' }), h('p', { class: 'figure num', text: money(data.claimValue, 'ZAR') }),
-          h('p', { class: 'small muted', text: 'Business kilometres at the SARS rate of each trip’s tax year.' })),
+          h('p', { class: 'small muted', text: data.isRateMissing ? 'At the last known SARS rate: the one for this tax year is not in the app yet.' : 'Business kilometres at the SARS rate of each trip’s tax year.' })),
         h('section', { class: 'card stack-sm' }, h('h2', { class: 'card-title', text: 'Odometer' }),
           h('p', { class: 'figure num', text: data.totalKm !== null ? `${data.totalKm.toLocaleString('en-US')} km` : '–' }),
           h('p', { class: 'small muted', text: data.opening

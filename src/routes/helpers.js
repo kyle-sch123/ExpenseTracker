@@ -80,7 +80,7 @@ const day = date => (date ? toYmd(date) : null);
 /** An entry as the dashboard sees it. File addresses and raw AI output stay here. */
 export function entryJson(entry, user) {
   const {
-    imageUrl, rawJson, fileHash, householdId, recurring, messageRefs, date, warrantyUntil, returnBy, items, debts, user: owner, ...rest
+    imageUrl, rawJson, fileHash, householdId, recurring, billChange, messageRefs, date, warrantyUntil, returnBy, items, debts, user: owner, ...rest
   } = entry;
   return {
     ...rest,

@@ -10,25 +10,32 @@ import { isIncomeCategory } from '../config/categories.js';
 import { isValidCategory } from './categories.js';
 import { recentRate } from './fx.js';
 
-const FREQUENCIES = ['weekly', 'monthly', 'yearly'];
+const UNITS = { weekly: 'week', monthly: 'month', yearly: 'year' };
+const TIMES_A_YEAR = { weekly: 52, monthly: 12, yearly: 1 };
+const MAX_INTERVAL = 60;
 
 // How many days before the due date a payment still counts as that bill.
 const EARLY_DAYS = { weekly: 3, monthly: 10, yearly: 30 };
+const earlyDays = ({ frequency, interval = 1 }) => Math.min(30, EARLY_DAYS[frequency] * interval);
 // Bills that differ from month to month, such as electricity.
 const AMOUNT_TOLERANCE = 0.35;
+// Part payments that come this close add up to the whole bill.
+const ENOUGH = 0.99;
 
 /** The due date after (or, with step -1, before) a given one. */
-export function shiftDue({ frequency, anchorDay }, ymd, step = 1) {
-  if (frequency === 'weekly') return addDays(ymd, 7 * step);
-  return addMonths(ymd, (frequency === 'yearly' ? 12 : 1) * step, anchorDay);
+export function shiftDue({ frequency, interval = 1, anchorDay }, ymd, step = 1) {
+  if (frequency === 'weekly') return addDays(ymd, 7 * interval * step);
+  return addMonths(ymd, (frequency === 'yearly' ? 12 : 1) * interval * step, anchorDay);
 }
 
+/** "monthly", or "every 3 months" */
+export const rhythm = ({ frequency, interval = 1 }) => (interval > 1 ? `every ${interval} ${UNITS[frequency]}s` : frequency);
+
 /** What a bill from listRecurring costs a month, in the person's own currency. */
-export function monthlyCost({ homeAmount: amount, frequency }) {
-  if (frequency === 'weekly') return round2(amount * 52 / 12);
-  if (frequency === 'yearly') return round2(amount / 12);
-  return amount;
-}
+export const monthlyCost = ({ homeAmount, frequency, interval = 1 }) => round2(homeAmount * TIMES_A_YEAR[frequency] / interval / 12);
+
+/** What is still to be paid for the next due date. */
+export const toPay = bill => round2(bill.amount - (bill.paidSoFar || 0));
 
 async function clean(user, input, before = {}) {
   const data = {};
@@ -42,15 +49,21 @@ async function clean(user, input, before = {}) {
     if (!(data.amount > 0) || data.amount >= 100_000_000) throw new UserError('Please enter a valid amount.');
   }
   if (has('frequency')) {
-    if (!FREQUENCIES.includes(input.frequency)) throw new UserError('A bill can be weekly, monthly or yearly.');
-    data.frequency = input.frequency;
+    if (!Object.hasOwn(UNITS, String(input.frequency))) throw new UserError('A bill can be weekly, monthly or yearly.');
+    data.frequency = String(input.frequency);
+    if (before.frequency && before.frequency !== data.frequency) data.interval = 1;
+  }
+  if (has('interval')) {
+    data.interval = Number(input.interval);
+    if (!Number.isInteger(data.interval) || data.interval < 1 || data.interval > MAX_INTERVAL) throw new UserError('Please enter how often the bill comes back.');
   }
   if (has('nextDue')) {
     const ymd = String(input.nextDue).slice(0, 10);
-    if (!isYmd(ymd)) throw new UserError('Please enter a valid due date.');
+    if (!isYmd(ymd) || ymd < '1990-01-01' || ymd > '2100-01-01') throw new UserError('Please enter a valid due date.');
     data.nextDue = fromYmd(ymd);
     // Keep the 31st as the 31st even when the first due date is in a short month.
-    data.anchorDay = Number(input.anchorDay) || Number(ymd.slice(8));
+    const day = Number(input.anchorDay);
+    data.anchorDay = Number.isInteger(day) && day >= 1 && day <= 31 ? day : Number(ymd.slice(8));
   }
   if (has('type')) data.type = input.type === 'income' ? 'income' : 'expense';
   if (has('category')) data.category = await isValidCategory(user.id, input.category) ? String(input.category) : 'other';
@@ -74,13 +87,14 @@ async function clean(user, input, before = {}) {
 
 /** Add a bill, or update the one with the same name. `earlier` is how that one was. */
 export async function createRecurring(user, input) {
-  const data = await clean(user, { type: 'expense', frequency: 'monthly', ...input });
+  const data = await clean(user, { type: 'expense', frequency: 'monthly', interval: 1, ...input });
   if (!data.merchant || !data.amount) throw new UserError('A bill needs a name and an amount.');
   if (!input.category && data.type === 'expense') data.category = findMerchant(data.merchant, { isName: true })?.category || 'other';
   const existing = (await prisma.recurring.findMany({ where: { userId: user.id, type: data.type } }))
     .find(r => merchantKey(r.merchant) === merchantKey(data.merchant));
   if (existing) {
-    const bill = await prisma.recurring.update({ where: { id: existing.id }, data: { active: true, ...data } });
+    const isSameDue = !data.nextDue || toYmd(data.nextDue) === toYmd(existing.nextDue);
+    const bill = await prisma.recurring.update({ where: { id: existing.id }, data: { active: true, ...(!isSameDue && { paidSoFar: 0 }), ...data } });
     return { ...bill, earlier: existing };
   }
   const today = todayIn(user.timezone);
@@ -105,7 +119,17 @@ export async function ownRecurring(user, id) {
 
 export async function updateRecurring(user, id, input) {
   const before = await ownRecurring(user, id);
-  return prisma.recurring.update({ where: { id: before.id }, data: await clean(user, input, before) });
+  const data = await clean(user, input, before);
+  if (data.active && !before.active) {
+    // Taken up again: what came due during the break is over.
+    const today = todayIn(user.timezone);
+    let due = toYmd(data.nextDue ?? before.nextDue);
+    while (due < today) due = shiftDue({ ...before, ...data }, due);
+    Object.assign(data, { nextDue: fromYmd(due), paidSoFar: 0, ...(before.remaining === 0 && !data.remaining && { remaining: null }) });
+  }
+  const isNextPeriod = data.nextDue && toYmd(data.nextDue) >= shiftDue(before, toYmd(before.nextDue));
+  if (isNextPeriod || before.paidSoFar >= (data.amount ?? before.amount)) data.paidSoFar = 0;
+  return prisma.recurring.update({ where: { id: before.id }, data });
 }
 
 export async function deleteRecurring(user, id) {
@@ -122,7 +146,7 @@ export async function listRecurring(user, { includeInactive = false } = {}) {
   });
   const rates = new Map([[user.currency, 1]]);
   for (const { currency } of bills) {
-    if (!rates.has(currency)) rates.set(currency, await recentRate(currency, user.currency) || 1);
+    if (!rates.has(currency)) rates.set(currency, await recentRate(currency, user.currency) || 0); // unknown: left out of the sums
   }
   return bills.map(b => ({ ...b, homeAmount: round2(b.amount * rates.get(b.currency)) }));
 }
@@ -136,61 +160,187 @@ export async function findRecurring(user, name) {
     || null;
 }
 
-/** The bill a new expense pays, if any. */
-export async function matchRecurring(user, { type, merchant, total, currency, ymd }) {
+// ── Payments ─────────────────────────────────────────────────────────────────
+
+const isNear = (total, amount, tolerance = AMOUNT_TOLERANCE) => Math.abs(total - amount) <= amount * tolerance;
+const startsAlike = (a, b) => a === b || a.startsWith(`${b} `) || b.startsWith(`${a} `);
+
+/**
+ * The bill an entry pays, if any: the same name, about the same amount, and not
+ * long before it is due.
+ * @param {Object[]} bills
+ * @param {{ type, merchant, category, total, currency, ymd }} entry
+ * @param {{ fromBank?: boolean }} options - on a bank statement names differ, but amounts are exact
+ */
+export function matchBill(bills, { type, merchant, category, total, currency, ymd }, { fromBank = false } = {}) {
   const key = merchantKey(merchant);
-  if (!key || total <= 0) return null;
-  const bills = await prisma.recurring.findMany({ where: { userId: user.id, type, currency, active: true } });
-  return bills
-    .filter(b => merchantKey(b.merchant) === key
-      && Math.abs(total - b.amount) <= b.amount * AMOUNT_TOLERANCE
-      && diffDays(toYmd(b.nextDue), ymd) <= EARLY_DAYS[b.frequency])
-    .sort((a, b) => Math.abs(total - a.amount) - Math.abs(total - b.amount))[0] || null;
+  if (!key || !(total > 0)) return null;
+  const daysEarly = b => diffDays(toYmd(b.nextDue), ymd);
+  const open = bills.filter(b => b.active && b.type === type && b.currency === currency && daysEarly(b) <= earlyDays(b));
+
+  const isAbout = b => isNear(total, toPay(b)) || isNear(total, b.amount) || (b.paidSoFar > 0 && total <= toPay(b));
+  const isNamed = b => (fromBank ? startsAlike(merchantKey(b.merchant), key) : merchantKey(b.merchant) === key);
+  const apart = b => Math.abs(total - toPay(b));
+  const [named] = open.filter(b => isNamed(b) && isAbout(b)).sort((a, b) => apart(a) - apart(b));
+  if (named) return named;
+
+  const alike = open.filter(b => {
+    const days = Math.abs(daysEarly(b));
+    // A salary is a salary, whoever pays it.
+    if (type === 'income') return category === 'salary' && b.category === 'salary' && isNear(total, b.amount, 0.1) && days <= 10;
+    // The bill says "Rent", the bank names the landlord. A small round amount proves too little.
+    return fromBank && total === toPay(b) && days <= 4 && [b.category, 'other'].includes(category) && (total % 100 !== 0 || total >= 2000);
+  });
+  return alike.length === 1 ? alike[0] : null;
 }
 
-/** Move a bill to its next due date after a payment, and notice price changes. */
-export async function recordPayment(bill, entry) {
-  const paidOn = toYmd(entry.date);
-  // A late payment belongs to the due date it is closest to.
-  let due = toYmd(bill.nextDue);
-  for (;;) {
-    const next = shiftDue(bill, due);
-    if (Math.abs(diffDays(next, paidOn)) >= Math.abs(diffDays(due, paidOn))) break;
-    due = next;
+export async function matchRecurring(user, entry) {
+  return matchBill(await prisma.recurring.findMany({ where: { userId: user.id, active: true } }), entry);
+}
+
+/** Which due date a payment is for: the next one, the one before that, or an older one. */
+function periodOf(bill, ymd) {
+  const next = toYmd(bill.nextDue);
+  const before = shiftDue(bill, next, -1);
+  if (diffDays(next, ymd) <= earlyDays(bill)) return 'next';
+  if (diffDays(before, ymd) > earlyDays(bill)) return 'older';
+  return diffDays(next, ymd) <= diffDays(ymd, before) ? 'next' : 'before';
+}
+
+/** What a payment changes on a bill, and what there is to say about it. */
+function judgePayment(bill, { total, currency, ymd }, isPart) {
+  const due = toYmd(bill.nextDue);
+  const last = bill.lastPaidAt && toYmd(bill.lastPaidAt);
+  const isWhole = isNear(total, bill.amount);
+  // A whole payment after yet another due date is not the rest of an old one.
+  const soFar = isWhole && shiftDue(bill, due) <= ymd ? 0 : bill.paidSoFar || 0;
+  const isPlan = (bill.remaining ?? null) !== null;
+  const countDown = () => {
+    if (!isPlan) return {};
+    const remaining = Math.max(0, bill.remaining - 1);
+    return { remaining, ...(remaining === 0 && { active: false }) };
+  };
+
+  let period = total > 0 ? periodOf(bill, ymd) : 'older';
+  if (period === 'before') {
+    const wasPaid = last && diffDays(shiftDue(bill, due, -1), last) <= earlyDays(bill);
+    // Instalments may be paid ahead, even on the same day.
+    if (soFar || isPart || (isPlan && wasPaid)) period = 'next';
+    else {
+      const data = { lastPaidAt: fromYmd(last > ymd ? last : ymd), ...countDown() };
+      return { data, isExtra: Boolean(wasPaid), finished: data.remaining === 0 };
+    }
   }
-  const remaining = bill.remaining === null ? null : Math.max(0, bill.remaining - 1);
-  const change = round2(entry.total - bill.amount);
-  const updated = await prisma.recurring.update({
-    where: { id: bill.id },
-    data: {
-      nextDue: fromYmd(shiftDue(bill, due)),
-      lastPaidAt: entry.date,
-      amount: entry.total,
-      remaining,
-      active: remaining !== 0,
-    },
-  });
+  if (period === 'older') return { data: {} };
+
+  const isSameMoney = currency === bill.currency;
+  const sum = round2(soFar + total);
+  if (isSameMoney && sum < bill.amount * ENOUGH && (isPart ?? (soFar > 0 || !isWhole))) {
+    return { data: { paidSoFar: sum }, part: { paid: sum, toGo: round2(bill.amount - sum) } };
+  }
+
+  let paidFor = due;
+  let missed = 0;
+  for (let next = shiftDue(bill, due); !soFar && next <= ymd; next = shiftDue(bill, next)) { paidFor = next; missed++; }
+  const isNewPrice = isSameMoney && !soFar && isWhole;
+  const data = {
+    nextDue: fromYmd(shiftDue(bill, paidFor)), lastPaidAt: fromYmd(ymd), paidSoFar: 0, ...(isNewPrice && { amount: total }), ...countDown(),
+  };
   return {
-    ...updated,
-    finished: remaining === 0,
-    priceChange: Math.abs(change) >= Math.max(1, bill.amount * 0.01) ? { from: bill.amount, to: entry.total } : null,
+    data, paidFor, missed,
+    finished: data.remaining === 0,
+    priceChange: isNewPrice && Math.abs(total - bill.amount) >= Math.max(1, bill.amount * 0.01) ? { from: bill.amount, to: total } : null,
+    keepsPrice: isSameMoney && !soFar && !isWhole,
   };
 }
 
-/** Put a bill back when its latest payment is deleted. */
-export async function undoPayment(bill, entry) {
-  if (!bill.lastPaidAt || toYmd(bill.lastPaidAt) !== toYmd(entry.date)) return;
-  const previous = await prisma.receipt.findFirst({
-    where: { recurringId: bill.id, id: { not: entry.id } }, orderBy: { date: 'desc' },
-  });
-  await prisma.recurring.updateMany({
-    where: { id: bill.id },
-    data: {
-      nextDue: fromYmd(shiftDue(bill, toYmd(bill.nextDue), -1)),
-      lastPaidAt: previous?.date || null,
-      ...(previous && { amount: previous.total }),
-      ...(bill.remaining !== null && { remaining: bill.remaining + 1, active: true }),
+const DAYS = new Set(['nextDue', 'lastPaidAt']);
+const plain = (key, value) => (DAYS.has(key) && value ? toYmd(value) : value ?? null);
+
+/**
+ * Work out a payment without saving anything, so an import can go through
+ * hundreds of them.
+ *
+ * A late payment is for the oldest due date still open, unless whole periods went
+ * by. Clearly less than the bill is a part payment: the due date stays until the
+ * parts add up. A small difference is a new price; a big one is not.
+ *
+ * @param {Object} bill
+ * @param {{ total: number, currency: string, ymd: string }} payment
+ * @param {{ isPart?: boolean }} said - when the person told us; otherwise the amount decides
+ * @returns {{ data: Object, record: Object, bill: Object }} what to save on the bill, what to
+ *   keep with the entry to take it back later, and the bill afterwards with what to say about it
+ */
+export function planPayment(bill, payment, { isPart } = {}) {
+  const { data, ...result } = judgePayment(bill, payment, isPart);
+  const changed = Object.keys(data).filter(key => plain(key, data[key]) !== plain(key, bill[key]));
+  return {
+    data,
+    record: {
+      due: toYmd(data.nextDue ?? bill.nextDue),
+      set: Object.fromEntries(changed.map(key => [key, [plain(key, bill[key]), plain(key, data[key])]])),
     },
+    bill: { ...bill, ...data, ...result },
+  };
+}
+
+/**
+ * Find the bills that many new entries pay, such as the rows of a bank statement.
+ * Adds `recurringId` and `billChange` to those entries.
+ * @returns {Promise<{ updates: Promise[], names: string[] }>} what to save together with the entries
+ */
+export async function matchPayments(user, entries) {
+  const bills = await prisma.recurring.findMany({ where: { userId: user.id, active: true } });
+  const changes = new Map();
+  if (bills.length) {
+    for (const entry of [...entries].sort((a, b) => a.date - b.date)) {
+      const payment = { ...entry, ymd: toYmd(entry.date) };
+      const bill = matchBill(bills, payment, { fromBank: true });
+      if (!bill) continue;
+      const { data, record } = planPayment(bill, payment);
+      Object.assign(entry, { recurringId: bill.id, billChange: record });
+      Object.assign(bill, data);
+      changes.set(bill, { ...changes.get(bill), ...data });
+    }
+  }
+  return {
+    updates: [...changes].map(([{ id }, data]) => prisma.recurring.update({ where: { id }, data })),
+    names: [...changes.keys()].map(b => b.merchant),
+  };
+}
+
+/** Whether a payment is the newest one of its bill, which may still be changed freely. */
+export const isLatestPayment = (bill, record) => toYmd(bill.nextDue) === record?.due;
+
+/** What to save on a bill to take a payment back. */
+export function takeBack(bill, record) {
+  const data = {};
+  for (const [key, [before, after]] of Object.entries(record?.set || {})) {
+    if (key === 'remaining') {
+      if (bill.remaining === null) continue;
+      data.remaining = bill.remaining + before - after;
+      if (bill.remaining === 0 && data.remaining > 0) data.active = true;
+    } else if (!isLatestPayment(bill, record)) {
+      continue; // a later payment moved the bill on
+    } else if (key === 'paidSoFar') {
+      data.paidSoFar = Math.max(0, round2(bill.paidSoFar + before - after));
+    } else if (plain(key, bill[key]) === after) {
+      data[key] = DAYS.has(key) && before ? fromYmd(before) : before;
+    }
+  }
+  return data;
+}
+
+/** The updates that put bills back when these entries are deleted. */
+export async function undoPayments(entries) {
+  const payments = entries.filter(e => e.recurringId && e.billChange)
+    .sort((a, b) => b.billChange.due.localeCompare(a.billChange.due) || b.date - a.date);
+  if (!payments.length) return [];
+  const bills = await prisma.recurring.findMany({ where: { id: { in: payments.map(e => e.recurringId) } } });
+  return bills.flatMap(bill => {
+    const data = {};
+    for (const e of payments) if (e.recurringId === bill.id) Object.assign(data, takeBack({ ...bill, ...data }, e.billChange));
+    return Object.keys(data).length ? [prisma.recurring.update({ where: { id: bill.id }, data })] : [];
   });
 }
 
@@ -198,20 +348,29 @@ export async function undoPayment(bill, entry) {
 export async function skipRecurring(user, id) {
   const bill = await ownRecurring(user, id);
   return prisma.recurring.update({
-    where: { id: bill.id }, data: { nextDue: fromYmd(shiftDue(bill, toYmd(bill.nextDue))) },
+    where: { id: bill.id }, data: { nextDue: fromYmd(shiftDue(bill, toYmd(bill.nextDue))), paidSoFar: 0 },
   });
 }
 
-/** What is due from `start` up to (not including) `end`, repeats included. */
+/**
+ * What is due from `start` up to (not including) `end`, repeats included.
+ * `amount` and `homeAmount` leave out what was already paid towards it.
+ */
 export function dueBetween(bills, startYmd, endYmd) {
   const due = [];
   for (const bill of bills) {
     let ymd = toYmd(bill.nextDue);
     let left = bill.remaining ?? Infinity;
+    let share = toPay(bill) / bill.amount;
+    const add = () => {
+      due.push({ bill, date: ymd, overdue: ymd < startYmd, amount: round2(bill.amount * share), homeAmount: round2(bill.homeAmount * share) });
+      share = 1;
+      left--;
+    };
     // Overdue bills still have to be paid, so they count once.
-    if (ymd < startYmd) { due.push({ bill, date: ymd, overdue: true }); left--; }
+    if (ymd < startYmd && left > 0) add();
     while (ymd < startYmd) ymd = shiftDue(bill, ymd);
-    for (; ymd < endYmd && left > 0; ymd = shiftDue(bill, ymd), left--) due.push({ bill, date: ymd, overdue: false });
+    for (; ymd < endYmd && left > 0; ymd = shiftDue(bill, ymd)) add();
   }
   return due.sort((a, b) => a.date.localeCompare(b.date));
 }
@@ -220,7 +379,9 @@ export function dueBetween(bills, startYmd, endYmd) {
 
 const PATTERNS = [
   { frequency: 'weekly', min: 6, max: 8, times: 4 },
+  { frequency: 'weekly', interval: 2, min: 13, max: 15, times: 4 },
   { frequency: 'monthly', min: 26, max: 35, times: 3 },
+  { frequency: 'monthly', interval: 3, min: 84, max: 98, times: 3 },
   { frequency: 'yearly', min: 350, max: 380, times: 2 },
 ];
 const VARIABLE = new Set(['utilities', 'home', 'insurance', 'airtime', 'education']);
@@ -243,7 +404,7 @@ export async function suggestRecurring(user, today = todayIn(user.timezone)) {
   const suggestions = [];
   for (const [key, group] of groups) {
     if (known.has(key.split('|')[0])) continue;
-    for (const { frequency, min, max, times } of PATTERNS) {
+    for (const { frequency, interval = 1, min, max, times } of PATTERNS) {
       const last = group.slice(-times);
       if (last.length < times) continue;
       const gaps = last.slice(1).map((e, i) => diffDays(toYmd(e.date), toYmd(last[i].date)));
@@ -255,11 +416,14 @@ export async function suggestRecurring(user, today = todayIn(user.timezone)) {
       const tolerance = VARIABLE.has(latest.category) ? AMOUNT_TOLERANCE : 0.075;
       if (!last.every(e => Math.abs(e.total - typical) <= typical * tolerance)) continue;
       const anchorDay = Math.max(...last.map(e => Number(toYmd(e.date).slice(8))));
+      const paidOn = toYmd(latest.date);
+      let nextDue = shiftDue({ frequency, interval, anchorDay }, paidOn);
+      // Due on the 30th but paid on the 1st: the next one is not two months away.
+      if (diffDays(nextDue, paidOn) > max + 7) nextDue = addMonths(nextDue, -1, anchorDay);
       suggestions.push({
         key: key.split('|')[0], entryIds: group.map(e => e.id), lastPaidAt: latest.date,
         merchant: latest.merchant, amount: latest.total, currency: latest.currency, category: latest.category,
-        paymentMethod: latest.paymentMethod, frequency, times: group.length,
-        nextDue: shiftDue({ frequency, anchorDay }, toYmd(latest.date)),
+        paymentMethod: latest.paymentMethod, frequency, interval, times: group.length, nextDue, anchorDay,
       });
       break;
     }
@@ -271,12 +435,12 @@ export async function suggestRecurring(user, today = todayIn(user.timezone)) {
 export async function answerSuggestion(user, key, accept, today) {
   const found = (await suggestRecurring(user, today)).find(s => s.key === key);
   if (!found) return null;
-  const { merchant, amount, currency, category, paymentMethod, frequency, nextDue } = found;
-  const bill = await createRecurring(user, { merchant, amount, currency, category, paymentMethod, frequency, nextDue, active: accept });
+  const { key: _key, times, entryIds, lastPaidAt, ...input } = found;
+  const bill = await createRecurring(user, { ...input, active: accept });
   if (accept) {
     await prisma.$transaction([
-      prisma.receipt.updateMany({ where: { id: { in: found.entryIds } }, data: { recurringId: bill.id } }),
-      prisma.recurring.update({ where: { id: bill.id }, data: { lastPaidAt: found.lastPaidAt } }),
+      prisma.receipt.updateMany({ where: { id: { in: entryIds } }, data: { recurringId: bill.id } }),
+      prisma.recurring.update({ where: { id: bill.id }, data: { lastPaidAt } }),
     ]);
   }
   return bill;

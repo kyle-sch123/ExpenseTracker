@@ -15,7 +15,15 @@ export async function ownDatabase() {
   const server = new PrismaClient({ datasourceUrl: direct.href });
   const drop = () => server.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${copy}" WITH (FORCE)`);
   await drop();
-  await server.$executeRawUnsafe(`CREATE DATABASE "${copy}" TEMPLATE "${original}"`);
+  // Postgres refuses to copy while anyone is connected to the original, such as its own clean-up.
+  for (let tries = 1; ; tries++) {
+    try {
+      await server.$executeRawUnsafe(`CREATE DATABASE "${copy}" TEMPLATE "${original}"`);
+      break;
+    } catch (err) {
+      if (tries === 4 || !/being accessed by other users/.test(err.message)) throw err;
+    }
+  }
   url.pathname = `/${copy}`;
   direct.pathname = `/${copy}`;
   process.env.DATABASE_URL = url.href;

@@ -6,13 +6,15 @@ export const VAT_RATE = 0.15;
 /** A slip above this needs a full tax invoice, with the buyer's details on it. */
 export const FULL_INVOICE_ABOVE = 5000;
 
-/** SARS reimbursive rate per business kilometre, by tax year. */
+/** SARS reimbursive rate per business kilometre, by tax year. Add the new one each March. */
 const RATE_PER_KM = { 2026: 4.76, 2027: 4.95 };
 
+export const isRateKnown = taxYear => taxYear in RATE_PER_KM;
+
+/** The rate for a tax year. One that is not listed gets the nearest that is. */
 export function ratePerKm(taxYear) {
-  const known = Object.keys(RATE_PER_KM).map(Number).sort((a, b) => a - b);
-  const year = known.filter(y => y <= taxYear).pop() ?? known[0];
-  return RATE_PER_KM[year];
+  const known = Object.keys(RATE_PER_KM).map(Number);
+  return RATE_PER_KM[Math.min(Math.max(taxYear, ...known.slice(0, 1)), known.at(-1))];
 }
 
 /** What a slip may be kept for at tax time. */

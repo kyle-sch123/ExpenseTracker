@@ -4,7 +4,7 @@
 
 import prisma from '../db.js';
 import { formatMoney } from '../utils/money.js';
-import { addDays, addMonths, formatDay, fromYmd, hourIn, monthRange, relativeDay, toYmd, todayIn, weekStart } from '../utils/dates.js';
+import { addDays, addMonths, formatDay, fromYmd, hourIn, monthRange, toYmd, todayIn, weekStart } from '../utils/dates.js';
 import { categoryEmoji } from '../config/categories.js';
 import { settings } from '../config/settings.js';
 import { byCategory, loadEntries, previousPeriod, totals } from './analytics.js';
@@ -12,7 +12,7 @@ import { budgetStatus, describeBudget } from './budgets.js';
 import { customCategories } from './categories.js';
 import { createEntry, repairExchangeRates } from './expenses.js';
 import { deliverNotices, queueNotice } from './notifications.js';
-import { dueBetween, listRecurring, ownRecurring, suggestRecurring } from './recurring.js';
+import { dueBetween, listRecurring, ownRecurring, rhythm, suggestRecurring, toPay } from './recurring.js';
 import { sentThisMonth } from './whatsapp.js';
 
 const MORNING = 7;
@@ -34,8 +34,10 @@ async function once(key, job) {
 
 // ── Daily ────────────────────────────────────────────────────────────────────
 
-const billLine = ({ bill, date }, today) =>
-  `${categoryEmoji(bill.category)} ${bill.merchant}: ${formatMoney(bill.amount, bill.currency)} (${relativeDay(fromYmd(date), today, { inline: true })})`;
+// A message can be read days after it was written, so it names the day instead of "tomorrow".
+const billDay = ({ date, overdue }, today) => `${overdue ? 'was due' : 'due'} ${formatDay(date, { today, weekday: true })}`;
+const billLine = (due, today) =>
+  `${categoryEmoji(due.bill.category)} ${due.bill.merchant}: ${formatMoney(due.amount, due.bill.currency)} (${billDay(due, today)})`;
 
 async function remindBills(user, today) {
   const bills = await listRecurring(user);
@@ -44,7 +46,7 @@ async function remindBills(user, today) {
   for (const { bill: { id }, date } of dueBetween(bills.filter(b => b.autoLog), addDays(today, -30), addDays(today, 1))) {
     const bill = await ownRecurring(user, id); // the payment before this one changed it
     const { entry } = await createEntry(user, {
-      type: bill.type, amount: bill.amount, currency: bill.currency, merchant: bill.merchant,
+      type: bill.type, amount: toPay(bill), currency: bill.currency, merchant: bill.merchant,
       category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date,
     }, { source: 'recurring', today, bill });
     await queueNotice(user, {
@@ -54,10 +56,11 @@ async function remindBills(user, today) {
   }
 
   if (!user.reminders) return;
-  const due = dueBetween(bills.filter(b => !b.autoLog && b.type === 'expense'), today, addDays(today, 2)).filter(d => !d.overdue);
+  const due = dueBetween(bills.filter(b => !b.autoLog && b.type === 'expense'), today, addDays(today, 2));
   const fresh = [];
   for (const d of due) {
-    // One reminder per due date, on the day before (or the day itself).
+    if (fresh.some(f => f.bill.id === d.bill.id)) continue; // the next date gets its own reminder
+    // One reminder per due date: the day before, or later when that was not possible.
     const { count } = await prisma.jobRun.createMany({ data: [{ id: `bill:${d.bill.id}:${d.date}` }], skipDuplicates: true });
     if (count) fresh.push(d);
   }
@@ -67,12 +70,12 @@ async function remindBills(user, today) {
     kind: 'bill',
     dedupeKey: `bills:${today}`,
     body: single
-      ? `🔔 *Bill due ${relativeDay(fromYmd(single.date), today, { inline: true })}*\n${single.bill.merchant}: ${formatMoney(single.bill.amount, single.bill.currency)}`
+      ? `🔔 *${single.bill.merchant} ${single.overdue ? 'was' : 'is'} due on ${formatDay(single.date, { today, weekday: true })}*\n${formatMoney(single.amount, single.bill.currency)}${single.amount < single.bill.amount ? ' still to pay' : ''}`
       : `🔔 *Bills due*\n${fresh.map(d => billLine(d, today)).join('\n')}`,
     buttons: single
       ? [{ id: `bill:paid:${single.bill.id}`, title: '✅ Paid' }, { id: `bill:skip:${single.bill.id}`, title: 'Skip this one' }]
       : [{ id: `bills:paid:${fresh.map(d => d.bill.id).join(',')}`.slice(0, 256), title: '✅ All paid' }, { id: 'cmd:bills', title: 'Show bills' }],
-    expiresAt: fromYmd(addDays(fresh[fresh.length - 1].date, 4)),
+    expiresAt: fromYmd(addDays([today, fresh[fresh.length - 1].date].sort().pop(), 4)),
   });
 }
 
@@ -111,25 +114,30 @@ const change = (now, before) => {
   return ` (${percent > 0 ? '▲' : '▼'} ${Math.abs(percent)}%)`;
 };
 
+/** What the whole household spent, or null for someone on their own. */
+const sharedSpending = async (user, range) => (user.householdId ? totals(await loadEntries(user, { ...range, view: 'home' })).spent : null);
+
 async function weeklySummary(user, today) {
   const start = addDays(weekStart(today), -7);
   const end = weekStart(today);
-  const [entries, before, budgets, bills, custom, review] = await Promise.all([
-    loadEntries(user, { start: fromYmd(start), end: fromYmd(end) }),
-    loadEntries(user, { start: fromYmd(addDays(start, -7)), end: fromYmd(start) }),
+  const week = { start: fromYmd(start), end: fromYmd(end) };
+  const [entries, before, together, budgets, bills, custom, review] = await Promise.all([
+    loadEntries(user, { ...week, view: 'me' }),
+    loadEntries(user, { start: fromYmd(addDays(start, -7)), end: fromYmd(start), view: 'me' }),
+    sharedSpending(user, week),
     budgetStatus(user, today),
     listRecurring(user),
     customCategories(user.id),
     prisma.receipt.count({ where: { userId: user.id, needsReview: true } }),
   ]);
-  if (!entries.length && !before.length) return null; // nothing to say
+  if (!entries.length && !before.length && !together) return null; // nothing to say
   const money = n => formatMoney(n, user.currency, { decimals: 0 });
   const now = totals(entries);
   const due = dueBetween(bills.filter(b => b.type === 'expense'), today, addDays(today, 7));
   const tight = budgets.filter(b => b.percent >= 80);
   return [
     `📊 *Your week* (${formatDay(start, { today })} – ${formatDay(addDays(end, -1), { today })})`,
-    `Spent: *${money(now.spent)}*${change(now.spent, totals(before).spent)}${now.income ? `\nReceived: ${money(now.income)}` : ''}`,
+    `Spent: *${money(now.spent)}*${change(now.spent, totals(before).spent)}${now.income ? `\nReceived: ${money(now.income)}` : ''}${together ? `\n👪 Household together: ${money(together)}` : ''}`,
     byCategory(entries).slice(0, 4).map(c => `${categoryEmoji(c.key, custom)} ${c.label}: ${money(c.total)}`).join('\n'),
     tight.length && tight.slice(0, 3).map(b => describeBudget(b, user.currency, custom)).join('\n'),
     due.length && `🔔 *Due this week*\n${due.slice(0, 5).map(d => billLine(d, today)).join('\n')}`,
@@ -142,20 +150,21 @@ async function monthlySummary(user, today) {
   const [year, month] = addMonths(`${today.slice(0, 7)}-01`, -1).split('-').map(Number);
   const range = monthRange(year, month);
   const before = previousPeriod(range, 'month', today);
-  const [entries, earlier, budgets, custom] = await Promise.all([
-    loadEntries(user, range),
-    loadEntries(user, { start: before.start, end: before.end }),
+  const [entries, earlier, together, budgets, custom] = await Promise.all([
+    loadEntries(user, { ...range, view: 'me' }),
+    loadEntries(user, { start: before.start, end: before.end, view: 'me' }),
+    sharedSpending(user, range),
     budgetStatus(user, today, toYmd(range.start).slice(0, 7)),
     customCategories(user.id),
   ]);
-  if (!entries.length) return null;
+  if (!entries.length && !together) return null;
   const money = n => formatMoney(n, user.currency, { decimals: 0 });
   const now = totals(entries);
   const kept = budgets.filter(b => b.percent <= 100).length;
   const largest = entries.filter(e => e.type === 'expense').sort((a, b) => b.homeTotal - a.homeTotal)[0];
   return [
     `🗓️ *${formatDay(range.start).split(' ').slice(1).join(' ')} in short*`,
-    `Spent: *${money(now.spent)}*${change(now.spent, totals(earlier).spent)}${now.income ? `\nReceived: ${money(now.income)}\n${now.net >= 0 ? `Kept: ${money(now.net)}` : `Short: ${money(-now.net)}`}` : ''}`,
+    `Spent: *${money(now.spent)}*${change(now.spent, totals(earlier).spent)}${now.income ? `\nReceived: ${money(now.income)}\n${now.net >= 0 ? `Kept: ${money(now.net)}` : `Short: ${money(-now.net)}`}` : ''}${together ? `\n👪 Household together: ${money(together)}` : ''}`,
     byCategory(entries).slice(0, 5).map(c => `${categoryEmoji(c.key, custom)} ${c.label}: ${money(c.total)} (${c.share}%)`).join('\n'),
     largest && `Biggest: ${largest.merchant}, ${money(largest.homeTotal)}`,
     budgets.length && `🎯 ${kept} of ${budgets.length} budgets kept`,
@@ -170,7 +179,7 @@ async function offerRecurring(user, today) {
   await queueNotice(user, {
     kind: 'bill',
     dedupeKey: `suggest:${found.key}`,
-    body: `🔁 *${found.merchant}* (${formatMoney(found.amount, found.currency)}) looks like a ${found.frequency} bill. Shall I keep track of it and remind you?`,
+    body: `🔁 *${found.merchant}* (${formatMoney(found.amount, found.currency)}) looks like a bill that comes ${rhythm(found)}. Shall I keep track of it and remind you?`,
     buttons: [
       { id: `suggest:yes:${found.key}`, title: '✅ Track it' },
       { id: `suggest:no:${found.key}`, title: 'No thanks' },

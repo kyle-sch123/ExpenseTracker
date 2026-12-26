@@ -12,7 +12,7 @@ import { addDays, addMonths, fromYmd, toYmd, todayIn } from '../utils/dates.js';
 import { fileTypeOf } from '../utils/fileType.js';
 import { MB, takeTurns } from '../utils/limiter.js';
 import { round2 } from '../utils/money.js';
-import { buildWhere, byDay, loadEntries, overview, priceHistory } from '../services/analytics.js';
+import { buildWhere, byDay, loadEntries, overview, priceHistory, upcomingJson } from '../services/analytics.js';
 import { budgetStatus, removeBudget, setBudget } from '../services/budgets.js';
 import { addCategory, listCategories, removeCategory } from '../services/categories.js';
 import { addDebt, deleteDebt, openDebts, settleDebt, splitEntry } from '../services/debts.js';
@@ -28,7 +28,7 @@ import { commitImport, previewCsv, previewTransactions } from '../services/impor
 import { extractStatement } from '../services/gemini.js';
 import {
   answerSuggestion, createRecurring, deleteRecurring, dueBetween, listRecurring, monthlyCost, ownRecurring,
-  skipRecurring, suggestRecurring, updateRecurring,
+  skipRecurring, suggestRecurring, toPay, updateRecurring,
 } from '../services/recurring.js';
 import { applyRuleToPast, deleteRule, learnRule, listRules } from '../services/rules.js';
 import { SLIP_TYPES, processSlip } from '../services/slips.js';
@@ -193,12 +193,13 @@ router.get('/filters', route(async req => {
   };
 }));
 
-const outcome = (req, { entry, duplicate, bill, alerts, learned }) => ({
+const outcome = (req, { entry, duplicate, bill, alerts, learned, shares }) => ({
   entry: entryJson(entry, req.user),
   alerts: (alerts || []).map(text => text.replace(/\*/g, '')), // written for WhatsApp, where * is bold
   ...(duplicate && { duplicate: entryJson(duplicate.entry, req.user) }),
   ...(bill && { bill: billJson(bill) }),
   ...(learned && { learned }),
+  ...(shares && { shares }),
 });
 
 // The dashboard names the category itself, so a learned rule must not overrule it.
@@ -316,10 +317,8 @@ router.get('/bills', route(async req => {
   return {
     bills: bills.map(b => ({ ...billJson(b), perMonth: monthlyCost(b), overdue: b.active && toYmd(b.nextDue) < now })),
     perMonth: round2(out.reduce((n, b) => n + monthlyCost(b), 0)),
-    upcoming: dueBetween(active, now, addDays(now, 62)).map(({ bill, date, overdue }) => ({
-      id: bill.id, merchant: bill.merchant, amount: bill.amount, homeAmount: bill.homeAmount, currency: bill.currency, type: bill.type, category: bill.category, date, overdue,
-    })),
-    suggestions: suggestions.map(({ entryIds, lastPaidAt, ...s }) => s),
+    upcoming: dueBetween(active, now, addDays(now, 62)).map(upcomingJson),
+    suggestions: suggestions.map(({ entryIds, lastPaidAt, anchorDay, ...s }) => s),
   };
 }));
 router.post('/bills', route(async (req, res) => { res.status(201); return billJson(await createRecurring(req.user, req.body || {})); }));
@@ -333,11 +332,11 @@ router.delete('/bills/:id', route(async req => { await deleteRecurring(req.user,
 router.post('/bills/:id/skip', route(async req => billJson(await skipRecurring(req.user, req.params.id))));
 router.post('/bills/:id/pay', route(async req => {
   const bill = await ownRecurring(req.user, req.params.id);
-  const { amount, date } = req.body || {};
+  const { amount, date, isPart } = req.body || {};
   return outcome(req, await createEntry(req.user, {
-    type: bill.type, amount: amount ?? bill.amount, currency: bill.currency, merchant: bill.merchant,
+    type: bill.type, amount: amount ?? toPay(bill), currency: bill.currency, merchant: bill.merchant,
     category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date,
-  }, { source: 'web', today: today(req), bill }));
+  }, { source: 'web', today: today(req), bill, ...(typeof isPart === 'boolean' && { isPart }) }));
 }));
 
 // ── Goals, debts, travel ─────────────────────────────────────────────────────

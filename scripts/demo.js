@@ -80,6 +80,8 @@ export async function seed(prisma, state) {
   for (const [merchant, amount, category, day, paymentMethod] of bills) {
     await createRecurring(user, { merchant, amount, category, paymentMethod, frequency: 'monthly', nextDue: addDays(addMonths(monthStart, -5), day - 1), anchorDay: day });
   }
+  await createRecurring(user, { merchant: 'Pool service', amount: 850, category: 'home', paymentMethod: 'EFT', frequency: 'monthly', interval: 3, nextDue: addDays(today, 16) });
+  await createRecurring(user, { merchant: 'School fees', amount: 4200, category: 'education', paymentMethod: 'EFT', frequency: 'monthly', nextDue: addDays(today, 2), remaining: 10 });
   await createRecurring(user, { type: 'income', merchant: 'Salary', amount: 38000, category: 'salary', nextDue: addDays(addMonths(monthStart, -5), 24), anchorDay: 25 });
 
   const everyday = [
@@ -112,6 +114,7 @@ export async function seed(prisma, state) {
   }
   await createEntry(user, { amount: 42.5, currency: 'USD', merchant: 'Apple', category: 'subscriptions', date: addDays(today, -4) }, { source: 'web', today });
   await createEntry(user, { amount: 8999, merchant: 'Incredible Connection', category: 'shopping', date: addDays(today, -9), warrantyUntil: addMonths(today, 11), returnBy: addDays(today, 5), note: 'Laptop for work', isBusiness: true, vatNumber: '4000111222' }, { source: 'photo', today });
+  await createEntry(user, { amount: 2000, merchant: 'School fees', category: 'education', paymentMethod: 'EFT', date: addDays(today, -1) }, { source: 'text', today });
   await createEntry(user, { amount: 640, merchant: 'Dr Naidoo', category: 'health', taxCategory: 'medical', date: addDays(today, -12) }, { source: 'pdf', today });
   await createEntry(user, { amount: 389.9, merchant: 'Spar', category: 'groceries', date: addDays(today, -1), reviewReasons: ['items-total', 'date'] }, { source: 'photo', today });
   await createEntry(user, { amount: 215, merchant: "Nando's", category: 'dining', date: addDays(today, -2) }, { source: 'text', today });

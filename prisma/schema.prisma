@@ -127,6 +127,7 @@ model Receipt {
   household       Household?    @relation(fields: [householdId], references: [id], onDelete: SetNull)
   recurringId     String?
   recurring       Recurring?    @relation(fields: [recurringId], references: [id], onDelete: SetNull)
+  billChange      Json? // what this payment changed on the bill, so it can be taken back
 
   @@index([date])
   @@index([category])
@@ -200,6 +201,8 @@ model Budget {
   category    String // category key, or "total"
   amount      Float // per month
   rollover    Boolean    @default(false)
+  carryFrom   String? // "YYYY-MM-DD": from when unused money moves on
+  carried     Float      @default(0) // what had moved on by then
   createdAt   DateTime   @default(now())
   updatedAt   DateTime   @updatedAt
 
@@ -219,8 +222,10 @@ model Recurring {
   category      String    @default("other")
   paymentMethod String?
   frequency     String    @default("monthly") // weekly | monthly | yearly
+  interval      Int       @default(1) // every 2 weeks, every 3 months, ...
   anchorDay     Int       @default(1) // day of month to keep after short months
   nextDue       DateTime
+  paidSoFar     Float     @default(0) // part payments towards the next due date
   autoLog       Boolean   @default(false) // log it on the day without asking
   remaining     Int? // payments left, for instalments
   active        Boolean   @default(true)
@@ -286,7 +291,6 @@ model Trip {
   isBusiness   Boolean  @default(true)
   odometerFrom Float?
   odometerTo   Float?
-  ratePerKm    Float
   createdAt    DateTime @default(now())
 
   @@index([userId, date])

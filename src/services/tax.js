@@ -32,7 +32,7 @@ export async function taxYearOverview(user, year) {
       vat: round2(business.reduce((n, e) => n + (e.tax || 0) * (e.fxRate || 1), 0)),
     },
     others: [...others].map(([key, list]) => ({ key, label: taxCategoryLabel(key), total: sum(list), count: list.length })),
-    travel: { km: book.businessKm, value: book.claimValue, hasOpening: Boolean(book.opening), hasClosing: Boolean(book.closing) },
+    travel: { km: book.businessKm, value: book.claimValue, isRateMissing: book.isRateMissing, hasOpening: Boolean(book.opening), hasClosing: Boolean(book.closing) },
     withoutSlip: entries.filter(e => !e.imageUrl).length,
     // Above this amount SARS wants a full tax invoice.
     withoutInvoice: business.filter(e => e.homeTotal > FULL_INVOICE_ABOVE && !(e.vatNumber && e.invoiceNumber)).length,

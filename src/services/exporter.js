@@ -177,8 +177,10 @@ async function exportEntries(user, format, period, filters = {}) {
     categorySheet(entries, user.currency),
   ];
   if (entries.some(e => e.items.length)) sheets.push(itemSheet(entries));
-  if (entries.some(e => e.isBusiness)) sheets.push(vatSheet(entries, user.currency));
-  if (entries.some(e => e.taxCategory)) sheets.push(taxSheet(entries, user.currency));
+  // Someone else in the household claims their own costs.
+  const own = entries.filter(e => e.userId === user.id);
+  if (own.some(e => e.isBusiness)) sheets.push(vatSheet(own, user.currency));
+  if (own.some(e => e.taxCategory)) sheets.push(taxSheet(own, user.currency));
   if (book.trips.length) sheets.push(tripSheet(book));
   if (book.readings.length) sheets.push(odometerSheet(book));
   return { count, filename: fileName(period.label, 'xlsx'), mimeType: MIME.xlsx, buffer: buildXlsx(sheets) };
