@@ -252,7 +252,8 @@ test('what is marked private while it is logged is never seen by the others', as
 
   const secrets = /\b(?:ring|flowers|lingerie|gift|dinner|perfume|necklace|earrings)\b|R (?:9.?000|300|800|350|600|700|410|420)\b/i;
   for (const text of ['recent 20', 'summary', 'search gift', 'search ring', 'how much on gifts this month', "what's my biggest expense", 'household', 'what did Sam spend this month']) {
-    assert.doesNotMatch((await say(text, partner)).replace(/"[^"]*"|Gifts & giving/g, ''), secrets, text);
+    // Without the words of their own question, and without the example in the household text.
+    assert.doesNotMatch((await say(text, partner)).replace(/"[^"]*"|Gifts & giving|\*gift 350 private\*/g, ''), secrets, text);
   }
   const { entries } = (await app.api(partner, 'GET', '/receipts?view=all')).data;
   assert.deepEqual(entries.map(e => e.merchant).sort(), ['Coffee', 'Taxi']);
