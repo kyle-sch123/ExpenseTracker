@@ -78,6 +78,7 @@ test('internal details stay on the server', async () => {
   assert.ok(!JSON.stringify(me).includes(user.dashboardToken));
   const data = await api('GET', '/me/data');
   assert.equal(data.entries.length, 1);
+  assert.match(data.entries[0].rawJson, /"merchant":"Checkers"/, 'what the AI read is personal data too');
   assert.ok(!JSON.stringify(data).includes(user.dashboardToken));
 });
 
@@ -180,7 +181,8 @@ test('uploading a slip, opening it and refusing other files', async () => {
   assert.equal(await (await fetch(url)).text(), 'photo');
   assert.equal((await app.api(user, 'POST', '/receipts/upload', Buffer.from('photo'), { 'Content-Type': 'image/jpeg' })).data.kind, 'same-file');
   assert.equal((await app.api(user, 'POST', '/receipts/upload', Buffer.from('MZ'), { 'Content-Type': 'application/x-msdownload' })).status, 415);
-  assert.equal((await app.api(user, 'POST', '/receipts/upload', Buffer.alloc(13 * 1024 * 1024), { 'Content-Type': 'image/jpeg' })).status, 413);
+  assert.equal((await app.api(user, 'POST', '/receipts/upload', Buffer.alloc(14 * 1024 * 1024 + 1), { 'Content-Type': 'image/jpeg' })).status, 413);
+  assert.equal((await app.api(user, 'POST', '/receipts/upload', Buffer.from('GIF89a'), { 'Content-Type': 'image/gif' })).status, 415);
   app.state.aiAnswers.push(slip({ document_type: 'other' }));
   assert.equal((await app.api(user, 'POST', '/receipts/upload', Buffer.from('cat'), { 'Content-Type': 'image/png' })).status, 422);
 });
@@ -281,6 +283,12 @@ test('importing 3 000 rows from the web', async () => {
   assert.equal(preview.rows.length, 3000);
   const { count, batchId } = await api('POST', '/import/commit', { rows: preview.rows });
   assert.equal(count, 3000);
+  // Exports read the entries in pages: none may be missing, doubled or out of order.
+  const csv = (await download({ format: 'csv', from: '2026-01-01', to: '2026-12-31' })).buffer.toString('utf8').trim().split(/\r?\n/).slice(1);
+  assert.equal(csv.length, 3000);
+  assert.equal(new Set(csv.map(line => line.match(/NUMBER (\d+)/i)[1])).size, 3000);
+  const dates = csv.map(line => line.match(/\d{4}-\d\d-\d\d/)[0]);
+  assert.deepEqual(dates, [...dates].sort());
   assert.equal((await api('DELETE', `/batches/${batchId}`)).removed, 3000);
 });
 
@@ -325,6 +333,23 @@ test('PDF and zip downloads', async () => {
   assert.match(slipName, /Checkers 50\.03\.jpg$/);
   assert.equal(strFromU8(parts[slipName]), 'the photo');
   assert.ok(Object.keys(parts).some(n => n.endsWith('.xlsx')));
+});
+
+test('an archive of many slips is complete, and one that is too long is refused', async () => {
+  const add = count => app.prisma.receipt.createMany({ data: Array.from({ length: count }, (_, i) => {
+    app.state.files.set(`many-${i}.jpg`, { body: Buffer.alloc(200_000, i), type: 'image/jpeg' });
+    return { userId: user.id, merchant: 'Shop', date: new Date(day(0)), total: 5, homeTotal: 5, category: 'other', imageUrl: `many-${i}.jpg` };
+  }) });
+  await add(40);
+  const slips = Object.entries(unzipSync(new Uint8Array((await download({ format: 'zip' })).buffer))).filter(([name]) => name.startsWith('slips/'));
+  assert.equal(slips.length, 40);
+  assert.equal(new Set(slips.map(([, bytes]) => bytes[0])).size, 40);
+  assert.ok(slips.every(([, bytes]) => bytes.length === 200_000));
+
+  await app.prisma.receipt.createMany({ data: Array.from({ length: 1500 }, () => ({ userId: user.id, merchant: 'Shop', date: new Date(day(0)), total: 5, homeTotal: 5, category: 'other', imageUrl: 'many-0.jpg' })) });
+  const refused = await download({ format: 'zip' });
+  assert.equal(refused.status, 413);
+  assert.match(refused.buffer.toString(), /more than 1.500 slips\. Please choose a shorter period/);
 });
 
 test('a download link works once and only for a minute', async t => {

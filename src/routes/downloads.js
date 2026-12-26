@@ -34,7 +34,7 @@ router.get('/:ticket', async (req, res, next) => {
       : await buildExport(job.user, job.format, job.period, job.filters);
     res.type(file.mimeType).attachment(file.filename).send(file.buffer);
   } catch (err) {
-    if (!res.headersSent && err.code === 'EMPTY') { res.status(404).type('text/plain').send(err.message); return; }
+    if (!res.headersSent && ['EMPTY', 'TOO_MANY'].includes(err.code)) { res.status(err.status).type('text/plain').send(err.message); return; }
     next(err);
   }
 });

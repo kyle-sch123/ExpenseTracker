@@ -13,7 +13,7 @@ import { previewTransactions } from './importer.js';
 import { deleteFiles, saveFile } from './storage.js';
 
 export const SLIP_TYPES = new Set([
-  'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'image/gif', 'application/pdf',
+  'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'application/pdf', // what Gemini can read
 ]);
 
 // Reasons that say nothing about the slip itself.

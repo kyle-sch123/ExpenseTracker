@@ -8,6 +8,7 @@ import {
 } from '../src/utils/dates.js';
 import { formatMoney, parseNumber, round2 } from '../src/utils/money.js';
 import { decodeText, parseCsv, toCsv } from '../src/utils/csv.js';
+import { createLimiter } from '../src/utils/limiter.js';
 
 const TODAY = '2026-12-26'; // a Saturday
 
@@ -132,4 +133,27 @@ test('files in old encodings', () => {
   assert.equal(decodeText(Buffer.from('Café R5', 'utf8')), 'Café R5');
   assert.equal(decodeText(Buffer.from('Café R5', 'latin1')), 'Café R5');
   assert.equal(decodeText(Buffer.from('\ufeffCafé', 'utf16le')).replace(/^\ufeff/, ''), 'Café');
+});
+
+// ── Taking turns ─────────────────────────────────────────────────────────────
+
+test('big jobs take turns, small ones run side by side', async () => {
+  const takeTurns = createLimiter(10);
+  const log = [];
+  let busy = 0;
+  let most = 0;
+  const job = (name, weight) => takeTurns(weight, async () => {
+    busy += weight;
+    most = Math.max(most, busy);
+    log.push(name);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    busy -= weight;
+    return name;
+  });
+  const results = await Promise.all([job('a', 4), job('b', 4), job('c', 4), job('huge', 50), job('d', 1)]);
+  assert.deepEqual(results, ['a', 'b', 'c', 'huge', 'd']);
+  assert.deepEqual(log, ['a', 'b', 'c', 'huge', 'd'], 'nobody is overtaken');
+  assert.equal(most, 50, 'the huge one ran alone');
+  await assert.rejects(takeTurns(10, async () => { throw new Error('failed'); }), /failed/);
+  assert.equal(await job('after', 10), 'after', 'a failure frees its place');
 });

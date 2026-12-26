@@ -4,8 +4,9 @@
 // bot answers with one message wherever it can, and counts what it sends.
 
 import prisma from '../db.js';
-import { settings } from '../config/settings.js';
+import { MAX_FILE_MB, settings } from '../config/settings.js';
 import { todayIn } from '../utils/dates.js';
+import { MB, takeTurns } from '../utils/limiter.js';
 
 const LIMITS = { text: 4096, body: 1024, button: 20, rowTitle: 24, rowDescription: 72, listButton: 20 };
 const TIMEOUT_MS = 30_000;
@@ -142,17 +143,22 @@ export async function showTyping(messageId) {
   }).catch(err => console.warn('[WhatsApp] Typing indicator failed:', err.message));
 }
 
-/** Download a photo, voice note or document someone sent. */
-export async function downloadMedia(mediaId) {
+/**
+ * Download a photo, voice note or document someone sent, and work on it. Big
+ * files wait for each other, so they never fill up the memory together.
+ */
+export async function withMedia(mediaId, work) {
   const { url, mime_type: mimeType, file_size: size } = await graph(mediaId);
-  if (size > 20 * 1024 * 1024) throw Object.assign(new Error('File too large'), { code: 'TOO_LARGE' });
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${process.env.WHATSAPP_TOKEN}` },
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+  if (size > MAX_FILE_MB * MB) throw Object.assign(new Error('File too large'), { code: 'TOO_LARGE' });
+  return takeTurns(size || MB, async () => {
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${process.env.WHATSAPP_TOKEN}` },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`Media download failed with ${res.status}`);
+    return work({
+      buffer: Buffer.from(await res.arrayBuffer()),
+      mimeType: (mimeType || res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim(),
+    });
   });
-  if (!res.ok) throw new Error(`Media download failed with ${res.status}`);
-  return {
-    buffer: Buffer.from(await res.arrayBuffer()),
-    mimeType: (mimeType || res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim(),
-  };
 }

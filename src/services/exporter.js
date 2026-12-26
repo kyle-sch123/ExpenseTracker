@@ -6,6 +6,7 @@ import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import { addDays, formatDay, toYmd, todayIn } from '../utils/dates.js';
 import { toCsv } from '../utils/csv.js';
+import { MB, takeTurns } from '../utils/limiter.js';
 import { buildXlsx } from '../utils/xlsx.js';
 import { categoryLabel } from '../config/categories.js';
 import { FULL_INVOICE_ABOVE, taxCategoryLabel } from '../config/tax.js';
@@ -15,6 +16,8 @@ import { readFile } from './storage.js';
 
 const MAX_ENTRIES = 20_000;
 const MAX_SLIPS = 1500;
+const PAGE = 1000;
+const WEIGHT = 8 * MB; // two exports at a time
 
 export const MIME = {
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -24,15 +27,27 @@ export const MIME = {
   json: 'application/json',
 };
 
+const nothing = message => new UserError(message, { status: 404, code: 'EMPTY' });
+const tooMany = (max, what) => new UserError(`That is more than ${max.toLocaleString('en-ZA')} ${what}. Please choose a shorter period.`, { status: 413, code: 'TOO_MANY' });
+
+/** Entries, oldest first. Read in pages: one big answer takes several times as much memory. */
+async function loadInPages(query) {
+  const entries = [];
+  for (;;) {
+    const page = await prisma.receipt.findMany({
+      ...query, orderBy: [{ date: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }], skip: entries.length, take: PAGE,
+    });
+    entries.push(...page);
+    if (page.length < PAGE) return entries;
+  }
+}
+
 async function loadForExport(user, filters) {
-  const entries = await prisma.receipt.findMany({
-    where: buildWhere(user, filters),
-    include: { items: true, user: { select: { name: true, phone: true } } },
-    orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
-    take: MAX_ENTRIES,
-  });
-  if (!entries.length) throw new UserError('There is nothing to export for that period.', { status: 404, code: 'EMPTY' });
-  return entries;
+  const where = buildWhere(user, filters);
+  const count = await prisma.receipt.count({ where });
+  if (!count) throw nothing('There is nothing to export for that period.');
+  if (count > MAX_ENTRIES) throw tooMany(MAX_ENTRIES, 'entries');
+  return loadInPages({ where, include: { items: true, user: { select: { name: true } } } });
 }
 
 const homeVat = e => (e.tax === null ? null : round2(e.tax * (e.fxRate || 1)));
@@ -137,7 +152,11 @@ const fileName = (label, extension) => `expenses-${label.toLowerCase().replace(/
  * @param {'xlsx'|'csv'|'pdf'} format
  * @param {{ start: Date, end: Date, label: string, kind?: string }} period
  */
-export async function buildExport(user, format, period, filters = {}) {
+export function buildExport(user, format, period, filters) {
+  return takeTurns(WEIGHT, () => exportEntries(user, format, period, filters));
+}
+
+async function exportEntries(user, format, period, filters = {}) {
   const range = { start: period.start, end: period.end };
   const entries = await loadForExport(user, { ...filters, ...range });
   const count = entries.length;
@@ -164,7 +183,7 @@ export async function buildExport(user, format, period, filters = {}) {
 /** Only the travel logbook, as Excel. */
 export async function buildLogbook(user, period) {
   const book = await logbook(user, period);
-  if (!book.trips.length && !book.readings.length) throw new UserError('There are no trips in that period.', { status: 404, code: 'EMPTY' });
+  if (!book.trips.length && !book.readings.length) throw nothing('There are no trips in that period.');
   return {
     count: book.trips.length, filename: `travel-logbook-${period.label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.xlsx`,
     mimeType: MIME.xlsx, buffer: buildXlsx([tripSheet(book), odometerSheet(book)]),
@@ -292,13 +311,26 @@ async function buildPdf(user, entries, period, book) {
 
 const safeName = text => plain(text).replace(/[^\p{L}\d .,'&+_()-]+/gu, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 60) || 'slip';
 
+/** Wait until a slow download has caught up, or was broken off. */
+const roomFor = response => new Promise(resolve => {
+  const done = () => { response.off('drain', done); response.off('close', done); resolve(); };
+  response.on('drain', done);
+  response.on('close', done);
+});
+
 /**
  * Stream a zip with every slip and the Excel file. Slips are fetched one at a
  * time, because the free server has little memory.
  */
 export async function streamZip(user, period, filters, response) {
+  const slips = await prisma.receipt.findMany({
+    where: { AND: [buildWhere(user, { ...filters, start: period.start, end: period.end }), { imageUrl: { not: null } }] },
+    select: { date: true, merchant: true, total: true, imageUrl: true },
+    orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
+    take: MAX_SLIPS + 1,
+  });
+  if (slips.length > MAX_SLIPS) throw tooMany(MAX_SLIPS, 'slips');
   const book = await buildExport(user, 'xlsx', period, filters);
-  const slips = (await loadForExport(user, { ...filters, start: period.start, end: period.end })).filter(e => e.imageUrl).slice(0, MAX_SLIPS);
   response.setHeader('Content-Type', MIME.zip);
   response.setHeader('Content-Disposition', `attachment; filename="${fileName(period.label, 'zip')}"`);
 
@@ -325,16 +357,20 @@ export async function streamZip(user, period, filters, response) {
     for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base} (${n}).${extension}`;
     used.add(name.toLowerCase());
     add(name, buffer);
-    if (response.writableNeedDrain) await new Promise(resolve => { response.once('drain', resolve); response.once('close', resolve); });
+    if (response.writableNeedDrain) await roomFor(response);
   }
   zip.end();
 }
 
 /** Everything stored about someone, for "my data" (POPIA section 23). */
-export async function buildPersonalData(user) {
+export function buildPersonalData(user) {
+  return takeTurns(WEIGHT, () => collectPersonalData(user));
+}
+
+async function collectPersonalData(user) {
   const where = { userId: user.id };
   const [entries, budgets, bills, goals, debts, trips, odometer, categories, rules] = await Promise.all([
-    prisma.receipt.findMany({ where, include: { items: true }, orderBy: { date: 'asc' } }),
+    loadInPages({ where, include: { items: true }, omit: { rawJson: false } }),
     prisma.budget.findMany({ where }), prisma.recurring.findMany({ where }),
     prisma.goal.findMany({ where, include: { entries: true } }), prisma.debt.findMany({ where }),
     prisma.trip.findMany({ where }), prisma.odometer.findMany({ where }),

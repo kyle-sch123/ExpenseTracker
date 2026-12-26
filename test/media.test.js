@@ -220,6 +220,12 @@ test('files we cannot read are explained', async () => {
   assert.match(empty.text, /empty/);
 });
 
+test('a file that is too big is refused before it is downloaded', async () => {
+  const [answer] = await document([], Buffer.alloc(14 * 1024 * 1024 + 1), 'scan.pdf', 'application/pdf');
+  assert.match(answer.text, /too big for me\. The limit is 14 MB/);
+  assert.equal(app.state.aiRequests.length, 0);
+});
+
 test('voice: an expense, with what was heard', async () => {
   const [answer] = await voice(heard({
     transcript: 'I paid 85 rand for lunch at Nandos',

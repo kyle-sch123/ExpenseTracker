@@ -3,12 +3,13 @@
 import express, { Router } from 'express';
 import prisma from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
-import { settings } from '../config/settings.js';
+import { MAX_FILE_MB, settings } from '../config/settings.js';
 import { TAX_CATEGORIES } from '../config/tax.js';
 import { PAYMENT_METHODS } from '../bot/quickAdd.js';
 import { UserError } from '../utils/errors.js';
 import { decodeText } from '../utils/csv.js';
 import { addDays, addMonths, fromYmd, taxYearOf, toYmd, todayIn } from '../utils/dates.js';
+import { MB, takeTurns } from '../utils/limiter.js';
 import { round2 } from '../utils/money.js';
 import { buildWhere, byDay, loadEntries, overview, priceHistory } from '../services/analytics.js';
 import { budgetStatus, removeBudget, setBudget } from '../services/budgets.js';
@@ -38,7 +39,14 @@ import { createTicket } from './downloads.js';
 import { billJson, entryJson, readFilters, readPage, readPeriod, route } from './helpers.js';
 
 const router = Router();
-const upload = express.raw({ type: () => true, limit: '12mb' });
+const readFile = express.raw({ type: () => true, limit: MAX_FILE_MB * MB });
+
+/** A route that receives a file. Big ones wait for each other before they are read. */
+const withUpload = handler => (req, res, next) => takeTurns(Number(req.get('content-length')) || MAX_FILE_MB * MB, async () => {
+  const problem = await new Promise(resolve => { readFile(req, res, resolve); });
+  if (problem) next(problem);
+  else await route(handler)(req, res, next);
+});
 
 router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 router.use(requireAuth);
@@ -60,7 +68,7 @@ async function profile(user) {
     taxCategories: TAX_CATEGORIES,
     household: household && householdJson(household, user),
     review,
-    limits: { slipsPerDay: settings.receiptsPerDay },
+    limits: { slipsPerDay: settings.receiptsPerDay, fileMb: MAX_FILE_MB },
   };
 }
 
@@ -198,7 +206,7 @@ router.post('/receipts', route(async (req, res) => {
   return outcome(req, result);
 }));
 
-router.post('/receipts/upload', upload, route(async (req, res) => {
+router.post('/receipts/upload', withUpload(async (req, res) => {
   const mimeType = (req.get('content-type') || '').split(';')[0].trim().toLowerCase();
   if (!SLIP_TYPES.has(mimeType)) throw new UserError('Please choose a photo or a PDF.', { status: 415 });
   if (!Buffer.isBuffer(req.body) || !req.body.length) throw new UserError('That file is empty.');
@@ -409,7 +417,7 @@ router.delete('/household/members/:id', route(async req => { await removeMember(
 
 // ── Import and export ────────────────────────────────────────────────────────
 
-router.post('/import/preview', upload, route(async req => {
+router.post('/import/preview', withUpload(async req => {
   if (!Buffer.isBuffer(req.body) || !req.body.length) throw new UserError('That file is empty.');
   const type = (req.get('content-type') || '').split(';')[0].trim();
   if (type === 'application/pdf') {

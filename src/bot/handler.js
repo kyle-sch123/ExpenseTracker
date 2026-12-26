@@ -3,7 +3,7 @@
 // The cheap and certain readings come first: an open question, a command, a
 // correction, a typed expense. Only what none of them understands goes to AI.
 
-import { settings } from '../config/settings.js';
+import { MAX_FILE_MB, settings } from '../config/settings.js';
 import { decodeText } from '../utils/csv.js';
 import { UserError } from '../utils/errors.js';
 import { interpretText, interpretVoice } from '../services/gemini.js';
@@ -11,7 +11,7 @@ import { previewCsv } from '../services/importer.js';
 import { answerQuestion, parseQuestion, queryFromAi } from '../services/questions.js';
 import { SLIP_TYPES, processSlip } from '../services/slips.js';
 import { checkDailyLimit, isAdmin } from '../services/userService.js';
-import { downloadMedia } from '../services/whatsapp.js';
+import { withMedia } from '../services/whatsapp.js';
 import { runAdminCommand } from './admin.js';
 import { runCommand } from './commands.js';
 import { createContext } from './context.js';
@@ -39,7 +39,7 @@ function explain(err) {
   if (err instanceof UserError) return `⚠️ ${err.message}`;
   switch (err.code) {
     case 'NOT_A_RECEIPT': return "🤔 That doesn't look like a slip or invoice. Send a photo that shows the whole slip, or type it, like *lunch 120*.";
-    case 'TOO_LARGE': return '📦 That file is too big for me. The limit is 20 MB.';
+    case 'TOO_LARGE': return `📦 That file is too big for me. The limit is ${MAX_FILE_MB} MB.`;
     case 'QUOTA_EXCEEDED':
     case 'NOT_CONFIGURED':
     case 'AI_ERROR': return "⏳ I can't read that right now. Short messages like *coffee 45* always work, or try again later.";
@@ -137,8 +137,9 @@ async function handleSlip(ctx, media, source) {
   const { allowed, limit } = await checkDailyLimit(ctx.user, 'slip');
   if (!allowed) { await ctx.reply(`📷 That's ${limit} slips today, which is the most I can read in a day. Please send the rest tomorrow, or type them.`); return; }
   ctx.typing();
-  const file = await downloadMedia(media.id);
-  const result = await processSlip(ctx.user, { ...file, caption: media.caption?.trim(), source, today: ctx.today });
+  const result = await withMedia(media.id, file => processSlip(ctx.user, {
+    ...file, caption: media.caption?.trim(), source, today: ctx.today,
+  }));
   if (result.kind === 'statement') await offerImport(ctx, result.preview);
   else await replyWithSlip(ctx, result);
 }
@@ -148,8 +149,7 @@ async function handleDocument(ctx, doc) {
   const type = (doc?.mime_type || '').split(';')[0].trim();
   if (/\.csv$/i.test(name) || /csv|comma-separated/i.test(type)) {
     ctx.typing();
-    const { buffer } = await downloadMedia(doc.id);
-    await offerImport(ctx, await previewCsv(ctx.user, decodeText(buffer)));
+    await offerImport(ctx, await withMedia(doc.id, ({ buffer }) => previewCsv(ctx.user, decodeText(buffer))));
   } else if (SLIP_TYPES.has(type)) {
     await handleSlip(ctx, doc, type === 'application/pdf' ? 'pdf' : 'photo');
   } else if (/\.(?:xlsx?|ofx|qif)$/i.test(name)) {
@@ -163,10 +163,9 @@ async function handleVoice(ctx, audio) {
   const { allowed } = await checkDailyLimit(ctx.user, 'message');
   if (!allowed) { await ctx.reply(`🎙️ I can listen to ${settings.aiMessagesPerDay} voice notes a day, and that's the limit for today. Typing still works.`); return; }
   ctx.typing();
-  const { buffer, mimeType } = await downloadMedia(audio.id);
-  const heard = await interpretVoice({
+  const heard = await withMedia(audio.id, ({ buffer, mimeType }) => interpretVoice({
     base64: buffer.toString('base64'), mimeType, today: ctx.today, currency: ctx.user.currency, custom: ctx.custom,
-  });
+  }));
   if (!heard.transcript && !heard.entries.length && !heard.query) {
     await ctx.reply("🎙️ I couldn't make out what you said. Please try again, a bit closer to the phone.");
     return;

@@ -6,6 +6,9 @@ const int = (value, fallback) => {
 };
 const trimSlash = url => url.replace(/\/+$/, '');
 
+/** Gemini takes requests of up to 20 MB, and a file grows by a third on the way there. */
+export const MAX_FILE_MB = 14;
+
 export const settings = {
   /** Public address of this service. Render provides one when APP_URL is not set. */
   get appUrl() {

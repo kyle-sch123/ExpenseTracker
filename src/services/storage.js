@@ -8,7 +8,7 @@ const BUCKET = 'receipts';
 const LINK_SECONDS = 600;
 const EXTENSIONS = {
   'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic',
-  'image/heif': 'heif', 'image/gif': 'gif', 'application/pdf': 'pdf',
+  'image/heif': 'heif', 'application/pdf': 'pdf',
 };
 
 let client;
