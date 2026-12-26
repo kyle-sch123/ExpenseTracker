@@ -11,6 +11,7 @@ import { addDays, diffDays, fromYmd, isYmd, toYmd, todayIn } from '../utils/date
 import { builtInCategory, isIncomeCategory } from '../config/categories.js';
 import { findMerchant, findMerchantByStart, merchantKey, normalizeMerchant } from '../config/merchants.js';
 import { matchCategory } from '../bot/quickAdd.js';
+import { ownAccounts } from './accounts.js';
 import { customCategories } from './categories.js';
 import { checkRoom, maskCards, wholeSlip } from './expenses.js';
 import { matchPayments } from './recurring.js';
@@ -71,6 +72,42 @@ function fullDescription(texts) {
 
 const OWN_TRANSFER = /\b(?:transfer (?:to|from) (?:own|savings|cheque|current|credit card)|inter[- ]?account|own account)\b/i;
 const REFUND = /\b(?:refund|reversal|reversed|returned|chargeback)\b/i;
+
+// Money that only moves to or from another account of theirs, by what banks call it.
+const MOVES = [
+  ['cash', /\b(?:atm|autobank|cash ?(?:withdrawal|wdl|w\/d|deposit|dep))\b/i],
+  ['card', /\bcredit card\b/i],
+  ['savings', /\b(?:savings?|money ?market|notice deposit|fixed deposit|tax[- ]free)\b/i],
+  ['loan', /\b(?:home|vehicle|car|personal|student) loan\b/i],
+  ['bank', /\b(?:cheque|current|transact(?:ion|ional)?) ?acc(?:ount)?\b|\btransfer (?:to|from) (?:cheque|current)\b/i],
+];
+const NO_MOVE = /\b(?:fees?|charges?|interest|purchase|pos)\b/i;
+
+/** The account of theirs on the other side of a bank line, or null when it is a payment like any other. */
+function otherAccount(accounts, account, { description, category }) {
+  if (category === 'fees' || NO_MOVE.test(description)) return null;
+  const others = accounts.filter(a => a.id !== account?.id);
+  const text = ` ${normalizeMerchant(description)} `;
+  const named = OWN_TRANSFER.test(description) && others.find(a => text.includes(` ${normalizeMerchant(a.name)} `));
+  return named || MOVES.map(([kind, words]) => words.test(description) && others.find(a => a.kind === kind)).find(Boolean) || null;
+}
+
+/** A transfer someone told us about already, or that came in with the statement of the other account. */
+async function markKnownMoves(user, rows) {
+  const moves = rows.filter(r => r.moveWith);
+  if (!moves.length) return;
+  const days = moves.map(r => r.date).sort();
+  const known = await prisma.transfer.findMany({
+    where: { userId: user.id, date: { gte: fromYmd(addDays(days[0], -POSTING_DELAY_DAYS)), lte: fromYmd(addDays(days[days.length - 1], POSTING_DELAY_DAYS)) } },
+  });
+  for (const row of moves) {
+    const at = known.findIndex(t => t.amount === Math.abs(row.amount) && Math.abs(diffDays(toYmd(t.date), row.date)) <= POSTING_DELAY_DAYS
+      && row.moveWith === (row.type === 'income' ? t.fromId : t.toId));
+    if (at === -1) continue;
+    const [match] = known.splice(at, 1);
+    row.duplicateOf = { id: match.id, merchant: match.note || 'Transfer', date: toYmd(match.date) };
+  }
+}
 
 /** Guess a category for a bank line. `hint` is what the bank itself calls it. */
 function categorise(description, merchant, income, custom, rules, hint) {
@@ -148,55 +185,72 @@ async function markDuplicates(user, rows) {
 
 // ── Preview ──────────────────────────────────────────────────────────────────
 
-async function buildPreview(user, lines, { unreadable = 0, flipSigns = false } = {}) {
+/** The account a statement belongs to: the one they say, or their main one. */
+const statementAccount = (accounts, accountId) => accounts.find(a => (accountId ? a.id === accountId : a.isMain)) || null;
+
+async function buildPreview(user, lines, { unreadable = 0, flipSigns = false, accountId, accounts } = {}) {
   const [custom, rules] = await Promise.all([
     customCategories(user.id),
     prisma.merchantRule.findMany({ where: { userId: user.id } }).then(list => new Map(list.map(r => [r.match, r.category]))),
   ]);
+  const account = statementAccount(accounts, accountId);
   const lastDay = addDays(todayIn(user.timezone), 1);
   // Without their own rate, amounts in another currency would be read as rand.
   const usable = lines.filter(l => l.date <= lastDay && (!l.currency || l.currency === user.currency));
   const rows = usable.map(line => toRow(line, custom, rules));
   await markDuplicates(user, rows);
-  for (const row of rows) row.include = !row.duplicateOf && !OWN_TRANSFER.test(row.description);
-  const sum = type => round2(rows.filter(r => r.type === type && r.include).reduce((n, r) => n + r.amount, 0));
+  for (const row of rows) {
+    const other = !row.duplicateOf && otherAccount(accounts, account, row);
+    if (other) Object.assign(row, { moveWith: other.id, moveName: other.name });
+  }
+  await markKnownMoves(user, rows);
+  for (const row of rows) row.include = !row.duplicateOf && (Boolean(row.moveWith) || !OWN_TRANSFER.test(row.description));
+  const sum = type => round2(rows.filter(r => r.type === type && r.include && !r.moveWith).reduce((n, r) => n + r.amount, 0));
   return {
     rows, skipped: lines.length - usable.length + unreadable, duplicates: rows.filter(r => r.duplicateOf).length,
-    spent: sum('expense'), received: sum('income'), flipSigns,
+    spent: sum('expense'), received: sum('income'), flipSigns, accountId: account?.id || null,
   };
 }
 
 /**
  * Read a CSV without saving anything.
- * @param {{ flipSigns?: boolean }} options - for exports where spending is positive
+ * @param {{ flipSigns?: boolean, accountId?: string }} options - `flipSigns` is for exports where
+ *   spending is positive; `accountId` says whose statement it is
  */
-export async function previewCsv(user, text, { flipSigns } = {}) {
+export async function previewCsv(user, text, { flipSigns, accountId } = {}) {
+  const accounts = await ownAccounts(user);
+  // Without one minus in the file, the reader takes the amounts for spending. On a savings account they are deposits.
+  if (statementAccount(accounts, accountId)?.kind === 'savings') flipSigns ??= false;
   const { lines, ...rest } = readBankCsv(text, { today: todayIn(user.timezone), flipSigns });
-  return buildPreview(user, lines, rest);
+  return buildPreview(user, lines, { ...rest, accountId, accounts });
 }
 
 /** The same preview for transactions Gemini read from a PDF statement. */
-export function previewTransactions(user, transactions) {
+export async function previewTransactions(user, transactions, { accountId } = {}) {
   const lines = (transactions || []).slice(0, MAX_ROWS).map(t => {
     const amount = Math.abs(Number(t.amount) || 0);
     return { date: readDate(t.date), amount: t.direction === 'in' ? amount : -amount, texts: [String(t.description || '').slice(0, 300)], category: t.category };
   });
   const usable = lines.filter(l => l.date && l.amount);
-  return buildPreview(user, usable, { unreadable: lines.length - usable.length });
+  return buildPreview(user, usable, { unreadable: lines.length - usable.length, accountId, accounts: await ownAccounts(user) });
 }
 
 /**
  * Save the chosen rows. They can be removed again together with the batch id.
- * @returns {Promise<{ batchId: string, count: number, bills: string[] }>} `bills` were paid by one of the rows
+ * @returns {Promise<{ batchId: string, count: number, moved: number, bills: string[] }>}
+ *   `moved` counts transfers between their own accounts; `bills` were paid by one of the rows
  */
-export async function commitImport(user, rows, { isPrivate = false } = {}) {
+export async function commitImport(user, rows, { isPrivate = false, accountId } = {}) {
   if (!Array.isArray(rows) || !rows.length) throw new UserError('Choose at least one row to import.');
   if (rows.length > MAX_ROWS) throw new UserError(`Please import at most ${MAX_ROWS} rows at a time.`);
   await checkRoom(user, rows.length);
   const text = (value, max) => maskCards(String(value || '').slice(0, 500)).trim().slice(0, max);
-  const custom = new Set((await customCategories(user.id)).map(c => c.name));
+  const [categories, accounts] = await Promise.all([customCategories(user.id), ownAccounts(user)]);
+  const custom = new Set(categories.map(c => c.name));
+  const account = statementAccount(accounts, accountId);
   const batchId = `import-${nanoid(12)}`;
-  const data = rows.map((row, i) => {
+  const transfers = [];
+  const data = rows.flatMap((row, i) => {
     const r = row || {};
     const type = r.type === 'income' ? 'income' : 'expense';
     const amount = round2(Number(r.amount));
@@ -206,14 +260,20 @@ export async function commitImport(user, rows, { isPrivate = false } = {}) {
     const valid = custom.has(r.category) ? type === 'expense' : Boolean(builtInCategory(r.category)) && isIncomeCategory(r.category) === (type === 'income');
     const merchant = text(r.merchant, 120) || 'Bank transaction';
     const description = text(r.description, 200);
+    const other = r.moveWith && r.moveWith !== account?.id && accounts.find(a => a.id === r.moveWith);
+    if (other) {
+      const [from, to] = type === 'income' ? [other, account] : [account, other];
+      transfers.push({ userId: user.id, fromId: from?.id || null, toId: to?.id || null, amount: Math.abs(amount), date: fromYmd(r.date), note: description || merchant, batchId });
+      return [];
+    }
     return {
       type, source: 'import', merchant, date: fromYmd(r.date), total: amount, homeTotal: amount, currency: user.currency,
       category: valid ? r.category : (type === 'income' ? 'other-income' : 'other'),
       note: description && merchantKey(description) !== merchantKey(merchant) ? description : null,
-      userId: user.id, householdId: isPrivate ? null : user.householdId, batchId,
+      userId: user.id, householdId: isPrivate ? null : user.householdId, batchId, accountId: account?.id || null,
     };
   });
   const { updates, names } = await matchPayments(user, data);
-  const [{ count }] = await prisma.$transaction([prisma.receipt.createMany({ data }), ...updates]);
-  return { batchId, count, bills: names };
+  const [{ count }, { count: moved }] = await prisma.$transaction([prisma.receipt.createMany({ data }), prisma.transfer.createMany({ data: transfers }), ...updates]);
+  return { batchId, count, moved, bills: names };
 }

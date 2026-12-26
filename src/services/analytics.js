@@ -46,7 +46,7 @@ const like = text => ({ contains: String(text).replace(/[\\%_]/g, '\\$&'), mode:
 /** Filters shared by the dashboard, the exports and chat questions. */
 export function buildWhere(user, filters = {}) {
   const {
-    start, end, view, type, category, merchant, item, search, paymentMethod, tag, business, review, member, source, taxCategory, slip, invoice,
+    start, end, view, type, category, merchant, item, search, paymentMethod, tag, business, review, member, source, taxCategory, slip, invoice, account,
   } = filters;
   const and = [visibleTo(user, view)];
   if (start || end) and.push({ date: { ...(start && { gte: start }), ...(end && { lt: end }) } });
@@ -58,6 +58,7 @@ export function buildWhere(user, filters = {}) {
   if (review) and.push({ needsReview: true, userId: user.id });
   if (member) and.push({ userId: member });
   if (source) and.push({ source });
+  if (account) and.push({ accountId: account, userId: user.id });
   if (taxCategory) and.push({ taxCategory: taxCategory === 'any' ? { not: null } : taxCategory });
   if (slip !== undefined) and.push({ imageUrl: slip ? { not: null } : null });
   if (invoice !== undefined) and.push(invoice ? { NOT: WITHOUT_INVOICE } : WITHOUT_INVOICE);

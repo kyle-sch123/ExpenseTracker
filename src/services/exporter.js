@@ -387,13 +387,14 @@ export function buildPersonalData(user) {
 
 async function collectPersonalData(user) {
   const where = { userId: user.id };
-  const [entries, budgets, bills, goals, debts, trips, odometer, categories, rules] = await Promise.all([
+  const [entries, budgets, bills, goals, debts, trips, odometer, categories, rules, accounts, transfers] = await Promise.all([
     loadInPages({ where, include: { items: true }, omit: { rawJson: false } }),
     prisma.budget.findMany({ where }), prisma.recurring.findMany({ where }),
     prisma.goal.findMany({ where, include: { entries: true } }), prisma.debt.findMany({ where }),
     prisma.trip.findMany({ where }), prisma.odometer.findMany({ where }),
     prisma.category.findMany({ where }), prisma.merchantRule.findMany({ where }),
+    prisma.account.findMany({ where }), prisma.transfer.findMany({ where }),
   ]);
   const { dashboardToken, ...profile } = user;
-  return { exportedAt: new Date().toISOString(), profile, entries, budgets, bills, goals, debts, trips, odometer, categories, rules };
+  return { exportedAt: new Date().toISOString(), profile, entries, budgets, bills, goals, debts, trips, odometer, categories, rules, accounts, transfers };
 }

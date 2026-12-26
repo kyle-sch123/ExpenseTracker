@@ -20,7 +20,7 @@ const WORTH_DIVIDING = 0.1;
 
 // What holds for the whole slip, and so for each of its parts.
 const COMMON = [
-  'type', 'source', 'merchant', 'merchantAddress', 'date', 'time', 'currency', 'fxRate', 'paymentMethod', 'tags', 'vatNumber',
+  'type', 'source', 'merchant', 'merchantAddress', 'date', 'time', 'currency', 'fxRate', 'paymentMethod', 'accountId', 'tags', 'vatNumber',
   'invoiceNumber', 'imageUrl', 'fileType', 'fileHash', 'batchId', 'userId', 'householdId', 'recurringId',
 ];
 

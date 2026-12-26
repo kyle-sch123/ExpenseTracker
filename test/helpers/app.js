@@ -10,11 +10,25 @@ const SECRET = 'app-secret';
 if (!process.env.VERBOSE) for (const kind of ['log', 'warn', 'error']) console[kind] = () => {};
 
 /**
+ * App code that a test file imports at the top connects before the file has its
+ * own copy of the database. It would share one with other files, and they would
+ * empty each other's tables.
+ */
+async function checkDatabase() {
+  const { default: prisma } = await import('../../src/db.js');
+  const [{ name }] = await prisma.$queryRaw`SELECT current_database() AS name`;
+  if (new URL(process.env.DATABASE_URL).pathname === `/${name}`) return;
+  await prisma.$disconnect();
+  throw new Error('Import code that uses the database after startApp(), not at the top of the test file.');
+}
+
+/**
  * @param {{ port?: number, copyDatabase?: boolean }} options - a random port and
  *   an own copy of the database, unless told otherwise
  */
 export async function startApp({ port = 0, copyDatabase = true } = {}) {
   const removeDatabase = copyDatabase ? await ownDatabase() : null;
+  await checkDatabase();
   const fakes = await startFakes();
   Object.assign(process.env, { META_APP_SECRET: SECRET, VERIFY_TOKEN: 'verify-me', ADMIN_PHONE: '27829999999', APP_URL: 'https://tracker.test' });
   const { default: prisma } = await import('../../src/db.js');

@@ -13,6 +13,7 @@ import { findMerchant, merchantKey } from '../config/merchants.js';
 import { isValidCategory } from './categories.js';
 import { findRule, learnRule } from './rules.js';
 import { getRate, recentRate } from './fx.js';
+import { chooseAccount, followPayment } from './accounts.js';
 import { deleteFiles } from './storage.js';
 import { isLatestPayment, matchRecurring, ownRecurring, planPayment, takeBack, undoPayments } from './recurring.js';
 import { rescaleDebts } from './debts.js';
@@ -219,6 +220,8 @@ export async function createEntry(user, input, {
   const payment = bill && planPayment(bill, { total, currency, ymd }, { isPart });
 
   const items = cleanItems(input.items);
+  const paymentMethod = cleanText(input.paymentMethod, 40);
+  const accountId = await chooseAccount(user, { accountId: input.accountId, paymentMethod });
   const saving = prisma.receipt.create({
     data: {
       type,
@@ -234,7 +237,8 @@ export async function createEntry(user, input, {
       currency,
       fxRate,
       homeTotal,
-      paymentMethod: cleanText(input.paymentMethod, 40),
+      paymentMethod,
+      accountId,
       category,
       tags: cleanTags(input.tags),
       note: cleanText(input.note, 500),
@@ -271,7 +275,7 @@ export async function createEntry(user, input, {
 export const wholeSlip = entry => entry.slipTotal ?? entry.total;
 
 // What holds for the whole slip changes for all of its parts at once.
-const OF_THE_SLIP = ['merchant', 'date', 'currency', 'paymentMethod', 'householdId', 'vatNumber', 'invoiceNumber', 'slipTotal'];
+const OF_THE_SLIP = ['merchant', 'date', 'currency', 'paymentMethod', 'accountId', 'householdId', 'vatNumber', 'invoiceNumber', 'slipTotal'];
 
 /** The other parts of a divided slip, with what changes on them. */
 async function changeOtherParts(user, before, data) {
@@ -350,6 +354,8 @@ export async function updateEntry(user, id, patch, { learn = true, today } = {})
   if (has('tax')) data.tax = optionalAmount(patch.tax, 'VAT amount');
   if (has('tip')) data.tip = optionalAmount(patch.tip, 'tip');
   if (has('paymentMethod')) data.paymentMethod = cleanText(patch.paymentMethod, 40);
+  if (has('accountId')) data.accountId = await chooseAccount(user, patch);
+  else if (has('paymentMethod') && data.paymentMethod !== before.paymentMethod) data.accountId = await followPayment(user, before, data.paymentMethod);
   if (has('note')) data.note = cleanText(patch.note, 500);
   if (has('tags')) data.tags = cleanTags(patch.tags);
   if (has('addTags')) data.tags = cleanTags([...before.tags, ...patch.addTags]);
@@ -467,6 +473,7 @@ export async function deleteEntry(user, id) {
 /** Delete everything logged by one message or one import. */
 export async function deleteBatch(user, batchId) {
   if (!batchId) return [];
+  await prisma.transfer.deleteMany({ where: { userId: user.id, batchId: String(batchId) } });
   const entries = await prisma.receipt.findMany({ where: { userId: user.id, batchId: String(batchId) } });
   if (entries.length) await removeAll(entries);
   return entries;
@@ -517,7 +524,7 @@ export async function repairExchangeRates(users) {
 
 /**
  * Re-value everything after someone changes their main currency: entries at the
- * rate of their own day; income, budgets, goals and debts at today's rate.
+ * rate of their own day; income, budgets, goals, debts and accounts at today's rate.
  */
 export async function changeCurrency(user, currency) {
   const code = String(currency || '').toUpperCase();
@@ -538,6 +545,8 @@ export async function changeCurrency(user, currency) {
     convertAll('Goal', ['target', 'saved'], Prisma.sql`"userId" = ${user.id}`),
     convertAll('GoalEntry', ['amount'], Prisma.sql`"goalId" IN (SELECT "id" FROM "Goal" WHERE "userId" = ${user.id})`),
     convertAll('Debt', ['amount'], Prisma.sql`"userId" = ${user.id}`),
+    convertAll('Account', ['balance', 'monthly'], Prisma.sql`"userId" = ${user.id}`),
+    convertAll('Transfer', ['amount'], Prisma.sql`"userId" = ${user.id}`),
     // Anything whose rate cannot be found stays at zero and is flagged.
     prisma.receipt.updateMany({ where: own, data: { fxRate: null, homeTotal: 0 } }),
     prisma.$executeRaw`UPDATE "Receipt" SET "homeTotal" = "total" WHERE "userId" = ${user.id} AND "currency" = ${code}`,

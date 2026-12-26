@@ -41,6 +41,8 @@ model User {
   odometer    Odometer[]
   notices     Notice[]
   messageRefs MessageRef[]
+  accounts    Account[]
+  transfers   Transfer[]
 
   @@index([householdId])
 }
@@ -130,6 +132,8 @@ model Receipt {
   billChange      Json? // what this payment changed on the bill, so it can be taken back
   slipId          String? // the same for all parts of a slip that is divided over categories
   slipTotal       Float? // what that whole slip came to, in `currency`
+  accountId       String? // where the money came from or went to
+  account         Account?      @relation(fields: [accountId], references: [id], onDelete: SetNull)
 
   @@index([date])
   @@index([category])
@@ -139,6 +143,7 @@ model Receipt {
   @@index([userId, fileHash])
   @@index([batchId])
   @@index([slipId])
+  @@index([accountId, createdAt])
 }
 
 model ReceiptItem {
@@ -280,6 +285,49 @@ model Debt {
   createdAt DateTime  @default(now())
 
   @@index([userId, settledAt])
+}
+
+// Where someone's money is. They say what it holds; entries and transfers logged
+// after that moment, and not dated before that day, move it.
+model Account {
+  id         String     @id @default(cuid())
+  userId     String
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name       String
+  kind       String     @default("bank") // see ACCOUNT_KINDS in services/accounts.js
+  isMain     Boolean    @default(false) // for every payment that no other account is for
+  payments   String[]   @default([]) // ways of paying that use this account, such as "Cash"
+  balance    Float      @default(0) // in the user's currency; below zero for money that is owed
+  balanceAt  DateTime   @default(now())
+  balanceDay DateTime // the user's calendar day of `balanceAt`
+  interest   Float? // percent a year, for money that is owed
+  monthly    Float? // what they pay off a month
+  createdAt  DateTime   @default(now())
+  receipts   Receipt[]
+  outgoing   Transfer[] @relation("from")
+  incoming   Transfer[] @relation("to")
+
+  @@index([userId])
+}
+
+// Money that only moved: to savings, out of a cash machine, off a credit card. Never spending.
+model Transfer {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fromId    String? // empty when it came from outside
+  from      Account? @relation("from", fields: [fromId], references: [id], onDelete: SetNull)
+  toId      String? // empty when it went outside
+  to        Account? @relation("to", fields: [toId], references: [id], onDelete: SetNull)
+  amount    Float // in the user's currency, above zero
+  date      DateTime // calendar day at midnight UTC
+  note      String?
+  batchId   String? // the import it came with
+  createdAt DateTime @default(now())
+
+  @@index([userId, date])
+  @@index([fromId])
+  @@index([toId])
 }
 
 // Travel logbook, with the fields SARS asks for on each business trip

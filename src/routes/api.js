@@ -12,6 +12,10 @@ import { addDays, addMonths, fromYmd, toYmd, todayIn } from '../utils/dates.js';
 import { fileTypeOf } from '../utils/fileType.js';
 import { MB, takeTurns } from '../utils/limiter.js';
 import { round2 } from '../utils/money.js';
+import {
+  ACCOUNT_KINDS, accountJson, addTransfer, createAccount, deleteAccount, deleteTransfer, listAccounts, listTransfers, ownAccounts,
+  payOff, setBalance, together, transferJson, updateAccount,
+} from '../services/accounts.js';
 import { buildWhere, byDay, loadEntries, overview, priceHistory, upcomingJson } from '../services/analytics.js';
 import { budgetStatus, removeBudget, setBudget } from '../services/budgets.js';
 import { addCategory, listCategories, removeCategory } from '../services/categories.js';
@@ -64,15 +68,16 @@ const today = req => todayIn(req.user.timezone);
 // ── The person ───────────────────────────────────────────────────────────────
 
 async function profile(user) {
-  const [categories, household, review] = await Promise.all([
-    listCategories(user.id), getHousehold(user), prisma.receipt.count({ where: { userId: user.id, needsReview: true } }),
+  const [categories, household, review, accounts] = await Promise.all([
+    listCategories(user.id), getHousehold(user), prisma.receipt.count({ where: { userId: user.id, needsReview: true } }), ownAccounts(user),
   ]);
   const { id, name, currency, timezone, monthlyIncome, summaries, reminders, createdAt } = user;
   return {
     user: { id, name, currency, timezone, monthlyIncome, summaries, reminders, createdAt, isAdmin: isAdmin(user) },
     today: todayIn(timezone),
     categories,
-    paymentMethods: PAYMENT_METHODS,
+    paymentMethods: [...new Set([...PAYMENT_METHODS, ...accounts.flatMap(a => a.payments)])],
+    accounts: accounts.map(({ id, name, kind, isMain, payments }) => ({ id, name, kind, isMain, payments })),
     taxCategories: TAX_CATEGORIES,
     household: household && householdJson(household, user),
     review,
@@ -354,6 +359,36 @@ router.post('/bills/:id/pay', route(async req => {
   }, { source: 'web', today: today(req), bill, ...(typeof isPart === 'boolean' && { isPart }) }));
 }));
 
+// ── Accounts ─────────────────────────────────────────────────────────────────
+
+async function accountOverview(req) {
+  const [accounts, transfers] = await Promise.all([listAccounts(req.user), listTransfers(req.user, { take: 30 })]);
+  return {
+    accounts: accounts.map(a => ({ ...accountJson(a), payOff: payOff(a, today(req)) })),
+    total: together(accounts), kinds: ACCOUNT_KINDS, transfers: transfers.map(transferJson),
+  };
+}
+router.get('/accounts', route(accountOverview));
+router.post('/accounts', route(async (req, res) => {
+  const { id } = await createAccount(req.user, req.body || {});
+  res.status(201);
+  return { id, ...await accountOverview(req) };
+}));
+router.patch('/accounts/:id', route(async req => {
+  const { balance, ...rest } = req.body || {};
+  if (Object.keys(rest).length) await updateAccount(req.user, req.params.id, rest);
+  const { difference } = balance === undefined ? {} : await setBalance(req.user, req.params.id, balance);
+  return { difference, ...await accountOverview(req) };
+}));
+router.delete('/accounts/:id', route(async req => { await deleteAccount(req.user, req.params.id); return accountOverview(req); }));
+router.post('/transfers', route(async (req, res) => {
+  const { from, to, amount, date, note } = req.body || {};
+  const { id } = await addTransfer(req.user, { from, to, amount, date, note });
+  res.status(201);
+  return { id, ...await accountOverview(req) };
+}));
+router.delete('/transfers/:id', route(async req => { await deleteTransfer(req.user, req.params.id); return accountOverview(req); }));
+
 // ── Goals, debts, travel ─────────────────────────────────────────────────────
 
 const goalJson = goal => ({ ...goal, deadline: goal.deadline ? toYmd(goal.deadline) : null });
@@ -379,7 +414,10 @@ router.post('/debts', route(async (req, res) => {
   res.status(201);
   return addDebt(req.user, { person, amount, note });
 }));
-router.post('/debts/settle', route(req => settleDebt(req.user, req.body?.person, req.body?.amount)));
+router.post('/debts/settle', route(async req => {
+  const { transfer, ...result } = await settleDebt(req.user, req.body?.person, req.body?.amount);
+  return { ...result, ...(transfer && { transfer: transferJson(transfer) }) };
+}));
 router.delete('/debts/:id', route(async req => { await deleteDebt(req.user, req.params.id); }));
 
 router.get('/trips', route(async req => {
@@ -446,14 +484,14 @@ router.post('/import/preview', withUpload(async req => {
     const { allowed, limit } = await checkDailyLimit(req.user, 'slip');
     if (!allowed) throw new UserError(`You can upload up to ${limit} documents a day. Please try again tomorrow.`, { status: 429 });
     const { transactions } = await extractStatement({ base64: req.body.toString('base64'), mimeType: type, today: today(req) });
-    return previewTransactions(req.user, transactions);
+    return previewTransactions(req.user, transactions, { accountId: req.query.account });
   }
   const flip = req.query.flip === undefined ? undefined : req.query.flip === 'true';
-  return previewCsv(req.user, decodeText(req.body), { flipSigns: flip });
+  return previewCsv(req.user, decodeText(req.body), { flipSigns: flip, accountId: req.query.account });
 }));
 router.post('/import/commit', route(async (req, res) => {
   res.status(201);
-  return commitImport(req.user, req.body?.rows, { isPrivate: Boolean(req.body?.isPrivate) });
+  return commitImport(req.user, req.body?.rows, { isPrivate: Boolean(req.body?.isPrivate), accountId: req.body?.accountId });
 }));
 
 /** Prepare a download. The address works once, for a minute, and holds no token. */

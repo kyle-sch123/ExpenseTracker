@@ -1,10 +1,12 @@
 // Bills: which payment counts for which due date, part payments, taking a
 // payment back, and payments found in a bank statement.
 
-import { test, before, beforeEach, after } from 'node:test';
+import { test, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startApp } from './helpers/app.js';
-import { matchBill, monthlyCost, planPayment, rhythm, shiftDue, takeBack } from '../src/services/recurring.js';
+
+const app = await startApp();
+const { matchBill, monthlyCost, planPayment, rhythm, shiftDue, takeBack } = await import('../src/services/recurring.js');
 
 const day = ymd => new Date(`${ymd}T00:00:00Z`);
 const ymd = date => date && new Date(date).toISOString().slice(0, 10);
@@ -130,9 +132,7 @@ test('which bill an entry pays', () => {
 
 // ── In the app ───────────────────────────────────────────────────────────────
 
-let app;
 let user;
-before(async () => { app = await startApp(); });
 beforeEach(async () => { await app.reset(); user = await app.user(); });
 after(() => app.stop());
 
