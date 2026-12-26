@@ -4,7 +4,7 @@
 import prisma from '../db.js';
 import { round2 } from '../utils/money.js';
 import { taxYearRange } from '../utils/dates.js';
-import { FULL_INVOICE_ABOVE, needsFullInvoice, taxCategoryLabel } from '../config/tax.js';
+import { FULL_INVOICE_ABOVE, byTaxUse, needsFullInvoice } from '../config/tax.js';
 import { logbook } from './trips.js';
 
 export async function taxYearOverview(user, year) {
@@ -24,8 +24,8 @@ export async function taxYearOverview(user, year) {
   ]);
   const sum = (list, value) => round2(list.reduce((n, e) => n + value(e), 0));
   const paidBack = e => e.paidBack + e.paidBackHome;
-  const business = entries.filter(e => e.isBusiness);
-  const others = Map.groupBy(entries.filter(e => !e.isBusiness && e.taxCategory), e => e.taxCategory);
+  const uses = byTaxUse(entries);
+  const business = uses.find(u => u.key === 'business')?.entries || [];
   return {
     year,
     ...range,
@@ -35,8 +35,8 @@ export async function taxYearOverview(user, year) {
       vat: sum(business, e => (e.tax || 0) * (e.fxRate || 1)),
     },
     // Of a doctor's bill only what the medical aid does not pay counts.
-    others: [...others].map(([key, list]) => ({
-      key, label: taxCategoryLabel(key), total: sum(list, e => e.homeTotal - paidBack(e)), count: list.length, paidBack: sum(list, paidBack),
+    others: uses.filter(u => u.key !== 'business').map(({ key, label, entries: list }) => ({
+      key, label, total: sum(list, e => e.homeTotal - paidBack(e)), count: list.length, paidBack: sum(list, paidBack),
     })),
     travel: { km: book.businessKm, value: book.claimValue, isRateMissing: book.isRateMissing, hasOpening: Boolean(book.opening), hasClosing: Boolean(book.closing) },
     withoutSlip: entries.filter(e => !e.imageUrl).length,

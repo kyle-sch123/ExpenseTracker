@@ -33,3 +33,9 @@ export const TAX_CATEGORIES = [
 export function taxCategoryLabel(key) {
   return TAX_CATEGORIES.find(c => c.key === key)?.label || null;
 }
+
+/** What was kept for tax, per use and in the order above. What is for the business is that first. */
+export function byTaxUse(entries) {
+  const groups = Map.groupBy(entries, e => (e.isBusiness ? 'business' : e.taxCategory));
+  return TAX_CATEGORIES.filter(c => groups.has(c.key)).map(c => ({ ...c, entries: groups.get(c.key) }));
+}

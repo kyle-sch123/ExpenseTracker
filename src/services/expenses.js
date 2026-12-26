@@ -194,7 +194,7 @@ export async function createEntry(user, input, {
 
   // A correction made earlier for this shop beats a guess, not a choice.
   let category = input.category || null;
-  let isBusiness = Boolean(input.isBusiness);
+  let isBusiness = Boolean(input.isBusiness) || input.taxCategory === 'business';
   if (type === 'expense' && !input.categoryIsExplicit) {
     const rule = await findRule(user.id, merchant);
     if (rule) {
@@ -361,13 +361,16 @@ export async function updateEntry(user, id, patch, { learn = true, today } = {})
   if (has('note')) data.note = cleanText(patch.note, 500);
   if (has('tags')) data.tags = cleanTags(patch.tags);
   if (has('addTags')) data.tags = cleanTags([...before.tags, ...patch.addTags]);
-  if (has('isBusiness')) {
-    data.isBusiness = Boolean(patch.isBusiness);
-    if (data.isBusiness && !before.taxCategory) data.taxCategory = 'business';
-    if (!data.isBusiness && before.taxCategory === 'business') data.taxCategory = null;
-  }
+  if (has('isBusiness')) data.isBusiness = Boolean(patch.isBusiness);
   if (has('taxCategory')) {
     data.taxCategory = TAX_CATEGORIES.some(t => t.key === patch.taxCategory) ? patch.taxCategory : null;
+    if (data.taxCategory === 'business') data.isBusiness ??= true;
+  }
+  if (has('isBusiness') || has('taxCategory')) {
+    // For the business and "business" as its tax use are one thing.
+    const [isBusiness, use] = [data.isBusiness ?? before.isBusiness, 'taxCategory' in data ? data.taxCategory : before.taxCategory];
+    if (isBusiness && !use) data.taxCategory = 'business';
+    if (!isBusiness && use === 'business') data.taxCategory = null;
   }
   if (has('vatNumber')) data.vatNumber = cleanText(patch.vatNumber, 20);
   if (has('invoiceNumber')) data.invoiceNumber = cleanText(patch.invoiceNumber, 60);

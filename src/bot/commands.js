@@ -9,7 +9,7 @@ import { findMerchant, merchantKey } from '../config/merchants.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import {
   extractDate, extractPeriod, formatDay, fromYmd, monthRange, relativeDay,
-  taxYearOf, toYmd,
+  taxYearOf, taxYearRange, toYmd,
 } from '../utils/dates.js';
 import {
   byCategory, byMerchant, forecast, insights, leftToSpend, loadEntries, previousPeriod, priceHistory, totals,
@@ -405,6 +405,9 @@ async function sendClaim(ctx, format, text) {
   return ctx.document({ ...file, caption: `🧾 For ${person.person}: ${plural(file.count, 'expense')}, ${money(ctx, person.amount)} open. A version with the slips is on your dashboard.` });
 }
 
+/** "tax 2026", "tax last year". Without a year it is the one we are in. */
+const taxYearIn = (ctx, text = '') => Number(text.match(/\b20\d{2}\b/)?.[0]) || taxYearOf(ctx.today) - (/\b(?:last|previous)\b/i.test(text) ? 1 : 0);
+
 async function sendExport(ctx, format, text = '') {
   let rest = text;
   if (/\bpdf\b/i.test(rest)) { format = 'pdf'; rest = rest.replace(/\bpdf\b/i, ' '); }
@@ -416,6 +419,11 @@ async function sendExport(ctx, format, text = '') {
     const file = await buildLogbook(ctx.user, { ...range, label: `${taxYearOf(ctx.today)} tax year` });
     return ctx.document({ ...file, caption: `🚗 ${plural(file.count, 'trip')}` });
   }
+  if (/\bfor\s+(?:my\s+)?(?:tax|sars)\b/i.test(rest)) {
+    const year = taxYearIn(ctx, rest);
+    const file = await buildExport(ctx.user, format, { ...taxYearRange(year), kind: 'taxyear', label: `${year} tax year` }, { tax: true });
+    return ctx.document({ ...file, caption: `🗂️ For tax, ${year} tax year: ${plural(file.count, 'expense')}. The slips themselves are on your dashboard under Reports.` });
+  }
   const period = periodOf(ctx, rest);
   if (!period) return false;
   const label = period.label === 'this month' ? formatDay(period.start).split(' ').slice(1).join(' ') : period.label;
@@ -424,7 +432,7 @@ async function sendExport(ctx, format, text = '') {
 }
 
 async function tax(ctx, text) {
-  const year = Number(text?.match(/20\d{2}/)?.[0]) || taxYearOf(ctx.today) - (/last|previous/i.test(text || '') ? 1 : 0);
+  const year = taxYearIn(ctx, text);
   const t = await taxYearOverview(ctx.user, year);
   return ctx.reply([
     `🗂️ *${year} tax year* (1 March ${year - 1} to end February ${year})`,
@@ -439,7 +447,7 @@ async function tax(ctx, text) {
       t.withoutInvoice && `⚠️ ${t.withoutInvoice} above ${formatMoney(t.fullInvoiceAbove, 'ZAR', { decimals: 0 })} lack a VAT or invoice number.`,
     ].filter(Boolean).join('\n'),
     'Reply *for work* or *tax medical* to an expense to include it. SARS wants records kept for 5 years.',
-  ].filter(Boolean).join('\n\n'), [{ id: `cmd:export tax year ${year}`, title: '📤 Excel' }, { id: `cmd:report tax year ${year}`, title: '📄 PDF' }]);
+  ].filter(Boolean).join('\n\n'), [{ id: `cmd:export for tax ${year}`, title: '📤 Excel' }, { id: `cmd:report for tax ${year}`, title: '📄 PDF' }]);
 }
 
 // ── Categories and rules ─────────────────────────────────────────────────────
@@ -626,6 +634,7 @@ const COMMANDS = [
 
   [/^(?:export|excel|spreadsheet|download)(?:\s+(.+))?$/i, (ctx, m) => sendExport(ctx, 'xlsx', m[1])],
   [/^(?:report|pdf)(?:\s+(.+))?$/i, (ctx, m) => sendExport(ctx, 'pdf', m[1])],
+  [/^(?:tax|sars)(?:\s+(?:year|report|records|return))?\s+(?:as\s+)?(pdf|excel|export|spreadsheet)(?:\s+(.+))?$/i, (ctx, m) => sendExport(ctx, /pdf/i.test(m[1]) ? 'pdf' : 'xlsx', `for tax ${m[2] || ''}`)],
   [/^(?:tax|sars|vat)(?:\s+(?:year|report|summary))?(?:\s+(?:for\s+)?((?:last|previous|this)(?:\s+year)?|20\d{2}))?$/i, (ctx, m) => tax(ctx, m[1])],
 
   [/^categories$/i, showCategories],

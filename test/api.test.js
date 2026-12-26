@@ -4,6 +4,7 @@ import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { strFromU8, unzipSync } from 'fflate';
 import { jpeg, slip, startApp } from './helpers/app.js';
+import { pdfTexts } from './helpers/pdf.js';
 
 let app;
 let user;
@@ -358,6 +359,55 @@ test('a download for the accountant has every deduction, not only business', asy
   const file = await download({ format: 'csv', tax: true, taxyear: String((await api('GET', '/tax')).year) });
   assert.match(file.name, /expenses-for-tax-\d{4}-tax-year\.csv/);
   assert.deepEqual([/Laptop/, /SPCA/, /Coffee/].map(name => name.test(file.buffer.toString())), [true, true, false]);
+});
+
+test('the PDF for tax lists each kind of deduction, with its proof', async () => {
+  const { year } = await api('GET', '/tax');
+  await create({ merchant: 'Makro', amount: 1150, tax: 150, isBusiness: true, note: 'Two office chairs and a desk lamp for the new consultant in Durban' });
+  await create({ merchant: 'Dr Naidoo', amount: 640, category: 'health', taxCategory: 'medical', claimFrom: 'Medical aid', claimAmount: 480 });
+  await create({ merchant: 'Woolworths', amount: 77 });
+  await api('POST', '/trips', { date: day(0), km: 40, origin: 'Office', destination: 'Sandton', reason: 'Client meeting' });
+  const texts = pdfTexts((await download({ format: 'pdf', tax: true, taxyear: year })).buffer);
+  const text = texts.join(' | ');
+  assert.match(text, /^Records for tax \| /);
+  assert.match(text, /Business expense: R 1,150\.00 \|/);
+  assert.match(text, /Medical \(out of pocket\): R 640\.00, of which others pay back R 480\.00/);
+  assert.match(text, /Other deductions \|.*R 160\.00.*Work travel.*40 km.*With a slip.*0 of 2/);
+  assert.match(text, /Business travel: 40 km/);
+  assert.doesNotMatch(text, /Woolworths/);
+  // A long reason runs over several lines, and nothing of it is lost.
+  const from = texts.findIndex(t => t.startsWith('Two office'));
+  assert.ok(texts.slice(from, from + 3).join(' ').startsWith('Two office chairs and a desk lamp for the new consultant in Durban'), text);
+  // The chat sends the same.
+  const buttons = (await app.say(user, 'tax'))[0].buttons;
+  const [sent] = await app.tap(user, buttons.find(b => /PDF/.test(b.title)).id);
+  assert.match(sent.document.filename, /^expenses-for-tax-\d{4}-tax-year\.pdf$/);
+  assert.match(sent.text, /For tax, \d{4} tax year: 2 expenses/);
+});
+
+test('a report about one category has no trips in it', async () => {
+  await api('POST', '/trips', { date: day(0), km: 40, origin: 'Office', destination: 'Sandton', reason: 'Client meeting' });
+  await create({ merchant: 'Woolworths', amount: 77 });
+  const text = async body => pdfTexts((await download({ format: 'pdf', month: day(0).slice(0, 7), ...body })).buffer).join(' | ');
+  assert.match(await text({}), /Business travel: 40 km/);
+  assert.doesNotMatch(await text({ category: 'groceries' }), /travel/);
+});
+
+test('for work, and "business" as the tax use, are one thing', async () => {
+  const { id } = await create({ merchant: 'Makro', amount: 100 });
+  const change = async patch => {
+    const { entry } = await api('PATCH', `/receipts/${id}`, patch);
+    return [entry.isBusiness, entry.taxCategory];
+  };
+  assert.deepEqual(await change({ taxCategory: 'business' }), [true, 'business']);
+  assert.deepEqual(await change({ taxCategory: null }), [true, 'business']);
+  assert.deepEqual(await change({ taxCategory: 'travel' }), [true, 'travel']);
+  assert.deepEqual(await change({ isBusiness: false, taxCategory: 'business' }), [false, null]);
+  assert.deepEqual(await change({ isBusiness: true }), [true, 'business']);
+  assert.deepEqual(await change({ isBusiness: false }), [false, null]);
+  assert.deepEqual(await change({ taxCategory: 'medical' }), [false, 'medical']);
+  const made = await create({ merchant: 'Makro', amount: 200, taxCategory: 'business' });
+  assert.deepEqual([made.isBusiness, made.taxCategory], [true, 'business']);
 });
 
 test('Excel in a household: everybody\'s spending, but only your own tax sheets', async () => {

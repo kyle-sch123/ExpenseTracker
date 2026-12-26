@@ -9,7 +9,7 @@ import { toCsv } from '../utils/csv.js';
 import { MB, takeTurns } from '../utils/limiter.js';
 import { buildXlsx } from '../utils/xlsx.js';
 import { categoryLabel } from '../config/categories.js';
-import { needsFullInvoice, taxCategoryLabel } from '../config/tax.js';
+import { byTaxUse, needsFullInvoice, taxCategoryLabel } from '../config/tax.js';
 import { buildWhere, byCategory, costOf, totals } from './analytics.js';
 import { wholeSlip } from './expenses.js';
 import { logbook } from './trips.js';
@@ -45,6 +45,9 @@ async function loadInPages(query) {
     if (page.length < PAGE) return entries;
   }
 }
+
+/** Tax is about your own costs: someone else in the household claims theirs. */
+const forWhom = filters => (filters.tax ? { ...filters, view: 'me', type: 'expense' } : filters);
 
 async function loadForExport(user, filters) {
   const where = buildWhere(user, filters);
@@ -151,7 +154,7 @@ const itemSheet = entries => ({
 });
 
 function vatSheet(entries, currency) {
-  const business = entries.filter(e => e.type === 'expense' && e.isBusiness);
+  const business = entries.filter(e => e.isBusiness);
   return {
     name: 'VAT (business)',
     columns: [{ header: 'Date', type: 'date', width: 11 }, { header: 'Supplier', width: 26 }, { header: 'VAT number', width: 13 }, { header: 'Invoice no.', width: 14 }, { header: `Excl. VAT (${currency})`, type: 'money', width: 17 }, { header: `VAT (${currency})`, type: 'money', width: 13 }, { header: `Incl. VAT (${currency})`, type: 'money', width: 17 }, { header: 'Check', width: 40 }],
@@ -162,13 +165,13 @@ function vatSheet(entries, currency) {
 
 function taxSheet(user, entries) {
   const { currency } = user;
-  const kept = entries.filter(e => e.type === 'expense' && e.taxCategory);
-  const groups = [...Map.groupBy(kept, e => e.taxCategory)];
+  const uses = byTaxUse(entries);
+  const kept = uses.flatMap(u => u.entries);
   return {
     name: 'For SARS',
     columns: [{ header: 'Tax use', width: 26 }, { header: 'Date', type: 'date', width: 11 }, { header: 'Paid to', width: 28 }, { header: 'Category', width: 16 }, { header: `Amount (${currency})`, type: 'money', width: 15 }, { header: 'Paid back by others', type: 'money', width: 20 }, { header: 'Slip', width: 6 }, { header: 'Note', width: 30 }],
-    rows: groups.flatMap(([key, group]) => group.map(e => [
-      taxCategoryLabel(key), e.date, e.merchant, categoryLabel(e.category), e.homeTotal, paidBack(user, e).amount || null, e.imageUrl ? 'Yes' : 'No', e.note,
+    rows: uses.flatMap(({ label, entries: list }) => list.map(e => [
+      label, e.date, e.merchant, categoryLabel(e.category), e.homeTotal, paidBack(user, e).amount || null, e.imageUrl ? 'Yes' : 'No', e.note,
     ])),
     totals: ['Total', null, null, null, totals(kept).spent, round2(kept.reduce((n, e) => n + paidBack(user, e).amount, 0)), null, null],
   };
@@ -206,9 +209,12 @@ export function buildExport(user, format, period, filters) {
   return takeTurns(WEIGHT, () => exportEntries(user, format, period, filters));
 }
 
+// Trips belong with everything, and with what is for work or tax. Not with a report about groceries.
+const goesWithTrips = ({ start, end, view, tax, business, type, ...narrow }) => business !== false && type !== 'income' && Object.values(narrow).every(value => value === undefined);
+
 async function exportEntries(user, format, period, filters = {}) {
   const range = { start: period.start, end: period.end };
-  const entries = await loadForExport(user, { ...filters, ...range });
+  const entries = await loadForExport(user, { ...forWhom(filters), ...range });
   const count = entries.length;
   if (format === 'pdf' && count > MAX_IN_PDF) throw tooMany(MAX_IN_PDF, 'entries for a PDF', 'or Excel');
   const file = (extension, buffer) => ({ count, filename: fileName(period.label, extension, filters), mimeType: MIME[extension], buffer });
@@ -221,15 +227,14 @@ async function exportEntries(user, format, period, filters = {}) {
   }
   if (claim) return file(format, format === 'pdf' ? await buildPdf(user, claimReport(user, entries, period, filters.owedBy)) : buildXlsx([claim]));
 
-  const book = await logbook(user, range);
-  if (format === 'pdf') return file('pdf', await buildPdf(user, fullReport(user, entries, period, book)));
+  const book = goesWithTrips(filters) ? await logbook(user, range) : { trips: [], readings: [], businessKm: 0, claimValue: 0 };
+  if (format === 'pdf') return file('pdf', await buildPdf(user, (filters.tax ? taxReport : fullReport)(user, entries, period, book)));
   const sheets = [
     { name: 'Expenses', columns: entryColumns(user.currency), rows: entries.map(entryRow(user)) },
     categorySheet(user, entries),
   ];
   if (entries.some(e => e.items.length)) sheets.push(itemSheet(entries));
-  // Someone else in the household claims their own costs.
-  const own = entries.filter(e => e.userId === user.id);
+  const own = entries.filter(e => e.userId === user.id && e.type === 'expense');
   if (own.some(e => e.isBusiness)) sheets.push(vatSheet(own, user.currency));
   if (own.some(e => e.taxCategory)) sheets.push(taxSheet(user, own));
   if (book.trips.length) sheets.push(tripSheet(book));
@@ -255,38 +260,74 @@ const plain = text => String(text ?? '').normalize('NFC').replace(/[^\u0020-\u00
 const inCurrency = (e, user) => (e.currency === user.currency
   ? formatMoney(e.homeTotal, user.currency) : `${formatMoney(e.homeTotal, user.currency)} (${formatMoney(e.total, e.currency)})`);
 
+const travelTable = book => ({
+  heading: `Business travel: ${book.businessKm} km, worth ${formatMoney(book.claimValue)} at the SARS rate`,
+  columns: [{ header: 'Date', width: 62 }, { header: 'From', width: 110, lines: 2 }, { header: 'To', width: 110, lines: 2 }, { header: 'Reason', lines: 3 }, { header: 'Km', width: 60, align: 'right' }],
+  rows: book.trips.filter(t => t.isBusiness).map(t => [formatDay(t.date), t.origin, t.destination, t.reason, String(t.km)]),
+});
+
 function fullReport(user, entries, period, book) {
   const money = n => formatMoney(n, user.currency);
   const own = entries.map(e => ({ ...e, cost: round2(e.homeTotal - paidBack(user, e).amount) }));
   const sums = totals(own);
   const listed = type => own.filter(e => e.type === type);
-  const travel = book.trips.filter(t => t.isBusiness);
   return {
     title: 'Expense report', period,
     facts: [
       ['Spent', money(sums.spent)], ...(sums.getBack ? [['Paid back by others', money(sums.getBack)]] : []),
       ['Received', money(sums.income)], ['Business', money(sums.business)], ['VAT on slips', money(sums.vat)],
     ],
-    categories: byCategory(own),
+    categories: byCategory(own).filter(c => c.total !== 0),
     tables: [{
       heading: 'Expenses',
       columns: [
-        { header: 'Date', width: 62 }, { header: 'Shop / description', width: sums.getBack ? 130 : 170 }, { header: 'Category', width: 90 }, { header: 'Payment', width: 62 },
+        { header: 'Date', width: 62 }, { header: 'Shop / description', width: sums.getBack ? 130 : 170, lines: 2 }, { header: 'Category', width: 90 }, { header: 'Payment', width: 62 },
         { header: 'Amount', align: 'right' }, ...(sums.getBack ? [{ header: 'Paid back', width: 72, align: 'right' }] : []),
       ],
       rows: listed('expense').map(e => [
-        formatDay(e.date), `${e.merchant}${e.isBusiness ? ' [business]' : ''}`, categoryLabel(e.category), e.paymentMethod || '', inCurrency(e, user),
+        formatDay(e.date), `${e.merchant}${e.isBusiness ? ' [business]' : ''}`, categoryLabel(e.category), e.paymentMethod, e.total ? inCurrency(e, user) : 'not read yet',
         e.homeTotal === costOf(e) ? '' : money(e.homeTotal - costOf(e)),
       ]),
     }, {
       heading: 'Money received',
       columns: [{ header: 'Date', width: 62 }, { header: 'From', width: 230 }, { header: 'Category', width: 90 }, { header: 'Amount', align: 'right' }],
       rows: listed('income').map(e => [formatDay(e.date), e.merchant, categoryLabel(e.category), inCurrency(e, user)]),
-    }, {
-      heading: `Business travel: ${book.businessKm} km, worth ${money(book.claimValue)} at the SARS rate`,
-      columns: [{ header: 'Date', width: 62 }, { header: 'From', width: 110 }, { header: 'To', width: 110 }, { header: 'Reason' }, { header: 'Km', width: 60, align: 'right' }],
-      rows: travel.map(t => [formatDay(t.date), t.origin || '', t.destination || '', t.reason || '', String(t.km)]),
-    }],
+    }, travelTable(book)],
+  };
+}
+
+/** For whoever does the tax return: a list per deduction, with what there is proof of. */
+function taxReport(user, entries, period, book) {
+  const money = n => formatMoney(n, user.currency);
+  const sum = (list, value) => round2(list.reduce((n, e) => n + value(e), 0));
+  const back = list => sum(list, e => paidBack(user, e).amount);
+  const uses = byTaxUse(entries);
+  const business = entries.filter(e => e.isBusiness);
+  const others = entries.filter(e => !e.isBusiness);
+  return {
+    title: 'Records for tax', period,
+    facts: [
+      ['Business expenses', money(sum(business, e => e.homeTotal))], ['VAT on those', money(sum(business, e => homeVat(e) || 0))],
+      ['Other deductions', money(sum(others, e => e.homeTotal) - back(others))], ['Work travel', `${book.businessKm} km`],
+      ['With a slip', `${entries.filter(e => e.imageUrl).length} of ${entries.length}`],
+    ],
+    remark: `${back(business) ? 'Business expenses are counted in full, also those that somebody paid back, because that money is often income. ' : ''}This keeps records in order. It is not tax advice.`,
+    tables: [...uses.map(({ key, label, entries: list }) => ({
+      heading: `${label}: ${money(sum(list, e => e.homeTotal))}${back(list) ? `, of which others pay back ${money(back(list))}` : ''}`,
+      columns: [
+        { header: 'Date', width: 62 }, { header: 'Paid to', width: 112, lines: 2 }, { header: 'What for', lines: 3 }, { header: 'Slip', width: 28 },
+        ...(key === 'business' ? [{ header: 'VAT', width: 62, align: 'right' }] : []), { header: 'Amount', width: 72, align: 'right' },
+        ...(back(list) ? [{ header: 'Paid back', width: 66, align: 'right' }] : []),
+      ],
+      rows: list.map(e => [
+        formatDay(e.date), e.merchant,
+        [
+          e.note || categoryLabel(e.category), key !== e.taxCategory && taxCategoryLabel(e.taxCategory), e.currency !== user.currency && formatMoney(e.total, e.currency),
+        ].filter(Boolean).join(', '),
+        e.imageUrl ? 'Yes' : 'No', ...(key === 'business' ? [e.tax === null ? '' : money(homeVat(e))] : []), money(e.homeTotal),
+        paidBack(user, e).amount ? money(paidBack(user, e).amount) : '',
+      ]),
+    })), travelTable(book)],
   };
 }
 
@@ -299,7 +340,7 @@ function claimReport(user, entries, period, person) {
     tables: [{
       heading: 'Expenses',
       columns: [
-        { header: 'Date', width: 62 }, { header: 'Paid to', width: 110 }, { header: 'What for' }, { header: 'Slip', width: 32 },
+        { header: 'Date', width: 62 }, { header: 'Paid to', width: 110, lines: 2 }, { header: 'What for', lines: 4 }, { header: 'Slip', width: 32 },
         { header: 'Amount', width: 110, align: 'right' }, { header: 'To pay back', width: 72, align: 'right' },
       ],
       rows: entries.map(e => [
@@ -309,8 +350,11 @@ function claimReport(user, entries, period, person) {
   };
 }
 
-/** Draw a report on A4: facts, bars per category, then tables. A column without a width gets what is left. */
-async function buildPdf(user, { title, period, facts, categories = [], tables }) {
+/**
+ * Draw a report on A4: facts, bars per category, then tables. A column without a width
+ * gets what is left; one with `lines` may use that many, others are cut off.
+ */
+async function buildPdf(user, { title, period, facts, remark, categories = [], tables }) {
   const { default: PDFDocument } = await import('pdfkit');
   const doc = new PDFDocument({ size: 'A4', margin: 48, bufferPages: true, info: { Title: plain(`${title}, ${period.label}`) } });
   const chunks = [];
@@ -342,6 +386,7 @@ async function buildPdf(user, { title, period, facts, categories = [], tables })
   });
   doc.x = left;
   doc.y = top + 44;
+  if (remark) doc.font('Helvetica').fontSize(9).fillColor(MUTED).text(remark, left, doc.y - 6, { width }).moveDown(0.6);
 
   const heading = text => {
     if (doc.y > bottom - 80) doc.addPage();
@@ -374,23 +419,43 @@ async function buildPdf(user, { title, period, facts, categories = [], tables })
     return `${text.slice(0, short).trimEnd()}…`;
   };
 
+  /** Spread words over several lines. What is still too long is cut off on the last one. */
+  const wrap = (text, room, max) => {
+    const lines = [];
+    while (lines.length < max - 1 && doc.widthOfString(text) > room) {
+      const start = fit(text, room).slice(0, -1);
+      const blank = text[start.length] === ' ' ? start.length : start.lastIndexOf(' ');
+      const end = blank > 0 ? blank : start.length;
+      lines.push(text.slice(0, end));
+      text = text.slice(end).trimStart();
+    }
+    return [...lines, fit(text, room)];
+  };
+
   for (const { heading: text, columns, rows } of tables.filter(t => t.rows.length)) {
     heading(text);
     const rest = width - columns.reduce((n, c) => n + (c.width || 0), 0);
     const drawRow = (values, bold) => {
-      const y = doc.y;
+      doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9);
+      const cells = columns.map((c, i) => wrap(plain(values[i]).slice(0, 300), (c.width || rest) - 6, bold ? 1 : c.lines || 1));
+      const height = 14 + 11 * (Math.max(...cells.map(lines => lines.length)) - 1);
+      if (!bold && doc.y + height > bottom) {
+        doc.addPage();
+        drawRow(columns.map(c => c.header), true);
+        doc.font('Helvetica');
+      }
+      const { y } = doc;
       let x = left;
-      doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9).fillColor(bold ? MUTED : INK);
+      doc.fillColor(bold ? MUTED : INK);
       columns.forEach((c, i) => {
         const room = (c.width || rest) - 6;
-        doc.text(fit(plain(values[i]).slice(0, 100), room), x, y, { width: room, align: c.align || 'left', lineBreak: false });
+        cells[i].forEach((line, n) => doc.text(line, x, y + 11 * n, { width: room, align: c.align || 'left', lineBreak: false }));
         x += room + 6;
       });
-      doc.y = y + 14;
+      doc.y = y + height;
     };
     drawRow(columns.map(c => c.header), true);
     for (const [i, row] of rows.entries()) {
-      if (doc.y > bottom - 14) { doc.addPage(); drawRow(columns.map(c => c.header), true); }
       drawRow(row);
       if (i % 50 === 49) await new Promise(setImmediate); // let other people's requests through
     }
@@ -425,7 +490,7 @@ const roomFor = response => new Promise(resolve => {
  */
 export async function streamZip(user, period, filters, response) {
   const slips = await prisma.receipt.findMany({
-    where: { AND: [buildWhere(user, { ...filters, start: period.start, end: period.end }), { imageUrl: { not: null } }] },
+    where: { AND: [buildWhere(user, { ...forWhom(filters), start: period.start, end: period.end }), { imageUrl: { not: null } }] },
     select: { date: true, merchant: true, total: true, slipTotal: true, imageUrl: true },
     distinct: ['imageUrl'], // the parts of a divided slip share one photo
     orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
