@@ -681,3 +681,33 @@ test('a tracked bill gets a new amount with "is now" and "change … to"', async
   assert.equal((await app.prisma.recurring.findFirst()).amount, 700);
   assert.equal((await entries()).length, 0);
 });
+
+test('help is short, and its menu tells the rest by topic', async () => {
+  const [help] = await app.say(user, 'help');
+  assert.ok(help.text.split('\n').length < 14, 'fits on one screen');
+  assert.ok(help.rows.length <= 10, 'WhatsApp shows at most ten');
+  for (const row of help.rows.filter(r => r.id.startsWith('cmd:help '))) {
+    const [topic] = await app.tap(user, row.id);
+    assert.ok(topic.text.length > 200, row.title);
+    assert.doesNotMatch(topic.text, /didn't get that/);
+  }
+  assert.match(await say('help with budgets'), /Budgets and goals/);
+  assert.match(await say('help me with my credit card'), /Accounts and cards/);
+});
+
+test('every example in the help is something the bot understands', async () => {
+  // A few expenses, a bill and accounts for the examples to be about.
+  for (const text of ['balance 12000', 'balance savings 5000', 'balance credit card 3500', 'spar 100', 'bill netflix 199 monthly on the 5th', 'goal holiday 10000 by december', 'coffee 45']) await say(text);
+  const [help] = await app.say(user, 'help');
+  const texts = [help.text];
+  for (const row of help.rows.filter(r => r.id.startsWith('cmd:help '))) texts.push((await app.tap(user, row.id))[0].text);
+  const examples = [...new Set(texts.flatMap(t => [...t.matchAll(/\*([^*\n]+)\*/g)].map(m => m[1])))]
+    .filter(e => !/^\p{Lu}[\p{L}, ]+$/u.test(e) && !/\?$/.test(e)); // not the headings, nor what goes to the AI
+  assert.ok(examples.length > 40, String(examples.length));
+  const lost = [];
+  for (const example of examples) {
+    const answer = await say(example);
+    if (/didn't get that|What was it for|How much was/.test(answer)) lost.push(`${example} → ${answer.split('\n')[0]}`);
+  }
+  assert.deepEqual(lost, []);
+});

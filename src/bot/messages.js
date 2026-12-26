@@ -159,38 +159,89 @@ export function billNote(bill, today) {
   ].filter(Boolean).join('\n');
 }
 
-export function helpText() {
-  return `📋 *What you can send me*
+/** What fits on one screen. The rest is in the menu under it, by topic. */
+export const HELP = `📋 *What you can send me*
 
-📸 A photo, PDF or voice note
+📸 A photo of a slip, a PDF or a voice note
 💬 *coffee 45* or *R250 petrol at Engen yesterday, card*
-💰 *salary 25000* or *+500 refund from Takealot*
+💰 *salary 25000*
 ❓ *How much did I spend on fuel last month?*
+📊 *summary*, *left* or *bills*
+✏️ *undo*, *it was 50*, or reply to one of my messages with the change
 
-*See your money*
-summary · last week · compare · recent · left · search spar · price milk
+There is more in the menu, by topic.`;
 
-*Plan*
-budget groceries 3000 · goal holiday 10000 by december · save 500 holiday
+// [topic, what else people call it, title in the menu (up to 24 characters), what is in it (up to 72), the text]
+const HELP_TOPICS = [
+  ['money', /^(?:money|spending|summary|reports?|questions?|search)$/, '📊 See your money', 'Summary, search, compare, prices', `📊 *See your money*
 
-*Bills and reminders*
-bills · bill netflix 199 monthly · remind me to pay the plumber 850 on friday · laptop 4800 in 10x · credit card due on the 10th
+*summary* or *last week*: what you spent, by category
+*left*: what you can still spend this month
+*compare*: this month against the one before
+*recent* and *search spar*: find an expense
+*price milk*: what you paid for it each time
+*how much on groceries in november?*: ask it in your own words`],
+  ['bills', /^(?:bills?|reminders?|subscriptions?|instal+ments?|debit orders?)$/, '🔁 Bills and reminders', 'Rent, subscriptions, instalments', `🔁 *Bills and reminders*
 
-*Fix something*
-undo · it was 50 · category fuel · paid cash · #holiday · for work · 200 of that was gifts
-_Or reply to any of my messages with the change._
+*bill netflix 199 monthly on the 5th*: I remind you the day before
+*remind me to pay the plumber 850 on friday*: something to pay once
+*laptop 4800 in 10x*: instalments
+*paid netflix*, *skip netflix* or *stop netflix*
+*netflix is now 229*: another price
+*bills*: what is due and when`],
+  ['plan', /^(?:plan(?:ning)?|budgets?|goals?|savings?|limits?)$/, '🎯 Budgets and goals', 'Limits, and saving for something', `🎯 *Budgets and goals*
 
-*What is in your accounts*
-balance 12000 · balance savings 5000 · moved 500 to savings · withdrew 300 · coffee 45 from fnb · credit card limit 20000
+*budget groceries 3000*: I warn you when you get close
+*budget total 15000*: for everything together
+*budgets*: where each one stands
+*goal holiday 10000 by december*: and I work out how much a month
+*save 500 holiday*: add to it
+*my income is 25000*: then *left* knows what you can spend`],
+  ['fix', /^(?:fix(?:ing)?|corrections?|changes?|mistakes?|undo|edit(?:ing)?)$/, '✏️ Fix something', 'Undo, change, divide a slip', `✏️ *Fix something*
 
-*Others*
-split with Sam · owed · claim from Acme · claims · household
+*undo*: takes back the last thing
+*it was 50*, *category fuel*, *paid cash*, *that was yesterday*
+*#holiday* adds a tag, *for work* marks it as business
+*200 of that was gifts*: part of it in another category
+*uber is always transport*: and I remember it
 
-*Work and tax*
-trip 45km to client · export · report · tax
+For an older expense, reply to my message about it.`],
+  ['accounts', /^(?:accounts?|balances?|bank|(?:credit )?cards?|cash|loans?)$/, '🏦 Accounts and cards', 'Balances, transfers, credit card', `🏦 *Accounts and cards*
 
-dashboard · review · settings · my data · help`;
-}
+*balance 12000*: what is in your bank, and I keep count from there
+*balance savings 5000*, *balance cash 350*: others too
+*moved 500 to savings*, *withdrew 300*: not spending
+*coffee 45 from fnb*: paid from that account
+*balance credit card 3500*: what you owe on it
+*credit card limit 20000*, *credit card due on the 10th*
+*accounts*: all of them together`],
+  ['others', /^(?:others?|people|split(?:ting)?|claims?|household|family|debts?|owed|sharing)$/, '🤝 With other people', 'Split, lend, claim back, household', `🤝 *With other people*
+
+*split with Sam*: straight after an expense
+*lent Sam 200*, *I owe Kim 100*, *Sam paid me back*
+*owed*: who owes what
+*claim from Acme*: someone pays an expense back
+*claims*: what is still to come
+*household*: share expenses and budgets at home`],
+  ['tax', /^(?:tax(?:es)?|work|business|exports?|trips?|travel|vat)$/, '🧾 Work and tax', 'Business, km, Excel and PDF', `🧾 *Work and tax*
+
+*lunch 340 for work*: a business expense
+*trip 45km to client*: your logbook
+*tax*: business costs, deductions and travel this tax year
+*report for tax*: that as a PDF, for whoever does your return
+*export* or *report*: this month as Excel or PDF, also *export last month*
+
+Send me the CSV or PDF of a bank statement, and I log what is on it.`],
+];
+
+/** @returns {string|null} the help about one topic, by any name for it */
+export const helpAbout = topic => HELP_TOPICS.find(([key, names]) => key === topic.toLowerCase() || names.test(topic.toLowerCase()))?.[4] || null;
+
+export const HELP_TOPIC_MENU = [
+  ...HELP_TOPICS.map(([key, , title, description]) => ({ id: `cmd:help ${key}`, title, description })),
+  { id: 'cmd:dashboard', title: '🌐 Dashboard', description: 'Your private web page: charts, slips and settings' },
+  { id: 'cmd:settings', title: '⚙️ Settings', description: 'Currency, summaries, reminders, your data' },
+];
 
 export const HELP_MENU = [
   { id: 'cmd:summary', title: '📊 This month', description: 'What you spent, by category' },

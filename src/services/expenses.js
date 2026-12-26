@@ -505,6 +505,11 @@ export function latestEntry(user, { withinHours = 24 } = {}) {
   });
 }
 
+/** Whether they logged anything that was paid this way since a day. */
+export async function hasPaidBy(user, paymentMethod, since) {
+  return Boolean(await prisma.receipt.findFirst({ where: { userId: user.id, type: 'expense', paymentMethod, date: { gte: fromYmd(since) } }, select: { id: true } }));
+}
+
 /** Convert amounts that were saved while no exchange rate was available. */
 export async function repairExchangeRates(users) {
   users ||= await prisma.user.findMany({ select: { id: true, currency: true } });

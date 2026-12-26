@@ -118,6 +118,19 @@ test('paying off a credit card or a loan is not spending', async () => {
   assert.equal(await spent(), 900);
 });
 
+test('paying off a card that is no account here counts once', async () => {
+  // Whoever says nothing about what they buy with it: then the payment is what they spent.
+  await talk(['paid my credit card 3000 yesterday', '✅ *Credit card payment*: *R 3,000.00*', 'Yesterday', 'counts it twice'], ['undo', 'Removed']);
+  await talk(
+    ['shoes 900 credit card'], ['paid credit card 3000', 'already counted, so I logged nothing'],
+    ['[Count as spent]', '*Credit card payment*: *R 3,000.00*', 'Fees & debt'], ['undo', 'Removed'],
+    ['balance 10000'], ['credit card payment 3000', 'from Bank account to Credit card', '*Bank account*: R 7,000.00', 'balance credit card 5000'], ['undo', 'did not move'],
+  );
+  assert.deepEqual([await spent(), await balances()], [900, { 'Bank account': 10000 }]);
+  // On the list of bills it is a bill, also when it was put there just now.
+  await talk(['bill credit card 3000 monthly'], ['paid credit card', 'Counts as your Credit Card bill']);
+});
+
 test('a card that is also a bill gets its reminder moved on, a loan that is a bill is spending', async () => {
   await talk(
     ['balance 10000'], ['balance credit card 3500'], ['bill credit card 2000 monthly', '*Credit Card*: R 2,000.00 monthly'],

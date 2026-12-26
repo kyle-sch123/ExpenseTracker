@@ -4,6 +4,7 @@
 import { customAlphabet } from 'nanoid';
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
+import { isValidCategory } from './categories.js';
 import { queueNotice } from './notifications.js';
 
 const MAX_MEMBERS = 10;
@@ -51,17 +52,34 @@ export async function joinHousehold(user, code) {
   return household;
 }
 
-/** Leaving takes your own expenses with you. The last one out closes it. */
+/** The shared budgets that the last one out can keep: not those for something they have a budget of their own for. */
+async function budgetsToKeep(user, household) {
+  const budgets = await prisma.budget.findMany({ where: { OR: [{ householdId: household.id }, { userId: user.id }] } });
+  const own = new Set(budgets.filter(b => b.userId).map(b => b.category));
+  const kept = [];
+  for (const { id, category, householdId } of budgets) {
+    if (householdId && !own.has(category) && (category === 'total' || await isValidCategory(user.id, category))) kept.push(id);
+  }
+  return kept;
+}
+
+/**
+ * Leaving takes your own expenses with you. The last one out closes it, and keeps its budgets.
+ * @returns {Promise<Object>} the household as it was; `others` are the members who stay, `budgets` how many shared budgets it had
+ */
 export async function leaveHousehold(user) {
   const household = await getHousehold(user);
   if (!household) throw new UserError('You are not in a household.', { status: 404 });
   const others = household.members.filter(m => m.id !== user.id);
+  const budgets = await prisma.budget.count({ where: { householdId: household.id } });
+  const kept = others.length || !budgets ? [] : await budgetsToKeep(user, household);
   await prisma.$transaction([
     // What a former housemate still owes comes from outside from now on.
     prisma.$executeRaw`
       UPDATE "Receipt" SET "householdId" = NULL, "paidBack" = "paidBack" + "paidBackHome", "paidBackHome" = 0
       WHERE "userId" = ${user.id} AND "householdId" = ${household.id}`,
     prisma.user.update({ where: { id: user.id }, data: { householdId: null } }),
+    prisma.budget.updateMany({ where: { id: { in: kept } }, data: { householdId: null, userId: user.id } }),
     others.length
       // The old invite would let them straight back in.
       ? prisma.household.update({
@@ -69,7 +87,7 @@ export async function leaveHousehold(user) {
       })
       : prisma.household.delete({ where: { id: household.id } }),
   ]);
-  return household;
+  return { ...household, others, budgets };
 }
 
 function requireOwner(user, household) {

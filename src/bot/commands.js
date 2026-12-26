@@ -37,7 +37,7 @@ import { ACCOUNT_COMMANDS, moved, showAccounts } from './accounts.js';
 import { BILL_COMMANDS, stopBill } from './bills.js';
 import { CARD_COMMANDS } from './cards.js';
 import { showReview } from './entries.js';
-import { HELP_MENU, accountLine, clean, entryLine, helpText, money, plural } from './messages.js';
+import { HELP, HELP_MENU, HELP_TOPIC_MENU, accountLine, clean, entryLine, helpAbout, money, plural } from './messages.js';
 import { NAME, PEOPLE_COMMANDS } from './people.js';
 
 const bar = percent => '▓'.repeat(Math.min(10, Math.max(0, Math.round(percent / 10)))) + '░'.repeat(10 - Math.min(10, Math.max(0, Math.round(percent / 10))));
@@ -454,7 +454,7 @@ async function sendExport(ctx, format, text = '') {
     const file = await buildLogbook(ctx.user, { ...range, label: `${taxYearOf(ctx.today)} tax year` });
     return ctx.document({ ...file, caption: `🚗 ${plural(file.count, 'trip')}` });
   }
-  if (/\bfor\s+(?:my\s+)?(?:tax|sars)\b/i.test(rest)) {
+  if (/(?:^|\bfor\s+)(?:my\s+|the\s+)?(?:tax|sars)\b/i.test(rest)) {
     const year = taxYearIn(ctx, rest);
     const file = await buildExport(ctx.user, format, { ...taxYearRange(year), kind: 'taxyear', label: `${year} tax year` }, { tax: true });
     return ctx.document({ ...file, caption: `🗂️ For tax, ${year} tax year: ${plural(file.count, 'expense')}. The slips themselves are on your dashboard under Reports.` });
@@ -531,25 +531,51 @@ async function forget(ctx, name) {
 
 // ── Household ────────────────────────────────────────────────────────────────
 
+const WHAT_IS_SHARED = 'Shared are expenses and budgets. Bills, accounts, goals and who owes you stay yours alone.';
+
 function inviteText(household) {
   return `Ask them to send me this: *join ${household.inviteCode}*\nPeople who are new here also need the admin's approval first.`;
 }
 
 async function household(ctx) {
   const home = await getHousehold(ctx.user);
-  if (!home) return ctx.reply('👪 Share expenses and budgets with your family or housemates. Start with *create household*, or send *join CODE* if someone invited you.');
+  if (!home) return ctx.reply(`👪 Share expenses and budgets with your family or housemates. Start with *create household*, or send *join CODE* if someone invited you.\n\n_${WHAT_IS_SHARED}_`);
   const range = currentMonth(ctx.today);
   const entries = await loadEntries(ctx.user, { start: range.start, end: range.end, view: 'home' });
   const shared = entries.filter(e => e.type === 'expense');
   const line = m => `• ${memberName(m)}${m.id === ctx.user.id ? ' (you)' : ''}: ${money(ctx, totals(shared.filter(e => e.userId === m.id)).spent)}`;
-  return ctx.reply(`👪 *${home.name}* this month: ${money(ctx, totals(shared).spent)}\n${home.members.map(line).join('\n')}\n\n*Invite someone*\n${inviteText(home)}\n\n_Mark something as *private* to keep it to yourself. *leave household* stops sharing._`);
+  return ctx.reply(`👪 *${home.name}* this month: ${money(ctx, totals(shared).spent)}\n${home.members.map(line).join('\n')}\n\n*Invite someone*\n${inviteText(home)}\n\n_${WHAT_IS_SHARED} Mark an expense as *private* to keep it to yourself. *leave household* stops sharing._`);
+}
+
+/** Leaving cannot be undone: what was shared is not shared again by coming back. So this asks first. */
+async function askToLeave(ctx) {
+  const home = await getHousehold(ctx.user);
+  if (!home) return ctx.reply('👪 You are not in a household. Start one with *create household*.');
+  const isLast = home.members.length === 1;
+  return ctx.reply([
+    `Leave *${home.name}*?`,
+    isLast ? 'You are the last one in it, so this closes it. Your expenses and its budgets stay with you.'
+      : 'You no longer see what the others share. Your own expenses go with you and become private. The shared budgets stay with the others.',
+  ].join('\n'), [{ id: `leave:${home.id}`, title: '👋 Leave' }, { id: 'leave:no', title: 'Stay' }]);
+}
+
+/** The answer to that question. An old button is not about a household they joined since. */
+export async function leaveNow(ctx, householdId) {
+  if (householdId === 'no') return ctx.reply('👍 Nothing changed.');
+  if (ctx.user.householdId !== householdId) return ctx.reply('You are no longer in that household.');
+  const { name, others, budgets } = await leaveHousehold(ctx.user);
+  await ctx.done('final', { text: others.length ? 'You left the household. To come back you need a new code: ask someone in it to send me *household*.' : 'The household is closed. *create household* starts a new one.' });
+  return ctx.reply([
+    `👋 You left *${name}*. Your own expenses came with you and are no longer shared.`,
+    budgets > 0 && (others.length ? 'The shared budgets stay with the others. Send *budget groceries 3000* to set one for yourself.' : 'Its budgets are yours now. Send *budgets* to see them.'),
+  ].filter(Boolean).join('\n'));
 }
 
 const NO_CODE = '👪 To join a household I need its code. It is in the invitation you got, and you send it like this: *join AB12CD34*.\nNo invitation yet? Ask someone in the household to send me *household*, and they get the code.';
 
 async function join(ctx, code) {
   const home = await joinHousehold(ctx.user, code);
-  return ctx.reply(`👪 You joined *${home.name}*. What you log from now on is shared; what you logged before stays yours. Reply *private* to keep something to yourself.`);
+  return ctx.reply(`👪 You joined *${home.name}*. What you log from now on is shared; what you logged before stays yours. Reply *private* to keep something to yourself.\n\n_${WHAT_IS_SHARED}_`);
 }
 
 const PARTNER = /^(?:partner|wife|husband|spouse|girlfriend|boyfriend|fianc[ée]e?|housemate|flatmate|roommate|other half|better half|vrou|man|maat)$/i;
@@ -654,7 +680,8 @@ const onOrOff = what => new RegExp(`^(?:(stop|no(?:\\s+more)?|(?:turn|switch)\\s
 
 const COMMANDS = [
   [/^(?:hi|hello|hey|hallo|start|menu|sawubona|molo|howzit)$/i, ctx => ctx.list(`👋 Hi${ctx.user.name ? ` ${ctx.user.name}` : ''}! Tell me what you spent (*coffee 45*), send a slip, or pick something here.`, 'Menu', HELP_MENU)],
-  [/^(?:help|commands|\?|hulp)$/i, ctx => ctx.reply(helpText())],
+  [/^(?:help|commands|\?|hulp)$/i, ctx => ctx.list(HELP, 'More', HELP_TOPIC_MENU)],
+  [/^(?:help|hulp)\s+(?:me\s+)?(?:(?:with|about|on|for|met)\s+)?(?:my\s+|the\s+)?([\p{L} ]{3,30})$/iu, (ctx, m) => { const text = helpAbout(m[1].trim()); return text ? ctx.reply(text) : false; }],
   [/^(?:thanks|thank you|thx|ta|dankie|ok|okay|cool|nice|great|perfect|👍|🙏)$/i, () => true], // no reply needed
 
   [/^(?:(my)\s+)?(?:summary|overview|totals?|opsomming)(?:\s+(?:for\s+|of\s+)?(.+))?$/i, (ctx, m) => {
@@ -726,16 +753,13 @@ const COMMANDS = [
   [/^forget\s+(?:(?:the\s+)?rule\s+(?:for\s+)?)?(.+)$/i, (ctx, m) => forget(ctx, m[1])],
 
   [/^(?:household|family|share|members)$/i, household],
-  [/^(?:create|start|new)\s+(?:a\s+)?(?:household|family)(?:\s+(.+))?$/i, async (ctx, m) => {
+  [/^(?:(?:create|start|new)\s+(?:a\s+)?(?:household|family)|(?:household|family)\s+(?:create|start|new))(?:\s+(.+))?$/i, async (ctx, m) => {
     const home = await createHousehold(ctx.user, m[1]);
-    return ctx.reply(`👪 *${home.name}* is ready. What you log from now on is shared with everyone in it.\n\n${inviteText(home)}`);
+    return ctx.reply(`👪 *${home.name}* is ready. What you log from now on is shared with everyone in it.\n_${WHAT_IS_SHARED}_\n\n${inviteText(home)}`);
   }],
   [/^join\s+(?:(?:with\s+)?code\s+)?([a-z0-9]{8})$/i, (ctx, m) => join(ctx, m[1])],
   [/^(?:(?:i\s+)?(?:want|would like)\s+to\s+)?join(?:\s+(?:an?|the|my|our|your))?(?:\s+(?:household|family|us|code))?$/i, ctx => ctx.reply(NO_CODE)],
-  [/^leave\s+(?:the\s+|my\s+)?(?:household|family)$/i, async ctx => {
-    const home = await leaveHousehold(ctx.user);
-    return ctx.reply(`👋 You left ${home.name}. Your own expenses came with you and are no longer shared.`);
-  }],
+  [/^(?:leave|exit|quit)\s+(?:the\s+|my\s+|our\s+)?(?:household|family)$/i, askToLeave],
 
   [/^(?:how\s+much|what)\s+(?:did|has|have|does|do)\s+(?!(?:i|we|you|it)\s)(.{2,40}?)\s+(?:spend|spent)(?:\s+(.+?))?\??$/i, (ctx, m) => spentBy(ctx, m[1], m[2])],
   [/^who\s+(?:spent|spends)\s+(?:what|how\s+much|the\s+most|more|most)(?:\s+(.+?))?\??$/i, (ctx, m) => spentBy(ctx, '', m[1])],

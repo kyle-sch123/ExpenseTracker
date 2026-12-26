@@ -234,22 +234,50 @@ test('leaving takes your own expenses along and closes an empty household', asyn
   const { partner, code } = await makeHousehold();
   await say('coffee 45');
   await say('petrol 700', partner);
+  const { householdId } = await fresh(partner);
   const [ask] = await app.say(partner, 'leave household');
-  if (ask.buttons.length) await app.tap(partner, ask.buttons[0].id);
+  assert.match(ask.text, /become private\. The shared budgets stay with the others/);
+  await app.tap(partner, ask.buttons[1].id);
+  assert.equal((await fresh(partner)).householdId, householdId, 'they changed their mind');
+  assert.match((await app.tap(partner, ask.buttons[0].id))[0].text, /You left/);
   assert.equal((await fresh(partner)).householdId, null);
+  assert.match(await say('undo', partner), /To come back you need a new code/);
   assert.match(await say('summary'), /R 45\.00/);
+  assert.match((await app.tap(partner, ask.buttons[0].id))[0].text, /no longer in that household/, 'an old button');
   const [askMe] = await app.say(user, 'leave household');
-  if (askMe.buttons.length) await app.tap(user, askMe.buttons[0].id);
+  await app.tap(user, askMe.buttons[0].id);
   assert.equal(await app.prisma.household.count(), 0);
   assert.equal(await app.prisma.receipt.count(), 2);
   assert.match(await say(`join ${code}`, partner), /does not work/);
+  assert.match(await say('leave household'), /You are not in a household/);
+});
+
+test('the last one out of a household keeps its budgets', async () => {
+  const { partner } = await makeHousehold();
+  await say('budget groceries 6000');
+  await say('budget total 20000');
+  await say('my budget total 9000');
+  const leave = async who => (await app.tap(who, (await app.say(who, 'leave household'))[0].buttons[0].id))[0].text;
+  assert.match(await leave(partner), /The shared budgets stay with the others/);
+  assert.match(await say('budgets', partner), /no budgets|budget groceries/i);
+  assert.match(await leave(user), /Its budgets are yours now/);
+  const budgets = await app.prisma.budget.findMany({ orderBy: { category: 'asc' } });
+  assert.deepEqual(budgets.map(b => [b.category, b.amount, b.userId]), [['groceries', 6000, user.id], ['total', 9000, user.id]]);
+});
+
+test('a household says what is shared and what is not', async () => {
+  assert.match(await say('household'), /Bills, accounts, goals and who owes you stay yours alone/);
+  const { partner } = await makeHousehold();
+  assert.match(await say('household'), /Bills, accounts, goals and who owes you stay yours alone/);
+  await say('bill rent 9000 monthly');
+  assert.match(await say('bills', partner), /No bills yet[\s\S]*keeps their own bills/);
 });
 
 test('an invite code works until someone leaves, and the owner hears who joins', async () => {
   const { partner, code } = await makeHousehold();
   assert.match(await say('coffee 45'), /———\n👋 \*Thandi\* joined The Dube family/);
   const [ask] = await app.say(partner, 'leave household');
-  if (ask.buttons.length) await app.tap(partner, ask.buttons[0].id);
+  await app.tap(partner, ask.buttons[0].id);
   assert.match(await say(`join ${code}`, partner), /does not work/);
   assert.equal(await app.prisma.household.count(), 1);
 });

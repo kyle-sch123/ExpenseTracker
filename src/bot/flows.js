@@ -19,7 +19,7 @@ import { handleAccountAction } from './accounts.js';
 import { handleAdminAction } from './admin.js';
 import { isWhen, moveBill, newBill, payBills, skipOne } from './bills.js';
 import { PAID_CARD, answerCard } from './cards.js';
-import { ownBudget, runCommand } from './commands.js';
+import { leaveNow, ownBudget, runCommand } from './commands.js';
 import { isUndo, parseCorrection } from './corrections.js';
 import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, splitNote } from './entries.js';
 import { plural } from './messages.js';
@@ -197,7 +197,9 @@ export async function continueFlow(ctx, text) {
       return true;
     }
     // "That was yesterday" after moving money must not change the expense before it.
-    if (REDO.has(session.data.kind) && session.data.said && !ctx.replyTo && !PAID_CARD.test(text) && parseCorrection(text, ctx)?.action === 'patch') {
+    const paid = text.match(/^paid\s+(.+)$/i)?.[1].toLowerCase(); // "bill credit card 3000", "paid credit card"
+    const isPayment = PAID_CARD.test(text) || (paid && session.data.said?.toLowerCase().includes(paid));
+    if (REDO.has(session.data.kind) && session.data.said && !ctx.replyTo && !isPayment && parseCorrection(text, ctx)?.action === 'patch') {
       await setSession(ctx.user.phone, 'done', session.data);
       await ctx.reply(`Do you mean *${session.data.said}*? Send *undo*, and then all of it again the right way.\n_To change an expense, reply to the message about it._`);
       return true;
@@ -370,6 +372,7 @@ export async function handleAction(ctx, id) {
         await ctx.reply(dropped.length ? '↩️ No longer claimed. It counts as your own spending again.' : 'There is no open claim on this one any more.');
         return true;
       }
+      case 'leave': await leaveNow(ctx, action); return true;
       case 'trip': await deleteTrip(ctx.user, value); await ctx.reply('↩️ Trip removed.'); return true;
       case 'wipe': {
         // Only while the question is open, so an old button cannot erase anything.

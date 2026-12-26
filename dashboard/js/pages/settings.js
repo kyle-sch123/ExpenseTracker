@@ -105,7 +105,7 @@ function household() {
       const name = field({ label: 'Name of the household', hint: 'For example: Our home.', required: 'Give the household a name.', attrs: { maxlength: 40 } });
       const code = field({ label: 'Invite code', hint: 'Ask the person who started the household for it.', required: 'Type the invite code.', attrs: { maxlength: 12, autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false' } });
       replace(box,
-        h('p', { class: 'muted', text: 'Share a ledger with a partner or housemates. Everyone sees what is shared, each person can only change their own entries, and anything can be kept private.' }),
+        h('p', { class: 'muted', text: 'Share a ledger with a partner or housemates. Everyone sees what is shared, each person can only change their own entries, and anything can be kept private. Bills, accounts, goals and who owes you stay yours alone.' }),
         h('div', { class: 'grid grid-2' },
           h('div', { class: 'stack-sm' }, h('h3', { class: 'card-title', text: 'Start one' }), inlineForm([name], 'Start household', () => update(async () => { await api('/household', { method: 'POST', body: { name: name.value } }); toast('Household started. Share the invite code to let others in.'); }))),
           h('div', { class: 'stack-sm' }, h('h3', { class: 'card-title', text: 'Join one' }), inlineForm([code], 'Join household', () => update(async () => { const r = await api('/household/join', { method: 'POST', body: { code: code.value } }); toast(`You joined ${r.household.name}.`); })))));
@@ -138,7 +138,7 @@ function household() {
       h('div', null, h('button', {
         type: 'button', class: 'btn btn-danger-quiet', text: 'Leave household…', onclick: () => confirmDialog({
           title: `Leave ${home.name}?`, confirm: 'Leave household',
-          text: `You stop seeing what the others share and the shared budgets. Your own entries go with you and become private.${home.members.length === 1 ? ' You are the last one in it, so the household and its shared budgets are removed.' : home.isOwner ? ' Someone else takes over as the one in charge.' : ''}`,
+          text: `${home.members.length === 1 ? '' : 'You stop seeing what the others share and the shared budgets. '}Your own entries go with you and become private.${home.members.length === 1 ? ' You are the last one in it, so this closes it. Its budgets become yours.' : home.isOwner ? ' Someone else takes over as the one in charge.' : ''}`,
           work: () => api('/household/leave', { method: 'POST' }),
         }).then(ok => { if (ok) { toast(`You left ${home.name}.`); update(async () => {}); } }),
       })));

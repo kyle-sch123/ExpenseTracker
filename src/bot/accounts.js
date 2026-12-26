@@ -1,16 +1,17 @@
 // Chat about accounts: what they hold, and money that only moves between them.
 // Moving money is not spending it, also for people who keep no accounts here.
 
-import { extractDate, formatDay } from '../utils/dates.js';
+import { addDays, extractDate, formatDay } from '../utils/dates.js';
 import { normalizeMerchant } from '../config/merchants.js';
 import { UserError } from '../utils/errors.js';
 import {
   accountKind, addTransfer, createAccount, deleteAccount, deleteTransfer, findAccount, kindNamed, listAccounts, ownAccounts, payOff, setBalance, together,
   withCards,
 } from '../services/accounts.js';
+import { hasPaidBy } from '../services/expenses.js';
 import { isBillFor, listRecurring } from '../services/recurring.js';
 import { readPlace } from './corrections.js';
-import { accountNote } from './entries.js';
+import { accountNote, saveEntries } from './entries.js';
 import { accountLine, billNote, cardLines, clean, money } from './messages.js';
 import { extractAmount } from './quickAdd.js';
 
@@ -188,12 +189,14 @@ async function record(ctx, accounts, { amount, date, from, to, purpose, note }) 
   if (from && from.id === to?.id && from.id) throw new UserError('That is the same account twice. For example: *moved 500 from savings to bank*');
   const count = isCash
     ? { id: `count:cash:${amount}:${purpose || 'Cash'}`.slice(0, 256), title: '💸 Count as spent' }
-    : { id: `count:out:${amount}:${(to?.name || 'Transfer')}`, title: '💸 Count as spent' };
+    : { id: `count:out:${amount}:${to ? `${to.name}${to.kind === 'card' ? ' payment' : ''}` : 'Transfer'}`, title: '💸 Count as spent' };
 
   if (!from?.id && !to?.id) {
     return ctx.reply([
-      isCash ? '💵 Taking out cash is not spending it yet, so I logged nothing. Tell me what you pay with it, like *taxi 30 cash*.' : '🔁 Moving money is not spending it, so I logged nothing.',
-      '_Want me to keep track of what is where? Send *balance 12000* with what is in your bank._',
+      isCash ? '💵 Taking out cash is not spending it yet, so I logged nothing. Tell me what you pay with it, like *taxi 30 cash*.'
+        : to?.kind === 'card' ? '💳 What you bought with the card already counted, so I logged nothing for paying it off.' : '🔁 Moving money is not spending it, so I logged nothing.',
+      to?.kind === 'card' ? '_Want to see what you owe on it? Send *balance credit card 5000* with what it is now._'
+        : '_Want me to keep track of what is where? Send *balance 12000* with what is in your bank._',
     ].join('\n\n'), [count]);
   }
 
@@ -299,6 +302,27 @@ async function paidOff(ctx, text) {
   return record(ctx, accounts, { amount: amount.amount, date, from, to: account });
 }
 
+const CARD = /^(?:(?:on|off|towards|to)\s+)*(?:(?:my|the|our)\s+)?(?:credit\s?card|kredietkaart)(?:\s+(?:bill|debt|account|(?:re)?payment|statement))?$/i;
+
+/**
+ * "Paid my credit card 3000", when the card is no account here. What they buy with it may be logged
+ * already: then paying it off would count all of that again.
+ */
+async function paidCard(ctx, text) {
+  const { date, rest } = extractDate(text, ctx.today);
+  const amount = readAmount(ctx, rest);
+  const { said: source, rest: words } = take(amount?.rest || '', 'from|out of');
+  if (!amount?.amount || !CARD.test(words)) return false;
+  const accounts = await listAccounts(ctx.user);
+  const from = source ? meant(accounts, source) : null;
+  if (source && !from) return false;
+  if (await hasPaidBy(ctx.user, 'Credit card', addDays(ctx.today, -45))) return record(ctx, accounts, { amount: amount.amount, date, from, to: { kind: 'card', name: 'Credit card' } });
+  return saveEntries(ctx, [{
+    type: 'expense', amount: amount.amount, currency: amount.currency, merchant: 'Credit card payment', category: 'fees', categoryIsExplicit: true,
+    date: date || ctx.today, ...(from?.id && { accountId: from.id }),
+  }], { note: '_Do you also tell me what you buy with the card? Then this counts it twice. Send *balance credit card 5000* with what you owe on it, and paying it off no longer counts as spending._' });
+}
+
 /**
  * Pay what is left of a card's statement, out of the main account.
  * @param {number} [most] - what a message said there was to pay; some of it may be paid since
@@ -365,6 +389,8 @@ export const ACCOUNT_COMMANDS = [
   [/^(?:i\s+)?(?:just\s+)?(?:withdrew|withdraw|drew|took\s+out|(?:cash\s+)?withdrawal(?:\s+of)?|atm)\s+(.*\d.*)$/i, (ctx, m) => withdrew(ctx, m[1])],
   [/^(\S*\d\S*(?:\s\d{3})*)\s+(?:cash\s+)?(?:withdrawal|withdrawn|from\s+(?:the\s+)?atm)(?:\s+(.+))?$/i, (ctx, m) => withdrew(ctx, `${m[1]} ${m[2] || ''}`)],
   [/^(?:i\s+)?(?:take|took)\s+(.*\d.*?\s+(?:out\s+)?(?:of|from)\s+.+)$/i, (ctx, m) => tookOut(ctx, m[1])],
+  [/^(?:i\s+)?(?:just\s+)?(?:(?:re)?paid|settled)\s+(?:off\s+)?(.*\d.*)$/i, (ctx, m) => paidCard(ctx, m[1])],
+  [/^((?:my\s+)?credit\s?card\s+(?:re)?payment\s.*\d.*)$/i, (ctx, m) => paidCard(ctx, m[1])],
   [/^([^\d\s][^\d]{2,30}?)\s+(\d.*|r\s?\d.*)$/i, (ctx, m) => addToSavings(ctx, m[1], m[2])],
 ];
 
