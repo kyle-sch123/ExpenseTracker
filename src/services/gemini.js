@@ -236,6 +236,7 @@ const messageSchema = (categories, voice) => object({
     payment_method: nullable('string'),
     note: nullable('string'),
     paid_back_by: nullable('string', { description: 'Only when they say an employer, client, insurer or someone else will pay this back: who' }),
+    keep_private: { type: 'boolean', description: 'True only when they ask to keep it private, secret or hidden from others' },
     repeats: { type: 'string', enum: [UNKNOWN, 'weekly', 'monthly', 'yearly'], description: 'Only for a bill or income they say comes back regularly' },
     repeats_every: { type: 'integer', description: 'Usually 1. Every two weeks is weekly with 2, quarterly is monthly with 3' },
   })),

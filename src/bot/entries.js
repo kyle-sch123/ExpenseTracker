@@ -4,7 +4,7 @@
 import { nanoid } from 'nanoid';
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
-import { formatMoney } from '../utils/money.js';
+import { formatMoney, round2 } from '../utils/money.js';
 import { extractDate, formatDay, relativeDay, todayIn, toYmd } from '../utils/dates.js';
 import {
   EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryEmoji, categoryLabel, matchCategory,
@@ -20,6 +20,7 @@ import { createRecurring, isOnce, listRecurring, rhythm, shiftDue } from '../ser
 import { applyRuleToPast, deleteRule } from '../services/rules.js';
 import { clearSession, getSession, setSession } from '../services/conversationState.js';
 import { normalizeMerchant } from '../config/merchants.js';
+import { inOwnMoney } from './amounts.js';
 import { parseCorrection, readDeadline, readPlace } from './corrections.js';
 import { firstDueDate, extractAmount, parseQuickAdd } from './quickAdd.js';
 import { REVIEW_TEXT, accountLine, asSlip, batchCard, billNote, cardLines, dividedCard, entryAmount, entryButtons, entryCard, entryLine, strayNote } from './messages.js';
@@ -60,10 +61,10 @@ const movesOf = ({ accountId, loanId }) => [accountId, loanId];
 
 /** Ask what an amount was for when someone sends only a number. */
 export async function askWhatFor(ctx, entry) {
-  const { type, amount, currency, date, paymentMethod, accountId, tags, isBusiness } = entry;
-  await setSession(ctx.user.phone, 'what-for', { type, amount, currency, date, paymentMethod, accountId, tags, isBusiness });
-  const money = formatMoney(amount, currency || ctx.user.currency);
-  await ctx.reply(type === 'income' ? `Where did the *${money}* come from?\n_For example: salary_` : `What was the *${money}* for?\n_For example: lunch at Nando's_`);
+  const { type, amount, currency, date, paymentMethod, accountId, tags, isBusiness, isPrivate } = entry;
+  await setSession(ctx.user.phone, 'what-for', { type, amount, currency, date, paymentMethod, accountId, tags, isBusiness, isPrivate });
+  const sum = `*${formatMoney(amount, currency || ctx.user.currency)}*${isPrivate && ctx.user.householdId ? ' 🔒' : ''}`;
+  await ctx.reply(type === 'income' ? `Where did the ${sum} come from?\n_For example: salary_` : `What was the ${sum} for?\n_For example: lunch at Nando's_`);
 }
 
 /**
@@ -84,7 +85,7 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
   for (const e of bills) {
     const known = e.recurring.isPlan ? await knownBill(user, e) : null;
     const { bill, note, buttons } = known ? knownNote(ctx, known, e.amount) : await saveBill(ctx, e);
-    billNotes.push(note);
+    billNotes.push(e.isPrivate && user.householdId ? `${note}\n_🔒 Only you see your bills. What you pay is shared, so reply *private* to the payment._` : note);
     if (bills.length === 1 && !single.length) billButtons = buttons;
     if (!known) undoBills.push({ id: bill.id, before: bill.earlier });
   }
@@ -94,13 +95,22 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
     return id;
   }
 
+  // What is claimed back is in the currency of the expense, unless they said another.
+  for (const e of single.filter(s => s.claimAmount)) {
+    e.claimCurrency ||= e.currency || user.currency;
+    if (e.claimCurrency !== e.currency) e.claimAmount = (await inOwnMoney(ctx, { amount: e.claimAmount, currency: e.claimCurrency })).amount;
+  }
+
   const batchId = nanoid(12);
   const { results, alerts } = await createEntries(user, single.map(({ bill, ...input }) => ({ input, bill })), { source, batchId, today });
   const saved = results.map(r => r.entry);
   const claimed = single.length === 1 && single[0].claimFrom && saved[0].type === 'expense' ? claimNote({ person: single[0].claimFrom, amount: saved[0].paidBack }, saved[0], user) : null;
   const notes = [note, claimed, ...results.map(r => billNote(r.bill, today)), ...alerts, ...billNotes];
 
-  if (people?.length && saved.length === 1) notes.unshift(await splitNote(ctx, saved[0], people));
+  if (people?.length && saved.length === 1) {
+    // It is saved, whatever is wrong with the split.
+    notes.unshift(await splitNote(ctx, saved[0], people).catch(err => { if (err instanceof UserError) return `⚠️ Not split. ${err.message}`; throw err; }));
+  }
   let card = saved.length === 1 ? entryCard(claimed ? { ...saved[0], paidBack: 0 } : saved[0], { user, today, custom }) : batchCard(saved, { user, today, custom });
   if (single[0].parts && saved.length === 1) {
     const { entry, parts } = await divideEntry(user, saved[0].id, single[0].parts, { today });
@@ -260,7 +270,7 @@ function claimNote({ person, amount }, entry, { currency }) {
 }
 
 /** Somebody else pays an expense back, all of it or a part. Without a name, whoever did so last time. */
-export async function claimFor(ctx, entry, { person, amount, drop }) {
+export async function claimFor(ctx, entry, { person, amount: said, currency, drop }) {
   const { user, today, custom } = ctx;
   const about = entryLine(entry, user, today, custom);
   if (drop) {
@@ -270,9 +280,12 @@ export async function claimFor(ctx, entry, { person, amount, drop }) {
   }
   const who = person || await lastClaimant(user);
   if (!who) {
-    await setSession(user.phone, 'claim', { id: entry.id, amount });
+    await setSession(user.phone, 'claim', { id: entry.id, amount: said, currency });
     return ctx.reply(`Who pays *${entry.merchant}* back? For example your employer, a client or the medical aid.`);
   }
+  // In the currency of the expense, unless they said another.
+  const amount = !said ? undefined : currency && currency !== entry.currency ? (await inOwnMoney(ctx, { amount: said, currency })).amount
+    : round2(Math.abs(said * entry.homeTotal / entry.total));
   const claim = await claimEntry(user, entry.id, { person: who, amount });
   const id = await ctx.reply(paragraphs(about, `${claimNote(claim, entry, user)}\n_Send *claims* for the list, and *${claim.person} paid* once the money is in._`), [
     { id: claim.replaced ? `claim:back:${entry.id}:${claim.replaced.amount}:${claim.replaced.person}` : `claim:drop:${entry.id}`, title: '↩️ Undo' },
@@ -422,7 +435,9 @@ async function applyPatch(ctx, id, patch, { learn } = {}) {
   const earlier = restorePatch(before, entry);
   if (!Object.keys(earlier).length && !before.needsReview) {
     if (ctx.last) await setSession(user.phone, 'done', ctx.last); // "undo" still means what came before this
-    return ctx.remember(await ctx.reply(entryCard(entry, { user, today, custom, title: '👍 *It says that already*' }), entryButtons(entry).slice(1)), [entry]);
+    const isAlone = 'isPrivate' in patch && !user.householdId;
+    const title = isAlone ? '🔒 *Only you see your expenses*, as long as you are not in a household.' : '👍 *It says that already*';
+    return ctx.remember(await ctx.reply(entryCard(entry, { user, today, custom, title }), entryButtons(entry).slice(1)), [entry]);
   }
   const lesson = learned && `🧠 From now on I file ${learned.merchant} under ${categoryLabel(learned.category)}.`;
   const balances = ['accountId', 'loanId', 'homeTotal'].some(key => before[key] !== entry[key])

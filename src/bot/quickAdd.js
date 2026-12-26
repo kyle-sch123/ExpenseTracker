@@ -541,6 +541,37 @@ export function takeAccount(text, accounts = []) {
   return { rest: text };
 }
 
+// ── Hidden from the household ────────────────────────────────────────────────
+
+const IT = '(?:it|this|that|them|these|those|both|all|everything)';
+const KEEP = `(?:keep|make|mark|log|save)\\s+(?:${IT}\\s+|one\\s+)*(?:as\\s+|a\\s+)*`;
+// "Private lessons" and "private hospital" say what it was, and not who may see it.
+const KIND_OF_PRIVATE = 'schools?|lessons?|tuition|tut(?:or|ori)\\w*|teachers?|class(?:es)?|doctors?|dr|gp|hospitals?|clinics?|nurses?|wards?|rooms?|physio\\w*|dentists?|specialists?|practice|consult\\w*|medical|health\\w*|cars?|drivers?|taxis?|cabs?|shuttles?|transfers?|jets?|charters?|plates?|tours?|guides?|guided|chefs?|cooks?|coach\\w*|train(?:er|ing)|sessions?|part(?:y|ies)|functions?|events?|dining|hire|parking|security|propert(?:y|ies)|beach|game|villas?|cabins?|bank\\w*|clients?|wealth|equity|loans?|label|investigators?|detectives?|college|creche|nursery|sale|skool|lesse?|dokter|hospitaal|kliniek';
+const HIDDEN = `(?:please\\s+)?(?:${[
+  `(?:${KEEP})?(?:private|privaat)(?!\\s+(?:${KIND_OF_PRIVATE})\\b)(?:\\s+(?:expenses?|purchases?))?`,
+  `${KEEP}(?:secret|hidden|to\\s+myself)`,
+  `hide\\s+${IT}(?:\\s+one)?(?:\\s+from\\s+.+)?`,
+  '(?:don\'?t|do\\s+not)\\s+(?:show|share|tell)\\b.*',
+  '(?:just|only)\\s+(?:for\\s+)?me(?:\\s+(?:to|can)\\s+see(?:\\s+it)?)?(?=[\\s.!)]*(?:$|:))',
+].join('|')})(?:\\s+(?:please|pls))?`;
+const IS_PRIVATE = new RegExp(`(?:^|[\\s,;:.([*_#])\\s*(?:(?:and|but)\\s+)?${HIDDEN}(?=[\\s,;:.)\\]*_!]|$)[\\s,;:.)\\]*_!]*`, 'i');
+const NOT_PRIVATE = /(?:^|[\s,;:.(])\s*(?:and\s+|but\s+)?(?:(?:it|this|that)(?:'s|\s+is)\s+)?(?:not|no\s+longer)\s+(?:private|privaat)(?:\s+(?:any\s?more|now))?(?=[\s,;:.)!]|$)[\s,;:.)!]*/i;
+// "private: gift 350, flowers 200" and "gift 350, flowers 200, keep it private" are about both.
+const PRIVATE_FROM_HERE = new RegExp(`^\\s*${HIDDEN}(?:\\s*:|\\s+[–-]\\s)\\s*`, 'i');
+const PRIVATE_UP_TO_HERE = new RegExp(`\\s*(?:[,;.]|\\s[–-]\\s)\\s*(?:(?:and|but)\\s+)?${HIDDEN}[\\s.!)]*$`, 'i');
+
+/**
+ * Whether the others in their household must not see it: "gift 350 private", "keep it private", "don't tell Sipho".
+ * @returns {{ isPrivate: boolean, rest: string }} `rest` is empty when nothing else was said
+ */
+export function takePrivate(text) {
+  const not = text.match(NOT_PRIVATE);
+  const m = not || text.match(IS_PRIVATE);
+  if (!m) return { isPrivate: false, rest: text };
+  const rest = squeeze(`${text.slice(0, m.index)} ${text.slice(m.index + m[0].length)}`);
+  return { isPrivate: !not, rest: /[\p{L}\d]/u.test(rest) ? rest : '' };
+}
+
 // ── Bills ────────────────────────────────────────────────────────────────────
 
 /**
@@ -577,12 +608,12 @@ const PAYEE = /^(?:i\s+)?paid\s+(?!(?:for|the|my|a|an|back)\b)([\p{L}'-]+(?:\s(?
 const AT_PERCENT = /\sat\s+\d{1,3}(?:[.,]\d+)?\s?%(?!\s*(?:off|discount|tip|vat))(?:\s+(?:interest|a\s+year|per\s+year|p\.?a\b\.?))?/i;
 const FROM_WALLET = /\s(?:out\s+of|from)\s+(?:my|the)\s+(?:wallet|purse|pocket)(?=\s)/i;
 // Somebody else pays it back: "claim from Acme", "claim 800 back from Discovery", "bill to the client".
-const CLAIM = /[\s,;:-]+(?:(?:i(?:'ll|\s+will|\s+can)\s+|to\s+)?(?:re)?claim(?:\s+(?:it|this|that))?(?:\s+back)?(?:\s+(r?\s?\d[\d.,]*)(?:\s+of\s+(?:it|this|that))?)?(?:\s+back)?\s+from|(?:bill|charge)(?:\s+(?:it|this|that))?\s+to|(?:to\s+be\s+|will\s+be\s+|gets?\s+)?(?:re-?imbursed|paid\s+back|refunded)\s+by)\s+(?:my\s+|the\s+)?(\p{L}[\p{L}\p{M}&'. -]{0,38}?)\s*[.!]*\s*$/iu;
+const CLAIM = /[\s,;:-]+(?:(?:i(?:'ll|\s+will|\s+can)\s+|to\s+)?(?:re)?claim(?:\s+(?:it|this|that))?(?:\s+back)?(?:\s+([r$€£]?\s?\d[\d.,]*)(?:\s+of\s+(?:it|this|that))?)?(?:\s+back)?\s+from|(?:bill|charge)(?:\s+(?:it|this|that))?\s+to|(?:to\s+be\s+|will\s+be\s+|gets?\s+)?(?:re-?imbursed|paid\s+back|refunded)\s+by)\s+(?:my\s+|the\s+)?(\p{L}[\p{L}\p{M}&'. -]{0,38}?)\s*[.!]*\s*$/iu;
 
 // The same, told as it is: "uber 240 acme will pay me back", "doctor 800, medical aid pays 600 back", "taxi 90 my work covers it".
 // "Covers" and "refunds" are also things people buy, so those need "it" or "me" after them. "Capitec Pay" is no "pays".
 const PAYS = '(?:(?:will\\s+pay|pays|(?:is|are)\\s+paying|will\\s+reimburse|reimburses?|(?:is|are)\\s+reimbursing)|(?:will\\s+(?:refund|cover)|refunds?|covers?|(?:is|are)\\s+(?:refunding|covering))(?=\\s+(?:me|us|it|this|that|for)\\b))';
-const SUM_BACK = '(r?\\s?\\d[\\d.,]*)';
+const SUM_BACK = '([r$€£]?\\s?\\d[\\d.,]*)';
 const PAYS_BACK = new RegExp(`(?:(?<=\\d)(?:\\s+(?:rand|bucks))?(?:\\s*[,;:-])?|[,;:-])(?:\\s+(?:but|and))?\\s+(?:my\\s+|the\\s+|our\\s+)?(\\p{L}[\\p{L}\\p{M}&'.-]*(?:\\s[\\p{L}\\p{M}&'.-]+){0,2}?)\\s+${PAYS}(?:\\s+(?:me|us))?(?:\\s+${SUM_BACK}(?:\\s+of\\s+(?:it|this|that))?)?(?:\\s+(?:for\\s+)?(?:it|this|that))?(?:\\s+back)?(?:\\s+${SUM_BACK})?\\s*[.!]*\\s*$`, 'iu');
 const NOT_A_PAYER = /^(?:i|we|you|he|she|they|it|who|nobody|no\s+one|someone|somebody|this|that|which|and|but)\b/i;
 
@@ -594,8 +625,8 @@ function takeClaim(text) {
   if (!m || (told && NOT_A_PAYER.test(told[1]))) return null;
   const rest = text.slice(0, m.index);
   if (!extractAmount(rest) || (told && !/\p{L}{2}/u.test(extractAmount(rest).rest))) return null;
-  const amount = asked ? asked[1] : told[2] || told[3];
-  return { person: titleCase(asked ? asked[2] : told[1]), ...(amount && { amount: extractAmount(amount)?.amount }), rest: `${rest} ` };
+  const { amount, currency } = extractAmount((asked ? asked[1] : told[2] || told[3]) || '') || {};
+  return { person: titleCase(asked ? asked[2] : told[1]), ...(amount && { amount }), ...(currency && { currency }), rest: `${rest} ` };
 }
 
 // What people pay from without keeping it here as an account: [savings, credit card, cash].
@@ -649,10 +680,11 @@ function takePlan(text, today) {
   };
 }
 
-function parseSegment(segment, context) {
+function parseSegment(input, context) {
   const { today, custom, accounts, asBill, once } = context;
+  const { isPrivate, rest: segment } = takePrivate(input);
   let text = ` ${segment} `.replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/\bpay day\b/i, 'payday');
-  const entry = { type: 'expense', tags: [], note: null };
+  const entry = { type: 'expense', tags: [], note: null, ...(isPrivate && { isPrivate }) };
 
   text = text.replace(/(^|\s)#([\p{L}\d][\p{L}\d_-]*)/gu, (_, lead, tag) => {
     entry.tags.push(tag.toLowerCase());
@@ -708,6 +740,7 @@ function parseSegment(segment, context) {
   if (claim) {
     entry.claimFrom = claim.person;
     if (claim.amount) entry.claimAmount = claim.amount;
+    if (claim.currency) entry.claimCurrency = claim.currency;
     text = claim.rest;
   }
 
@@ -915,6 +948,7 @@ function oneVisit(shop, entries, total, custom) {
     tags: [...new Set(entries.flatMap(e => e.tags))],
     note: null,
     isBusiness: entries.some(e => e.isBusiness),
+    ...(entries.some(e => e.isPrivate) && { isPrivate: true }),
     date: first.date,
     paymentMethod: entries.find(e => e.paymentMethod)?.paymentMethod || null,
     amount: total ?? sum,
@@ -937,7 +971,7 @@ function oneVisit(shop, entries, total, custom) {
  *   asBill: the message describes a bill, so without a rhythm it is monthly and
  *   "on the 1st" is the day it is due;
  *   once: a bill with a date but no rhythm is a single payment: "the plumber 850 on friday".
- * @returns {null | Array<{type, amount, currency, merchant, category, categoryIsExplicit, date, paymentMethod, tags, note, isBusiness, recurring, tip, items, unsure}>}
+ * @returns {null | Array<{type, amount, currency, merchant, category, categoryIsExplicit, date, paymentMethod, tags, note, isBusiness, isPrivate, recurring, tip, items, unsure}>}
  *   `recurring` is { frequency, interval?, day?, weekday?, remaining?, date?, total?, isGuess?, isPlan? }:
  *   `total` is the price of what is paid in parts; `isGuess`: they did not say how often it comes back;
  *   `isPlan`: a day still to come made it a single payment, "dentist 800 tomorrow".
@@ -950,8 +984,12 @@ export function parseQuickAdd(text, { today, custom = [], accounts = [], asBill 
   const told = asBill ? input : takeClaim(input)?.rest.trim() || input;
   if (!asBill && NOT_SPENDING.some(cue => cue.test(told))) return null;
 
-  const lines = input.split(/\n+/).map(l => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim()).filter(Boolean);
+  let lines = input.split(/\n+/).map(l => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim()).filter(Boolean);
   if (lines.some(l => l.length > 600)) return null;
+  // "keep these private" on a line of its own is about all of them.
+  const isAside = l => !takePrivate(l).rest;
+  let allPrivate = PRIVATE_FROM_HERE.test(input) || lines.some(isAside);
+  if (allPrivate) lines = lines.map(l => l.replace(PRIVATE_FROM_HERE, '')).filter(l => !isAside(l));
 
   // A first line (or prefix) that is only a date applies to everything below.
   let sharedDate = null;
@@ -974,16 +1012,22 @@ export function parseQuickAdd(text, { today, custom = [], accounts = [], asBill 
   const closing = lines.length > 1 ? lines[lines.length - 1].match(TOTAL_LINE) : null;
   const sum = closing && extractAmount(closing[1]);
   if (sum && !sum.rest) { total = sum.amount; lines.pop(); }
-  if (lines.length > 1 && !/\d/.test(lines[0]) && lines[0].split(/\s+/).length <= 5) shop = lines.shift().replace(/[\s:,-]+$/, '');
+  if (lines.length > 1 && !/\d/.test(lines[0]) && lines[0].split(/\s+/).length <= 5) {
+    const top = takePrivate(lines.shift());
+    allPrivate ||= top.isPrivate;
+    shop = top.rest.replace(/[\s:,-]+$/, '');
+  }
 
-  const whole = lines.length === 1 && !asBill ? divided(lines[0], { today, custom, accounts }) : null;
-  if (whole) return [{ ...whole, date: whole.date || sharedDate || today }];
+  const bare = lines.map(l => l.replace(PRIVATE_UP_TO_HERE, ''));
+  const whole = lines.length === 1 && !asBill ? divided(bare[0], { today, custom, accounts }) : null;
+  if (whole) return [{ ...whole, ...((allPrivate || bare[0] !== lines[0]) && { isPrivate: true }), date: whole.date || sharedDate || today }];
 
   const entries = [];
-  for (const line of lines) {
+  for (const [i, line] of bare.entries()) {
     const segments = splitSegments(line, { today, custom });
     const parsed = segments.map(s => parseSegment(s, { today, custom, accounts, asBill, once }));
     if (parsed.some(p => !p)) return null;
+    if (allPrivate || line !== lines[i]) for (const p of parsed) p.isPrivate = true;
     // One date at the end of a list belongs to the whole list.
     const dated = parsed.filter(p => p.date);
     if (parsed.length > 1 && dated.length === 1 && (parsed[0].date || parsed[parsed.length - 1].date)) {

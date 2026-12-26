@@ -21,7 +21,7 @@ import { budgetStatus } from './budgets.js';
 
 const FIELDS = {
   id: true, type: true, date: true, homeTotal: true, total: true, currency: true, fxRate: true, category: true,
-  merchant: true, paymentMethod: true, isBusiness: true, tax: true, recurringId: true, userId: true, tags: true, source: true, slipId: true,
+  merchant: true, paymentMethod: true, isBusiness: true, tax: true, recurringId: true, userId: true, tags: true, source: true, slipId: true, householdId: true,
   paidBack: true, paidBackHome: true,
 };
 
@@ -31,8 +31,9 @@ const sum = (entries, value = costOf) => round2(entries.reduce((total, e) => tot
 const spending = entries => entries.filter(e => e.type === 'expense');
 const earning = entries => entries.filter(e => e.type === 'income');
 
-/** Entries per purchase: a slip divided over categories was one purchase. */
-const purchases = entries => [...Map.groupBy(entries, e => e.slipId || e.id).values()];
+/** What was bought, each with what it cost altogether: a slip divided over categories was one purchase. */
+export const purchases = entries => [...Map.groupBy(entries, e => e.slipId || e.id).values()]
+  .map(parts => (parts.length > 1 ? { ...parts[0], cost: sum(parts) } : parts[0]));
 
 /** VAT in the user's currency: all of it, and on the part they paid themselves. */
 const paidVat = e => (e.tax || 0) * (e.fxRate || 1);
@@ -265,8 +266,7 @@ export async function insights(user, { today, view }) {
   }
 
   // Rent is the biggest every month, so bills are left out here.
-  const [biggest] = purchases(current.filter(e => !e.recurringId))
-    .map(parts => ({ ...parts[0], cost: sum(parts) })).sort((a, b) => b.cost - a.cost);
+  const [biggest] = purchases(current.filter(e => !e.recurringId)).sort((a, b) => b.cost - a.cost);
   const spent = sum(current);
   if (biggest && spent > 0 && current.length >= 5) {
     notes.push({

@@ -6,7 +6,7 @@
 import { MAX_FILE_MB, settings } from '../config/settings.js';
 import { decodeText } from '../utils/csv.js';
 import { UserError } from '../utils/errors.js';
-import { answering } from '../utils/turns.js';
+import { answering, hasChanged } from '../utils/turns.js';
 import { cut } from '../utils/text.js';
 import { interpretText, interpretVoice } from '../services/gemini.js';
 import { previewCsv } from '../services/importer.js';
@@ -20,7 +20,7 @@ import { createContext } from './context.js';
 import { isUndo } from './corrections.js';
 import { askWhatFor, replyWithSlip, saveEntries, tryCorrection } from './entries.js';
 import { continueFlow, handleAction, offerImport } from './flows.js';
-import { findAmount, looksLikeQuestion, looksPrivate, parseQuickAdd, paymentMethod } from './quickAdd.js';
+import { findAmount, looksLikeQuestion, looksPrivate, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
 
 const HINT = "🤔 I didn't get that. Tell me what you spent (*coffee 45*), send a slip, or ask *how much on groceries this month?*\n\nSend *help* to see everything.";
 const TOO_LONG = "📜 That's more than I can read in one go. Please send it in shorter parts.";
@@ -34,9 +34,10 @@ export const handleMessage = (user, message) => answering(async () => {
     await respond(ctx, message);
   } catch (err) {
     if (!(err instanceof UserError)) console.error(`[Bot] ${message.type} message failed:`, err.code ? `${err.code} ${err.message}` : err);
-    await ctx.refuse(explain(err)).catch(e => console.error('[Bot] Could not send the error reply:', e.message));
+    const answer = hasChanged() ? ctx.reply(explainLate(err)) : ctx.refuse(explain(err));
+    await answer.catch(e => console.error('[Bot] Could not send the error reply:', e.message));
   }
-  await ctx.finish();
+  await ctx.finish().catch(err => console.error('[Bot] Could not finish an answer:', err.message)); // it was answered, so not once more
 });
 
 function explain(err) {
@@ -50,6 +51,10 @@ function explain(err) {
     default: return '❌ Something went wrong on my side. Please try again in a minute.';
   }
 }
+
+/** It went wrong after something was saved. Who only hears "try again" sends it once more, and has it twice. */
+const explainLate = err => (err instanceof UserError ? `⚠️ ${err.message}\n\n_What came before that is saved. Send *recent* to see it._`
+  : '⚠️ Something went wrong on my side, but I had saved it already. Send *recent* to check before you send it again.');
 
 async function respond(ctx, message) {
   switch (message.type) {
@@ -126,10 +131,11 @@ async function askGemini(ctx, text) {
 async function useInterpretation(ctx, read, source) {
   const entries = read.entries.filter(e => Number.isFinite(Number(e.amount)) && Number(e.amount) !== 0);
   if (entries.length) {
+    const { isPrivate } = takePrivate(ctx.said);
     await saveEntries(ctx, entries.map(e => ({
       type: e.type, amount: e.amount, currency: e.currency, merchant: e.merchant || e.note, category: e.category,
       note: e.merchant ? e.note : null, paymentMethod: paymentMethod(e.payment_method) || e.payment_method,
-      ...(e.paid_back_by && { claimFrom: e.paid_back_by }), date: e.date && e.date <= ctx.today ? e.date : ctx.today,
+      ...(e.paid_back_by && { claimFrom: e.paid_back_by }), isPrivate: isPrivate || Boolean(e.keep_private), date: e.date && e.date <= ctx.today ? e.date : ctx.today,
       ...(e.repeats && e.repeats !== 'none' && {
         recurring: { frequency: e.repeats, interval: Math.max(1, Math.round(e.repeats_every) || 1), ...(e.date > ctx.today && { date: e.date, day: Number(e.date.slice(8)) }) },
       }),

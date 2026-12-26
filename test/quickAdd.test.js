@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { matchCategory } from '../src/config/categories.js';
 import {
-  parseQuickAdd, extractAmount, extractFrequency, looksLikeQuestion, looksPrivate, firstDueDate, readBillDay, takeSource,
+  parseQuickAdd, extractAmount, extractFrequency, looksLikeQuestion, looksPrivate, firstDueDate, readBillDay, takePrivate, takeSource,
 } from '../src/bot/quickAdd.js';
 
 const TODAY = '2026-12-26'; // a Saturday
@@ -276,6 +276,8 @@ const PHRASES = [
   ['printing 90 bill to Khanya Consulting', { amount: 90, claimFrom: 'Khanya Consulting' }],
   ['hotel 1200 to be reimbursed by Acme', { amount: 1200, merchant: 'Hotel', claimFrom: 'Acme' }],
   ['insurance claim 500', { amount: 500, claimFrom: undefined }],
+  ['hotel $200, claim $80 from Acme', { amount: 200, currency: 'USD', claimFrom: 'Acme', claimAmount: 80, claimCurrency: 'USD' }],
+  ['hotel $200 acme pays R900 back', { amount: 200, currency: 'USD', claimFrom: 'Acme', claimAmount: 900, claimCurrency: 'ZAR' }],
 
   // Partly something else
   ['checkers 850 of which 200 gifts', { amount: 850, category: 'groceries', parts: [{ amount: 200, category: 'gifts' }] }],
@@ -413,6 +415,41 @@ test('how often: the rhythm, every how many, and the day', () => {
 test('the day a bill is due, as an answer', () => {
   assert.deepEqual(['the 1st', '25', 'on the 3rd', 'month end', 'last day of the month', 'end of the month', 'friday', '32', 'lunch'].map(readBillDay),
     [1, 25, 3, 31, 31, 31, null, null, null]);
+});
+
+test('what the others must not see is said in many ways, and is no part of the name', () => {
+  for (const text of [
+    'gift 350 private', 'private gift 350', 'private: gift 350', 'Private - gift 350', 'gift 350 (private)', 'gift 350, private', 'gift 350 *private*', 'gift 350 #private',
+    'gift 350, keep it private', 'gift 350 please keep this private', "gift 350 don't tell Sipho", "gift 350 don't show it to thandi", 'gift 350 just for me', 'just for me: gift 350',
+    'gift 350 keep it a secret', 'gift 350 hide it', 'gift 350 hide this from sipho', 'private 350 gift',
+  ]) assert.deepEqual(parse(text).map(e => [e.merchant, e.amount, e.isPrivate, e.note, e.tags]), [['Gift', 350, true, null, []]], text);
+  assert.deepEqual(parse('geskenk 350 privaat').map(e => [e.merchant, e.isPrivate]), [['Geskenk', true]]);
+
+  const [entry] = parse('gift 350 private yesterday at typo for work, claim from Acme');
+  assert.deepEqual([entry.merchant, entry.isPrivate, entry.date, entry.isBusiness, entry.claimFrom], ['Typo', true, '2026-12-25', true, 'Acme']);
+  assert.deepEqual(parse('gift 350 not private').map(e => [e.merchant, e.isPrivate]), [['Gift', undefined]]);
+});
+
+test('private about one line, or about all of them', () => {
+  const read = text => parse(text).map(e => [e.merchant, Boolean(e.isPrivate)]);
+  const [coffee, gift, flowers] = ['Coffee', 'Gift', 'Flowers'];
+  assert.deepEqual(read('coffee 45, gift 350 private'), [[coffee, false], [gift, true]]);
+  assert.deepEqual(read('gift 350 private, coffee 45'), [[gift, true], [coffee, false]]);
+  assert.deepEqual(read('coffee 45\ngift 350, private\nflowers 90'), [[coffee, false], [gift, true], [flowers, false]]);
+  for (const text of ['private: gift 350, flowers 200', 'gift 350, flowers 200, private', 'gift 350 and flowers 200, keep both private', 'private:\ngift 350\nflowers 200', 'gift 350\nflowers 200\nkeep these private']) {
+    assert.deepEqual(read(text), [[gift, true], [flowers, true]], text);
+  }
+  assert.deepEqual(parse('Checkers private\nmilk 35\nbread 20\ntotal 55').map(e => [e.merchant, e.amount, e.isPrivate, e.items.length]), [['Checkers', 55, true, 2]]);
+});
+
+test('a private school is not a secret', () => {
+  for (const text of ['private school 5000', 'private lessons 300', 'private doctor 800', 'netcare private hospital 12000', 'private label cola 20', 'rmb private bank fee 250', 'private party 2000', 'privaat skool 5000', 'secret santa 200', 'coffee 45 for me']) {
+    assert.deepEqual(parse(text).map(e => e.isPrivate), [undefined], text);
+  }
+  assert.deepEqual(parse('doctor 800 private').map(e => [e.merchant, e.isPrivate]), [['Doctor', true]]);
+  assert.deepEqual(['private', 'keep it private', 'not private', 'no longer private', 'private school'].map(text => takePrivate(text)), [
+    { isPrivate: true, rest: '' }, { isPrivate: true, rest: '' }, { isPrivate: false, rest: '' }, { isPrivate: false, rest: '' }, { isPrivate: false, rest: 'private school' },
+  ]);
 });
 
 test('PINs, codes and phone numbers are kept away from AI', () => {

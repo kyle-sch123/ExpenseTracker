@@ -8,7 +8,7 @@ import { addDays, addMonths, formatDay, fromYmd, hourIn, monthRange, toYmd, toda
 import { answering } from '../utils/turns.js';
 import { categoryEmoji } from '../config/categories.js';
 import { settings } from '../config/settings.js';
-import { byCategory, costOf, loadEntries, previousPeriod, totals } from './analytics.js';
+import { byCategory, costOf, loadEntries, previousPeriod, purchases, totals } from './analytics.js';
 import { budgetStatus, describeBudget } from './budgets.js';
 import { customCategories } from './categories.js';
 import { createEntry, repairExchangeRates } from './expenses.js';
@@ -168,7 +168,7 @@ async function monthlySummary(user, today) {
   const money = n => formatMoney(n, user.currency, { decimals: 0 });
   const now = totals(entries);
   const kept = budgets.filter(b => b.percent <= 100).length;
-  const largest = entries.filter(e => e.type === 'expense').sort((a, b) => costOf(b) - costOf(a))[0];
+  const [largest] = purchases(entries.filter(e => e.type === 'expense' && !e.recurringId)).sort((a, b) => costOf(b) - costOf(a)); // the rent is no news
   return [
     `🗓️ *${formatDay(range.start).split(' ').slice(1).join(' ')} in short*`,
     `Spent: *${money(now.spent)}*${change(now.spent, totals(earlier).spent)}${now.income ? `\nReceived: ${money(now.income)}\n${now.net >= 0 ? `Kept: ${money(now.net)}` : `Short: ${money(-now.net)}`}` : ''}${together ? `\n👪 Household together: ${money(together)}` : ''}`,

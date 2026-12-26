@@ -38,9 +38,12 @@ export function entryAmount(entry, user) {
 /** The slip as it was before it was divided, for texts about the slip and not about one part of it. */
 export const asSlip = entry => (entry.slipId ? { ...entry, total: entry.slipTotal, homeTotal: entry.slipTotal * (entry.fxRate || 1) } : entry);
 
+/** The others in their household do not see it. */
+const isHidden = (entry, user) => Boolean(user.householdId && !entry.householdId);
+
 export function entryLine(entry, user, today, custom = []) {
   const emoji = entry.type === 'income' ? '💰' : categoryEmoji(entry.category, custom);
-  return `${emoji} *${entry.merchant}*: ${entryAmount(entry, user)} (${relativeDay(entry.date, today)})`;
+  return `${emoji} *${entry.merchant}*: ${entryAmount(entry, user)} (${relativeDay(entry.date, today)})${isHidden(entry, user) ? ' 🔒' : ''}`;
 }
 
 /** "🏦 *FNB*: R 12,000.00", "💳 *Credit card*: R 3,500.00 owed" */
@@ -82,6 +85,7 @@ export function entryCard(entry, { user, today, custom = [], title } = {}) {
     entry.items?.length > 1 && `${entry.items.length} items`,
     entry.tax && `VAT ${formatMoney(entry.tax, entry.currency)}`,
     entry.isBusiness && '💼 Business',
+    isHidden(entry, user) && '🔒 Private',
     entry.taxCategory && entry.taxCategory !== 'business' && '🗂️ Kept for tax',
     entry.tags?.length && entry.tags.map(t => `#${t}`).join(' '),
   ].filter(Boolean).join(' · ');
@@ -223,7 +227,8 @@ For an older expense, reply to my message about it.`],
 *owed*: who owes what
 *claim from Acme*: someone pays an expense back
 *claims*: what is still to come
-*household*: share expenses and budgets at home`],
+*household*: share expenses and budgets at home
+*gift 350 private*: the others at home don't see it`],
   ['tax', /^(?:tax(?:es)?|work|business|exports?|trips?|travel|vat)$/, '🧾 Work and tax', 'Business, km, Excel and PDF', `🧾 *Work and tax*
 
 *lunch 340 for work*: a business expense

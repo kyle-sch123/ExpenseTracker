@@ -245,6 +245,16 @@ test('the monthly summary in the first days of a month', async () => {
   assert.match(monthly.text, /Biggest: Hirsch, R 5,000/);
 });
 
+test('the biggest purchase of a month is a whole slip, and never the rent', async () => {
+  const rent = await app.prisma.recurring.create({ data: { userId: user.id, merchant: 'Rent', amount: 9000, category: 'home', nextDue: new Date('2027-01-01') } });
+  await spend('Rent', 9000, '2026-12-01', { recurringId: rent.id });
+  await spend('Makro', 700, '2026-12-10', { slipId: 'one', slipTotal: 1300 });
+  await spend('Makro', 600, '2026-12-10', { slipId: 'one', slipTotal: 1300 });
+  await spend('Checkers', 1000, '2026-12-12');
+  const sent = await runAt(at('08:05', '2027-01-01'));
+  assert.match(sent.find(m => /in short/.test(m.text)).text, /Biggest: Makro, R 1,300/);
+});
+
 test('a repeating expense is offered as a bill, and accepting tracks it', async () => {
   for (const date of ['2026-10-05', '2026-11-05', '2026-12-05']) await spend('Showmax', 99, date, { category: 'subscriptions' });
   const sent = await runAt(at('08:05'));
@@ -370,6 +380,29 @@ test('a message that could not be handled at first gets one more try', async () 
   await back;
   assert.match(answer.text, /R 45\.00/);
   assert.equal(await app.prisma.receipt.count(), 1);
+});
+
+test('the open question is still there for that one more try', async () => {
+  const user = await app.user();
+  await app.say(user, 'taxi');
+  await app.prisma.$executeRaw`ALTER TABLE "Notice" RENAME TO "NoticeGone"`;
+  const back = new Promise(resolve => setTimeout(resolve, 300)).then(() => app.prisma.$executeRaw`ALTER TABLE "NoticeGone" RENAME TO "Notice"`);
+  const [answer] = await app.say(user, '80');
+  await back;
+  assert.match(answer.text, /\*Taxi\*: \*R 80\.00\*/);
+});
+
+test('what goes wrong after the answer does not make it handle the message again', async () => {
+  const user = await app.user();
+  await app.prisma.notice.create({ data: { userId: user.id, kind: 'bill', dedupeKey: 'x', body: 'Rent is due', buttons: [{ id: 'cmd:bills', title: 'Bills' }] } });
+  app.state.refuses = body => body.includes('Rent is due');
+  await app.prisma.$executeRaw`ALTER TABLE "Notice" ADD CONSTRAINT "stays_sent" CHECK ("sentAt" IS NOT NULL) NOT VALID`;
+  try {
+    const sent = await app.say(user, 'coffee 45');
+    assert.deepEqual([sent.length, await app.prisma.receipt.count()], [1, 1]);
+  } finally {
+    await app.prisma.$executeRaw`ALTER TABLE "Notice" DROP CONSTRAINT "stays_sent"`;
+  }
 });
 
 test('on Render the service pings its own public address', async t => {

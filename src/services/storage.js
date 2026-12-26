@@ -6,6 +6,8 @@ import { nanoid } from 'nanoid';
 
 const BUCKET = 'receipts';
 const LINK_SECONDS = 600;
+const TIMEOUT_MS = 30_000;
+const PATIENCE_MS = 3000;
 const EXTENSIONS = {
   'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic',
   'image/heif': 'heif', 'application/pdf': 'pdf',
@@ -18,6 +20,7 @@ function storage() {
   if (!client && process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_KEY) {
     client = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY, {
       auth: { persistSession: false },
+      global: { fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(TIMEOUT_MS) }) },
     });
   }
   return client ? client.storage.from(BUCKET) : null;
@@ -75,13 +78,22 @@ export async function readFile(reference) {
   return Buffer.from(await data.arrayBuffer());
 }
 
-/** Delete slips. A failure only leaves an orphaned file, so it never blocks. */
-export async function deleteFiles(references) {
-  const paths = references.map(pathOf).filter(Boolean);
-  const bucket = storage();
-  if (!bucket || !paths.length) return;
+async function removeFiles(bucket, paths) {
   for (let i = 0; i < paths.length; i += 100) {
     const { error } = await bucket.remove(paths.slice(i, i + 100));
     if (error) console.warn('[Storage] Could not delete files:', error.message);
   }
+}
+
+/** Delete slips. A failure only leaves an orphaned file, so nobody waits long for it. */
+export async function deleteFiles(references) {
+  const paths = references.map(pathOf).filter(Boolean);
+  const bucket = storage();
+  if (!bucket || !paths.length) return;
+  let timer;
+  await Promise.race([
+    removeFiles(bucket, paths).catch(err => console.warn('[Storage] Could not delete files:', err.message)),
+    new Promise(resolve => { timer = setTimeout(resolve, PATIENCE_MS); }),
+  ]);
+  clearTimeout(timer);
 }

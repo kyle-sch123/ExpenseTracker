@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { goalDeadline, parseCorrection, readDeadline } from '../src/bot/corrections.js';
+import { goalDeadline, parseCorrection, readDeadline, readPeople } from '../src/bot/corrections.js';
 
 const TODAY = '2026-12-26';
 const read = (text, options) => parseCorrection(text, { today: TODAY, ...options });
@@ -12,6 +12,7 @@ for (const text of UNDO) test(`"${text}" undoes`, () => assert.deepEqual(read(te
 const PATCHES = [
   ['it was 50', { total: 50 }],
   ['It was R50.50', { total: 50.5, currency: 'ZAR' }],
+  ['it was $50 not $45', { total: 50, currency: 'USD' }],
   ['no, it was 50', { total: 50 }],
   ['actually 55', { total: 55 }],
   ['sorry 55', { total: 55 }],
@@ -104,10 +105,28 @@ test('splits', () => {
   assert.deepEqual(read('split it with sam, thandi & jo'), { action: 'split', people: ['sam', 'thandi', 'jo'] });
 });
 
+test('who it is shared with, and what else they said', () => {
+  const cases = {
+    'Lerato yesterday': [['Lerato'], 'yesterday'], 'Sam and Thabo last night': [['Sam', 'Thabo'], 'last night'], "Lerato at Nando's": [['Lerato'], "at Nando's"],
+    'Sam & Lebo 12 dec #trip': [['Sam', 'Lebo'], '#trip 12 dec'], 'Sam and Alex on my credit card': [['Sam', 'Alex'], 'by Credit card'], 'Lerato, private': [['Lerato'], 'private'],
+    'me and Sam': [['Sam'], ''], 'Sam, Thabo and me': [['Sam', 'Thabo'], ''], 'Sam 50/50': [['Sam'], ''], 'Sam equally please': [['Sam'], ''], 'my brother and sister': [['brother', 'sister'], ''],
+    June: [['June'], ''], Sunday: [['Sunday'], ''], 'the guys at work': [['the guys at work'], ''],
+  };
+  for (const [text, [people, about]] of Object.entries(cases)) assert.deepEqual(readPeople(text, TODAY), { people, about }, text);
+  assert.deepEqual(readPeople('Sam for the pizza', TODAY), { people: ['Sam'], about: '', what: 'pizza' });
+});
+
+test('private, and shared again', () => {
+  for (const text of ['private', 'make it private', 'keep this private please', "don't tell Sipho", 'hide it', 'hidden', 'just for me']) assert.deepEqual(patchOf(text), { isPrivate: true }, text);
+  for (const text of ['not private', "it's not private", 'no longer private', 'make it shared again', 'share it with everyone', 'share this with the household']) assert.deepEqual(patchOf(text), { isPrivate: false }, text);
+  assert.equal(read('shared'), null);
+  assert.deepEqual(patchOf('shared', { replying: true }), { isPrivate: false });
+});
+
 test('who pays it back', () => {
   const claims = {
     'claim from Acme': { person: 'Acme' }, 'claim this back from my medical aid': { person: 'medical aid' }, 'claim it': { person: null },
-    'claim 800 from Discovery': { person: 'Discovery', amount: 800 }, 'claim R1 200 back from Acme': { person: 'Acme', amount: 1200 },
+    'claim 800 from Discovery': { person: 'Discovery', amount: 800 }, 'claim R1 200 back from Acme': { person: 'Acme', amount: 1200, currency: 'ZAR' }, 'claim $50 from Acme': { person: 'Acme', amount: 50, currency: 'USD' },
     'bill to the client': { person: 'client' }, 'charge this to Khanya Consulting': { person: 'Khanya Consulting' }, 'expense this': { person: null },
     'Acme pays this back': { person: 'Acme' }, 'work will refund 300 of it': { person: 'work', amount: 300 }, 'Acme will pay me back 500': { person: 'Acme', amount: 500 },
     'they will reimburse this': { person: null }, billable: { person: null },
@@ -169,6 +188,21 @@ test('a month as the deadline of a goal means its last day', () => {
     'june 2028 2026-12-26': '2028-06-30',
     '15 march 2026-12-26': '2027-03-15',
     '6 months 2026-12-26': '2027-06-26',
+    'next december 2026-12-26': '2027-12-31',
+    'next december 2026-12-02': '2027-12-31',
+    'next december 2026-03-02': '2026-12-31',
+    'next june 2026-12-26': '2027-06-30',
+    'june next year 2026-03-02': '2027-06-30',
+    '15 june next year 2026-12-26': '2027-06-15',
+    'the end of june 2026-12-26': '2027-06-30',
+    'end of next month 2026-12-26': '2027-01-31',
+    'month end 2026-12-26': '2026-12-31',
+    'month end 2026-12-31': '2027-01-31',
+    'the end of the year 2026-10-05': '2026-12-31',
+    'the end of the year 2026-12-26': '2027-12-31',
+    'year end 2026-10-05': '2026-12-31',
+    'next year 2026-10-05': '2027-12-31',
+    'the end of next year 2026-10-05': '2027-12-31',
   };
   for (const [key, expected] of Object.entries(cases)) {
     assert.equal(goalDeadline(key.slice(0, -11), key.slice(-10)), expected, key);

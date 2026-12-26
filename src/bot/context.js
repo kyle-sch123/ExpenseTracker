@@ -21,9 +21,15 @@ export async function createContext(user, message = {}) {
   const sentAt = message.timestamp ? new Date(Number(message.timestamp) * 1000) : new Date();
   const isTyped = message.type === 'text' || message.type === 'button';
   // What every answer needs, all at the same time: the database may be far away.
+  const asked = isTyped ? takeSession(user.phone) : undefined;
   const [custom, accounts, waiting, before] = await Promise.all([
-    customCategories(user.id), ownAccounts(user), waitingNotices(user), isTyped ? takeSession(user.phone) : undefined, sentThisMonth(),
-  ]);
+    customCategories(user.id), ownAccounts(user), waitingNotices(user), asked, sentThisMonth(),
+  ]).catch(async err => {
+    // The message gets another try, and that needs the open question again.
+    const question = await Promise.resolve(asked).catch(() => null);
+    if (question) await keepSession(user.phone, question.step, question.data);
+    throw err;
+  });
   let open = before;
   const ctx = {
     user,

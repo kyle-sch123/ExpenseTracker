@@ -6,6 +6,7 @@ import { setSession } from '../services/conversationState.js';
 import { listAccounts, updateAccount, withCards } from '../services/accounts.js';
 import { findRecurring } from '../services/recurring.js';
 import { payCard, startAccount } from './accounts.js';
+import { inOwnMoney } from './amounts.js';
 import { accountLine, cardLines, money } from './messages.js';
 import { extractAmount, readBillDay } from './quickAdd.js';
 
@@ -33,7 +34,7 @@ const bare = text => text.replace(LEADING, '').replace(TRAILING, '').trim();
 
 // The word that says which one it is, and how to read what comes after it.
 const SETTINGS = [
-  ['creditLimit', /\b(?:credit\s+)?limi(?:t|et)\b/i, text => { const found = extractAmount(text.replace(/^.*\bfrom\b.+?\bto\b/i, '')); return found && !bare(found.rest) ? found.amount : null; }],
+  ['creditLimit', /\b(?:credit\s+)?limi(?:t|et)\b/i, text => { const found = extractAmount(text.replace(/^.*\bfrom\b.+?\bto\b/i, '')); return found && !bare(found.rest) ? { amount: found.amount, currency: found.currency } : null; }],
   ['statementDay', /\b(?:statements?(?:\s+(?:closes?|closing|comes\s+out))?|clos(?:es|ing)|cut[- ]?off|billing)\b/i, readBillDay],
   ['dueDay', /\b(?:(?:payments?\s+(?:is\s+)?)?due|paid|pay(?:able|ments?)?)\b/i, readBillDay],
 ];
@@ -104,7 +105,7 @@ async function setCard(ctx, text, earlier) {
   const about = aboutCards(ctx, text.replace(REMIND, ''));
   const said = about && readSettings(about.rest);
   if (!said) return false;
-  const settings = { ...earlier, ...said };
+  const settings = { ...earlier, ...said, ...(said.creditLimit && { creditLimit: (await inOwnMoney(ctx, said.creditLimit)).amount }) };
   const card = oneOf(about.cards);
   if (!card) {
     // Someone may have it on their list as a bill. Then that is what is due.
@@ -123,7 +124,7 @@ async function setCard(ctx, text, earlier) {
 /** The answer to what they owe on a card they had not mentioned before. */
 export async function answerCard(ctx, { settings }, text) {
   const said = extractAmount(text);
-  const owed = /^(?:r\s?)?0+(?:[.,]0+)?$|^(?:nothing|nil|zero|none)$/i.test(text) ? 0 : said && !bare(said.rest) ? said.amount : null;
+  const owed = /^(?:r\s?)?0+(?:[.,]0+)?$|^(?:nothing|nil|zero|none)$/i.test(text) ? 0 : said && !bare(said.rest) ? (await inOwnMoney(ctx, said)).amount : null;
   if (owed === null) return setCard(ctx, text, settings);
   const account = await startAccount(ctx, { kind: 'card', name: 'Credit card', ...settings }, -owed, { quiet: true });
   await showCards(ctx, [account.id], { isNew: true, undo: true });
@@ -154,13 +155,14 @@ async function paidAll(ctx, { 1: text, input }) {
 
 /** "Credit card statement 3500" can be what they owe or what they paid. */
 async function owedOrPaid(ctx, text) {
-  const amount = extractAmount(text);
-  const about = amount && aboutCards(ctx, amount.rest);
+  const said = extractAmount(text);
+  const about = said && aboutCards(ctx, said.rest);
   if (!about?.cards.length || !/^\s*(?:statement|bill|debt)\s*$/i.test(about.rest)) return false;
   const card = oneOf(about.cards);
   const name = card.name.toLowerCase();
-  return ctx.refuse(`Is ${money(ctx, amount.amount)} what you still owe on *${card.name}*, or is that what you paid?`, [
-    { id: `cmd:balance ${name} ${amount.amount}`.slice(0, 200), title: 'I still owe that' }, { id: `cmd:paid ${amount.amount} on ${name}`.slice(0, 200), title: '✅ I paid that' },
+  const { amount } = await inOwnMoney(ctx, said);
+  return ctx.refuse(`Is ${money(ctx, amount)} what you still owe on *${card.name}*, or is that what you paid?`, [
+    { id: `cmd:balance ${name} ${amount}`.slice(0, 200), title: 'I still owe that' }, { id: `cmd:paid ${amount} on ${name}`.slice(0, 200), title: '✅ I paid that' },
   ]);
 }
 

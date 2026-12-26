@@ -51,7 +51,7 @@ export async function startApp({ port = 0, copyDatabase = true } = {}) {
       await currentRun(); // started by an earlier /health
       const tables = await app.prisma.$queryRaw`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'`;
       await app.prisma.$executeRawUnsafe(`TRUNCATE ${tables.map(t => `"${t.tablename}"`).join(', ')} CASCADE`);
-      Object.assign(state, { sent: [], typing: [], aiAnswers: [], answerAi: null, aiRequests: [], problems: [], failSends: 0 });
+      Object.assign(state, { sent: [], typing: [], aiAnswers: [], answerAi: null, aiRequests: [], problems: [], failSends: 0, refuses: null, storageWaits: null });
       state.media.clear(); state.uploads.clear(); state.files.clear();
       await ensureAdmin();
     },

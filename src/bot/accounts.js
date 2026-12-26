@@ -11,6 +11,7 @@ import {
 } from '../services/accounts.js';
 import { hasPaidBy } from '../services/expenses.js';
 import { isBillFor, listRecurring } from '../services/recurring.js';
+import { inOwnMoney, typed } from './amounts.js';
 import { readPlace } from './corrections.js';
 import { accountNote, saveEntries } from './entries.js';
 import { accountLine, billNote, cardLines, clean, money } from './messages.js';
@@ -66,12 +67,13 @@ function meant(accounts, text) {
 const isOwed = account => Boolean(accountKind(account.kind).owed);
 const line = (ctx, account) => accountLine(account, ctx.user.currency);
 
-/** An amount in their own currency. Zero counts too: "balance cash 0". */
-function readAmount(ctx, text) {
+/** Zero counts too: "balance cash 0". */
+function readAmount(text) {
   const nothing = /(?:^|\s)r?\s?0(?:[.,]0+)?(?=\s|$)/i;
-  const amount = extractAmount(text) || (nothing.test(text) ? { amount: 0, sign: '', rest: text.replace(nothing, ' ') } : null);
-  return amount && (!amount.currency || amount.currency === ctx.user.currency) ? amount : null;
+  return extractAmount(text) || (nothing.test(text) ? { amount: 0, sign: '', rest: text.replace(nothing, ' ') } : null);
 }
+
+const sum = ({ amount, currency }) => ({ amount, currency });
 
 // ── Balances ─────────────────────────────────────────────────────────────────
 
@@ -110,11 +112,11 @@ function keepsUp({ kind, name, isMain }) {
   return `Send *${accountKind(kind).owed ? 'paid 500 on' : 'moved 500 to'} ${name.toLowerCase()}* when you add to it, or *balance ${name.toLowerCase()} 5000* when it changed.`;
 }
 
-export async function startAccount(ctx, input, balance, { quiet = false } = {}) {
+export async function startAccount(ctx, input, balance, { quiet = false, note = null } = {}) {
   const account = await createAccount(ctx.user, { ...input, balance });
   await ctx.done('balance', { id: account.id });
   if (quiet) return account;
-  return ctx.reply(`${line(ctx, { ...account, current: account.balance })}\n\n${keepsUp(account)}`, [{ id: `acct:del:${account.id}`, title: '↩️ Undo' }, { id: 'cmd:balance', title: '🏦 All accounts' }]);
+  return ctx.reply(`${line(ctx, { ...account, current: account.balance })}${note ? `\n${note}` : ''}\n\n${keepsUp(account)}`, [{ id: `acct:del:${account.id}`, title: '↩️ Undo' }, { id: 'cmd:balance', title: '🏦 All accounts' }]);
 }
 
 /**
@@ -122,23 +124,25 @@ export async function startAccount(ctx, input, balance, { quiet = false } = {}) 
  * For a credit card or a loan that is what they owe.
  */
 async function hold(ctx, name, text, { owes = false } = {}) {
-  const amount = readAmount(ctx, text);
-  const account = amount && meant(await listAccounts(ctx.user), `${name} ${amount.rest}`);
+  const said = readAmount(text);
+  const account = said && meant(await listAccounts(ctx.user), `${name} ${said.rest}`);
   if (!account || (owes && !isOwed(account))) return false;
-  const value = (isOwed(account) ? amount.sign !== '+' : amount.sign === '-') ? -amount.amount : amount.amount;
-  if (!account.id) return startAccount(ctx, account, value);
+  const { amount, note } = await inOwnMoney(ctx, said);
+  const value = (isOwed(account) ? said.sign !== '+' : said.sign === '-') ? -amount : amount;
+  if (!account.id) return startAccount(ctx, account, value, { note });
 
   const { account: now, before, difference } = await setBalance(ctx.user, account.id, value);
   const { id, balance, balanceAt, balanceDay } = before;
   await ctx.done('balance', { id, before: { id, balance, balanceAt, balanceDay } });
-  if (!difference) return ctx.reply(`${line(ctx, now)}\n\n👍 That is exactly what I had.`);
+  const holds = `${line(ctx, now)}${note ? `\n${note}` : ''}`;
+  if (!difference) return ctx.reply(`${holds}\n\n👍 That is exactly what I had.`);
   const off = money(ctx, Math.abs(difference));
   if (difference > 0) {
     return isOwed(account)
-      ? ctx.reply(`${line(ctx, now)}\n\nThat is *${off} less* to pay back than I had.`)
-      : ctx.reply(`${line(ctx, now)}\n\nThat is *${off} more* than I had, so money came in that was not logged.`, [{ id: `count:in:${difference}:Money in`, title: '💰 Count as received' }]);
+      ? ctx.reply(`${holds}\n\nThat is *${off} less* to pay back than I had.`)
+      : ctx.reply(`${holds}\n\nThat is *${off} more* than I had, so money came in that was not logged.`, [{ id: `count:in:${difference}:Money in`, title: '💰 Count as received' }]);
   }
-  return ctx.reply(`${line(ctx, now)}\n\nThat is *${off} ${isOwed(account) ? 'more to pay back' : 'less'}* than I had, so something was not logged.`, [
+  return ctx.reply(`${holds}\n\nThat is *${off} ${isOwed(account) ? 'more to pay back' : 'less'}* than I had, so something was not logged.`, [
     { id: `count:out:${-difference}:Forgotten expenses`, title: '💸 Count as spent' },
   ]);
 }
@@ -146,20 +150,22 @@ async function hold(ctx, name, text, { owes = false } = {}) {
 /** "balance bike 900" can be a bike, "balance easy equities 5000" an account. */
 async function holdOrAsk(ctx, text) {
   const answer = await hold(ctx, '', text);
-  const amount = answer === false && readAmount(ctx, text);
-  const name = amount && named(tidy(amount.rest));
+  const said = answer === false && readAmount(text);
+  const name = said && named(tidy(said.rest));
   if (!name) return answer;
-  return ctx.refuse(`Is *${name}* an account that holds ${money(ctx, amount.amount)}, or is that what you paid?`, [
-    { id: `acct:new:${amount.amount}:${cut(name, 40)}`, title: '🏦 It is an account' }, { id: cut(`log:${ctx.said || text}`, 256), title: '💸 I paid it' },
+  const { amount } = await inOwnMoney(ctx, said);
+  return ctx.refuse(`Is *${name}* an account that holds ${money(ctx, amount)}, or is that what you paid?`, [
+    { id: `acct:new:${amount}:${cut(name, 40)}`, title: '🏦 It is an account' }, { id: cut(`log:${ctx.said || text}`, 256), title: '💸 I paid it' },
   ]);
 }
 
 async function addAccount(ctx, text) {
-  const amount = readAmount(ctx, text);
-  const name = tidy(amount ? amount.rest : text);
+  const said = readAmount(text);
+  const name = tidy(said ? said.rest : text);
   if (!name) return ctx.reply('What is it called, and what is in it? For example *add account savings 20000*.');
   const { kind } = meant([], name) || { kind: 'bank' };
-  return startAccount(ctx, { kind, name: named(name) }, (isOwed({ kind }) ? -1 : 1) * (amount?.amount || 0));
+  const { amount, note } = await inOwnMoney(ctx, said || { amount: 0 });
+  return startAccount(ctx, { kind, name: named(name) }, (isOwed({ kind }) ? -1 : 1) * amount, { note });
 }
 
 async function dropAccount(ctx, name) {
@@ -179,10 +185,11 @@ const WHY = {
 
 /**
  * Note that money moved. The side that is not named is the main account.
- * @param {{ amount: number, date?: string|null, from?: Object|null, to?: Object|null, purpose?: string, note?: string }} move
+ * @param {{ amount: number, currency?: string|null, date?: string|null, from?: Object|null, to?: Object|null, purpose?: string, note?: string }} move
  *   accounts as meant() gives them; `note`: how the amount was chosen
  */
-async function record(ctx, accounts, { amount, date, from, to, purpose, note }) {
+async function record(ctx, accounts, { date, from, to, purpose, note, ...said }) {
+  const { amount, note: rate } = await inOwnMoney(ctx, said);
   const main = accounts.find(a => a.isMain) || null;
   const isCash = to?.kind === 'cash';
   if (!from && main?.id !== to?.id) from = main;
@@ -207,7 +214,7 @@ async function record(ctx, accounts, { amount, date, from, to, purpose, note }) 
   const route = [from && `from ${from.name}`, to && `to ${isCash && !to.id ? 'cash' : to.name}`].filter(Boolean).join(' ');
   return ctx.reply([
     `🔁 *${money(ctx, amount)}* ${route}${date && date !== ctx.today ? ` (${formatDay(date, { today: ctx.today })})` : ''}\n${WHY[to?.kind] || WHY.bank}`,
-    note,
+    note || rate,
     await accountNote(ctx.user, [from?.id, to?.id], date || ctx.today, { inFull: true }),
     billNote(transfer.bill, ctx.today),
     missing && !isCash && `_To follow ${missing.name} too, send *balance ${missing.name.toLowerCase()} 5000* with the right amount._`,
@@ -221,10 +228,10 @@ function take(text, words) {
 }
 
 /** A place that money was moved to or from, and that is no account, category or kind of account: ask, and save nothing. */
-function askWhere(ctx, place, amount) {
+function askWhere(ctx, place, said) {
   const name = cut(named(tidy(place)), 40);
   return ctx.refuse(`🤔 I don't know *${name}* as one of your accounts, so I saved nothing.\nIs it an account of yours? Send *balance ${name.toLowerCase()} 5000* with what is in it, and then this again. If you paid somebody, tap below.`, [
-    { id: `log:${name} ${amount}`, title: '💸 I paid it' },
+    { id: `log:${name} ${typed(ctx, said)}`, title: '💸 I paid it' },
   ]);
 }
 
@@ -235,25 +242,25 @@ function askWhere(ctx, place, amount) {
  */
 export async function moved(ctx, text, { isDeposit = false, onlyKept = false, asks = false } = {}) {
   const { date, rest } = extractDate(text, ctx.today);
-  const amount = readAmount(ctx, rest);
-  if (!amount?.amount) return false;
-  const [source, target] = [take(amount.rest, 'from|out of').said, take(amount.rest, 'to|into|in|onto|towards').said];
+  const said = readAmount(rest);
+  if (!said?.amount) return false;
+  const [source, target] = [take(said.rest, 'from|out of').said, take(said.rest, 'to|into|in|onto|towards').said];
   const accounts = await listAccounts(ctx.user);
   const cash = isDeposit && !source ? accounts.find(a => a.kind === 'cash') : null;
   if (!source && !target && !cash) return false;
   const [from, to] = [source ? meant(accounts, source) : cash, target && meant(accounts, target)];
   const unknown = source && !from ? source : target && !to ? target : null;
-  if (unknown) return asks && tidy(unknown) && !readPlace(unknown, ctx.custom) ? askWhere(ctx, unknown, amount.amount) : false;
+  if (unknown) return asks && tidy(unknown) && !readPlace(unknown, ctx.custom) ? askWhere(ctx, unknown, said) : false;
   if (onlyKept && !to.id) return false;
-  return record(ctx, accounts, { amount: amount.amount, date, from, to });
+  return record(ctx, accounts, { ...sum(said), date, from, to });
 }
 
 /** "500", "500 at the atm", "500 from savings", "300 for petrol". False for "took out insurance 500". */
 async function withdrew(ctx, text) {
   const { date, rest } = extractDate(text, ctx.today);
-  const amount = readAmount(ctx, rest);
-  if (!amount?.amount) return false;
-  const words = ` ${amount.rest} `.replace(/\s(?:from|at|by|in)\s+(?:the\s+|an?\s+)?(?:atm|till)\s/i, ' ').replace(/\s(?:cash|money|out|in)(?=\s)/gi, ' ').trim();
+  const said = readAmount(rest);
+  if (!said?.amount) return false;
+  const words = ` ${said.rest} `.replace(/\s(?:from|at|by|in)\s+(?:the\s+|an?\s+)?(?:atm|till)\s/i, ' ').replace(/\s(?:cash|money|out|in)(?=\s)/gi, ' ').trim();
   const source = take(words, 'from|out of');
   const purpose = take(source.rest, 'for');
   const place = take(purpose.rest, 'at');
@@ -262,7 +269,7 @@ async function withdrew(ctx, text) {
   const from = source.said && meant(accounts, source.said);
   if (source.said && !from) return false;
   return record(ctx, accounts, {
-    amount: amount.amount, date, from, to: accounts.find(a => a.kind === 'cash') || { kind: 'cash', name: 'Cash' }, purpose: purpose.said && named(purpose.said),
+    ...sum(said), date, from, to: accounts.find(a => a.kind === 'cash') || { kind: 'cash', name: 'Cash' }, purpose: purpose.said && named(purpose.said),
   });
 }
 
@@ -270,8 +277,8 @@ async function withdrew(ctx, text) {
 async function addToSavings(ctx, name, text) {
   const account = ctx.accounts.find(a => a.kind === 'savings' && normalizeMerchant(a.name) === normalizeMerchant(tidy(name)));
   const { date, rest } = extractDate(text, ctx.today);
-  const amount = account && readAmount(ctx, rest);
-  return amount?.amount && !amount.rest ? record(ctx, ctx.accounts, { amount: amount.amount, date, to: account }) : false;
+  const said = account && readAmount(rest);
+  return said?.amount && !said.rest ? record(ctx, ctx.accounts, { ...sum(said), date, to: account }) : false;
 }
 
 /** "took 500 out of savings" goes to the main account; "took 50 from my wallet for taxi" is spending. */
@@ -280,12 +287,12 @@ const tookOut = (ctx, text) => (/\bfor\b/i.test(text) ? false : moved(ctx, text)
 /** "paid 2000 on my credit card", when that is an account: what was bought with it already counted. */
 async function paidOff(ctx, text) {
   const { date, rest } = extractDate(text, ctx.today);
-  const amount = readAmount(ctx, rest);
-  if (!amount?.amount) return false;
+  const said = readAmount(rest);
+  if (!said?.amount) return false;
   const accounts = await listAccounts(ctx.user);
-  const { said: source, rest: words } = take(amount.rest, 'from|out of');
+  const { said: source, rest: words } = take(said.rest, 'from|out of');
   const saved = meant(accounts, take(words, 'to|into|in|onto|towards').said || '-');
-  if (saved?.id && saved.kind === 'savings') return record(ctx, accounts, { amount: amount.amount, date, from: source && meant(accounts, source), to: saved });
+  if (saved?.id && saved.kind === 'savings') return record(ctx, accounts, { ...sum(said), date, from: source && meant(accounts, source), to: saved });
   const key = normalizeMerchant(tidy(words).replace(/\s+(?:bill|(?:re)?payment|instal?ment)$/i, ''));
   const own = a => normalizeMerchant(a.name);
   const owed = accounts.filter(isOwed);
@@ -300,7 +307,7 @@ async function paidOff(ctx, text) {
 
   // The instalment of a loan that is on the list of bills counts as spent, and makes the loan smaller as well.
   if (account.kind === 'loan' && (await listRecurring(ctx.user)).some(b => isBillFor(b, account))) return false;
-  return record(ctx, accounts, { amount: amount.amount, date, from, to: account });
+  return record(ctx, accounts, { ...sum(said), date, from, to: account });
 }
 
 const CARD = /^(?:(?:on|off|towards|to)\s+)*(?:(?:my|the|our)\s+)?(?:credit\s?card|kredietkaart)(?:\s+(?:bill|debt|account|(?:re)?payment|statement))?$/i;
@@ -311,15 +318,15 @@ const CARD = /^(?:(?:on|off|towards|to)\s+)*(?:(?:my|the|our)\s+)?(?:credit\s?ca
  */
 async function paidCard(ctx, text) {
   const { date, rest } = extractDate(text, ctx.today);
-  const amount = readAmount(ctx, rest);
-  const { said: source, rest: words } = take(amount?.rest || '', 'from|out of');
-  if (!amount?.amount || !CARD.test(words)) return false;
+  const said = readAmount(rest);
+  const { said: source, rest: words } = take(said?.rest || '', 'from|out of');
+  if (!said?.amount || !CARD.test(words)) return false;
   const accounts = await listAccounts(ctx.user);
   const from = source ? meant(accounts, source) : null;
   if (source && !from) return false;
-  if (await hasPaidBy(ctx.user, 'Credit card', addDays(ctx.today, -45))) return record(ctx, accounts, { amount: amount.amount, date, from, to: { kind: 'card', name: 'Credit card' } });
+  if (await hasPaidBy(ctx.user, 'Credit card', addDays(ctx.today, -45))) return record(ctx, accounts, { ...sum(said), date, from, to: { kind: 'card', name: 'Credit card' } });
   return saveEntries(ctx, [{
-    type: 'expense', amount: amount.amount, currency: amount.currency, merchant: 'Credit card payment', category: 'fees', categoryIsExplicit: true,
+    type: 'expense', ...sum(said), merchant: 'Credit card payment', category: 'fees', categoryIsExplicit: true,
     date: date || ctx.today, ...(from?.id && { accountId: from.id }),
   }], { note: '_Do you also tell me what you buy with the card? Then this counts it twice. Send *balance credit card 5000* with what you owe on it, and paying it off no longer counts as spending._' });
 }

@@ -24,7 +24,7 @@ import { isUndo, parseCorrection } from './corrections.js';
 import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, splitNote } from './entries.js';
 import { plural } from './messages.js';
 import { reverse, undoLast } from './undo.js';
-import { extractAmount, findAmount, looksLikeQuestion, parseQuickAdd, paymentMethod } from './quickAdd.js';
+import { extractAmount, findAmount, looksLikeQuestion, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
 
 // These always mean the command, even while the bot is waiting for an answer.
 const LEAVES_FLOW = /^(?:\/?(?:help|menu|hi|hello|summary|recent|bills?|budgets?|goals?|dashboard|settings|export|review|categories|household|undo|left|owed|debts|claims|accounts|balance|trips|today))$/i;
@@ -75,6 +75,8 @@ const STEPS = {
     const day = extractDate(text, ctx.today);
     if (day.date && !day.rest.trim()) return again({ date: day.date });
     if (paymentMethod(text)) return again({ paymentMethod: paymentMethod(text) });
+    const hidden = takePrivate(text);
+    if (hidden.isPrivate && !hidden.rest) return again({ isPrivate: true });
     if (looksLikeQuestion(text)) { await setSession(ctx.user.phone, 'what-for', pending); return false; }
     if (!/\p{L}/u.test(text)) return again({}); // "0" is not a name
     if (extractAmount(text) && parseQuickAdd(text, ctx)?.every(e => e.merchant)) return false; // a new expense
@@ -92,6 +94,7 @@ const STEPS = {
       accountId: entry.accountId ?? pending.accountId,
       tags: [...new Set([...(pending.tags || []), ...entry.tags])],
       isBusiness: entry.isBusiness || pending.isBusiness,
+      isPrivate: entry.isPrivate || pending.isPrivate,
     }]);
     return true;
   },
@@ -120,10 +123,10 @@ const STEPS = {
   },
 
   /** "Who pays it back?" A name, also with an amount: "Discovery 800". */
-  async claim(ctx, { id, amount }, text) {
+  async claim(ctx, { id, ...asked }, text) {
     const said = parseCorrection(/^(?:claim|from)\b/i.test(text) ? text.replace(/^from\b/i, 'claim from') : `claim from ${text}`, { ...ctx, replying: true });
     if (said?.action !== 'claim' || !said.person || text.split(/\s+/).length > 5) return false;
-    await claimFor(ctx, await ownEntry(ctx.user, id), { person: said.person, amount: said.amount ?? amount });
+    await claimFor(ctx, await ownEntry(ctx.user, id), { ...asked, ...said });
     return true;
   },
 
@@ -170,7 +173,8 @@ async function sameWithAmount(ctx, note, text) {
     await ctx.reply('I could not change that one. Please send it again with the right amount.');
     return true;
   }
-  return `${old.before}${money.amount}${old.after}`;
+  const currency = money.currency || old.currency;
+  return `${old.before}${money.amount}${currency && currency !== ctx.user.currency ? ` ${currency}` : ''}${old.after}`;
 }
 
 /**

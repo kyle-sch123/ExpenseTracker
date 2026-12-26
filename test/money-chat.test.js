@@ -347,6 +347,54 @@ test('undo of a split brings back what it cost', async () => {
 
 // ── Budgets ──────────────────────────────────────────────────────────────────
 
+test('dollars and euros are turned into their own money, wherever a sum is noted', async () => {
+  await talk( // 18 rand to the dollar, 20 to the euro
+    ['lent Sam $50', 'Sam owes you *R 900.00*', '$50.00 is about R 900.00 now'],
+    ['Sam paid me back $20', '✅ Noted R 360.00. Still open with Sam: R 540.00.', '$20.00 is about R 360.00 now'],
+    ['I owe Kim €20 for the taxi', 'taxi. You owe Kim *R 400.00*'],
+    ['Thabo paid for lunch $20', '*I owe Thabo 20 USD for lunch*', '*lunch 20 USD*'],
+    ['budget groceries $100', 'of R 1,800 used', '$100.00 is about R 1,800.00 now'],
+    ['budget groceries $100 a week', 'of R 7,800 used', 'I turned R 1,800 a week into this'],
+    ['goal trip 2000 EUR by december', '*Trip*: R 0 of R 40,000'],
+    ['saved 100 EUR for trip', '✅ Added R 2,000.00', 'R 2,000 of R 40,000'],
+    ['my income is $2000', 'set to *R 36,000*'],
+    ['invoiced Acme $900', '*Acme paid me 900 USD*'],
+    ['i have $300 in the bank', '🏦 *Bank account*: R 5,400.00', '$300.00 is about R 5,400.00 now'],
+    ['balance savings $500', '🐷 *Savings*: R 9,000.00'],
+    ['moved $100 to savings', '🔁 *R 1,800.00* from Bank account to Savings', '$100.00 is about R 1,800.00 now', 'R 10,800.00'],
+    ['balance credit card $100', '💳 *Credit card*: R 1,800.00 owed'],
+    ['credit card limit $1000', '*R 16,200.00* of R 18,000.00 left to use'],
+    ['paid $50 on my credit card', '🔁 *R 900.00*', 'R 900.00 owed'],
+  );
+  assert.deepEqual(await balances(), { 'Bank account': 2700, Savings: 10800, 'Credit card': -900 });
+  assert.equal(await spent(), 0);
+  await talk(['lent Sam 20 CHF', '⚠️', "can't get the exchange rate for CHF", 'send the amount in ZAR']);
+});
+
+test('a corrected amount keeps its currency', async () => {
+  await talk(
+    ['lent Sam $50', '*R 900.00*'], ['it was 60', 'Sam owes you *R 1,080.00*'], ['it was R70', 'Sam owes you *R 70.00*'],
+    ['netflix $10 monthly', '$10.00 monthly'], ['it was 12', '$12.00 monthly'],
+  );
+});
+
+test('a claim is in the currency of the expense, unless they say another', async () => {
+  const back = async () => (await get('/debts')).people.flatMap(p => p.entries.map(e => e.amount));
+  for (const [text, want] of Object.entries({
+    'hotel $200, claim from Acme': 3600, 'hotel $200 acme pays 80 back': 1440, 'hotel $200 acme pays R900 back': 900, 'hotel $200 acme pays €50 back': 1000, 'flight 3500 acme pays 800 back': 800,
+  })) {
+    await app.say(user, text);
+    assert.deepEqual(await back(), [want], text);
+    await app.prisma.debt.deleteMany();
+  }
+  await app.say(user, 'flight $300');
+  for (const [text, want] of Object.entries({ 'claim $100 from Acme': 1800, 'claim 50 from Acme': 900, 'claim R700 from Acme': 700, 'claim €20 from Acme': 400, 'claim from Acme': 5400 })) {
+    await app.say(user, text);
+    assert.deepEqual(await back(), [want], text);
+  }
+  await talk(['hotel 200 CHF claim from Acme', 'no exchange rate for this expense yet']);
+});
+
 test('budgets in everyday words', async () => {
   await talk(
     ['my budget is 15000', '*Total spending*', 'R 15,000'],

@@ -32,6 +32,7 @@ import { taxYearOverview } from '../services/tax.js';
 import { addTrip, currentTaxYear, logbook, recordOdometer } from '../services/trips.js';
 import { resetToken, updateUser } from '../services/userService.js';
 import { answerQuestion, findCategories } from '../services/questions.js';
+import { inOwnMoney, typed } from './amounts.js';
 import { goalDeadline, nameOfPlace } from './corrections.js';
 import { extractAmount } from './quickAdd.js';
 import { ACCOUNT_COMMANDS, moved, showAccounts } from './accounts.js';
@@ -249,8 +250,9 @@ async function budget(ctx, text) {
   }
   if (!amount) return showBudgets(ctx, category);
   const perMonth = every?.[1] || 1;
+  const own = await inOwnMoney(ctx, amount);
   const { earlier, ...saved } = await setBudget(ctx.user, {
-    category, amount: perMonth === 1 ? amount.amount : Math.round(amount.amount * perMonth), ...(rollover && { rollover: !/\bno\s+roll/i.test(text) }), ...(personal && { shared: false }),
+    category, amount: perMonth === 1 ? own.amount : Math.round(own.amount * perMonth), ...(rollover && { rollover: !/\bno\s+roll/i.test(text) }), ...(personal && { shared: false }),
   });
   const status = (await budgetStatus(ctx.user, ctx.today)).find(b => b.id === saved.id);
   const before = earlier && {
@@ -258,7 +260,14 @@ async function budget(ctx, text) {
     carry: { carryFrom: earlier.carryFrom, carried: earlier.carried },
   };
   await ctx.done('budget', { id: saved.id, before });
-  return ctx.reply(`🎯 *Budget set${status.shared ? ' for the household' : ''}*\n${describeBudget(status, ctx.user.currency, ctx.custom)}${status.rollover ? '\nWhat you do not use moves to next month.' : ''}${perMonth === 1 ? '' : `\nBudgets run by the month, so I turned ${money(ctx, amount.amount, 0)} ${every[2]} into this.`}${named ? '\nIt holds for every month, until you change it.' : ''}`);
+  return ctx.reply([
+    `🎯 *Budget set${status.shared ? ' for the household' : ''}*`,
+    describeBudget(status, ctx.user.currency, ctx.custom),
+    own.note,
+    status.rollover && 'What you do not use moves to next month.',
+    perMonth !== 1 && `Budgets run by the month, so I turned ${money(ctx, own.amount, 0)} ${every[2]} into this.`,
+    named && 'It holds for every month, until you change it.',
+  ].filter(Boolean).join('\n'));
 }
 
 /** "Make it private", straight after a budget was set for the household: it becomes theirs alone. */
@@ -333,11 +342,12 @@ async function goal(ctx, text) {
     if (existing) return showGoals(ctx);
     return ctx.refuse('Tell me what for and how much. For example: *goal holiday 10000 by december*');
   }
+  const own = await inOwnMoney(ctx, amount);
   const known = await findGoal(ctx.user, name, { exact: true });
-  const saved = await createGoal(ctx.user, { name: name.charAt(0).toUpperCase() + name.slice(1), target: amount.amount, ...(deadline && { deadline }) });
+  const saved = await createGoal(ctx.user, { name: name.charAt(0).toUpperCase() + name.slice(1), target: own.amount, ...(deadline && { deadline }) });
   await (known ? ctx.done('final', { text: `Send *goal ${name} ${known.target}* to set it back.`, redo: true }) : ctx.done('goal', { id: saved.id }));
   const [status] = (await listGoals(ctx.user, ctx.today)).filter(g => g.id === saved.id);
-  return ctx.reply(`🎯 *Goal set*\n${goalLine(ctx, status)}\n\n_Add to it with *save 500 ${saved.name.toLowerCase()}*._`);
+  return ctx.reply(`🎯 *Goal set*\n${goalLine(ctx, status)}${own.note ? `\n${own.note}` : ''}\n\n_Add to it with *save 500 ${saved.name.toLowerCase()}*._`);
 }
 
 /** Put money into a goal, or take it out. `loose` wording ("put 200 petrol") only counts when the goal exists. */
@@ -349,17 +359,18 @@ async function save(ctx, text, sign = 1, loose = false) {
   const goals = await listGoals(ctx.user, ctx.today);
   const target = name ? await findGoal(ctx.user, name) : (goals.filter(g => !g.completedAt).length === 1 ? goals[0] : null);
   if (!target) {
-    if (sign > 0 && name && await moved(ctx, `${amount.amount} to ${name}`, { onlyKept: true })) return true; // "put 500 in savings"
+    if (sign > 0 && name && await moved(ctx, `${typed(ctx, amount)} to ${name}`, { onlyKept: true })) return true; // "put 500 in savings"
     // "saved 200 on groceries" and "save 20% at Checkers" are about a bargain, not a goal.
     if (sign < 0 || /^(?:on|at|by|with|when|if|using|a|per|every|each)\b/i.test(said) || /%/.test(text)) return false;
     if (loose && !/^(?:in|into|towards|to|aside)\b/i.test(said)) return false;
-    if (!name) return ctx.refuse(goals.length ? `Which goal? For example *save ${amount.amount} ${goals[0].name.toLowerCase()}*.` : '🐖 You have no savings goal yet. Start one like this: *goal holiday 10000 by december*');
-    return ctx.refuse(`🐖 There is no goal called "${name}" yet. Start it with *goal ${name} 10000*, then *save ${amount.amount} ${name}* adds to it.`);
+    if (!name) return ctx.refuse(goals.length ? `Which goal? For example *save ${typed(ctx, amount)} ${goals[0].name.toLowerCase()}*.` : '🐖 You have no savings goal yet. Start one like this: *goal holiday 10000 by december*');
+    return ctx.refuse(`🐖 There is no goal called "${name}" yet. Start it with *goal ${name} 10000*, then *save ${typed(ctx, amount)} ${name}* adds to it.`);
   }
-  const updated = await contribute(ctx.user, target.id, sign * amount.amount);
-  await ctx.done('saving', { id: target.id, amount: sign * amount.amount });
+  const own = await inOwnMoney(ctx, amount);
+  const updated = await contribute(ctx.user, target.id, sign * own.amount);
+  await ctx.done('saving', { id: target.id, amount: sign * own.amount });
   const [status] = (await listGoals(ctx.user, ctx.today)).filter(g => g.id === target.id);
-  return ctx.reply(`${updated.justCompleted ? '🎉 *You reached your goal!*' : `✅ ${sign > 0 ? 'Added' : 'Took out'} ${money(ctx, amount.amount)}`}\n${goalLine(ctx, status)}`);
+  return ctx.reply(`${updated.justCompleted ? '🎉 *You reached your goal!*' : `✅ ${sign > 0 ? 'Added' : 'Took out'} ${money(ctx, own.amount)}`}\n${goalLine(ctx, status)}${own.note ? `\n${own.note}` : ''}`);
 }
 
 async function dropGoal(ctx, name) {
@@ -545,7 +556,7 @@ async function household(ctx) {
   const entries = await loadEntries(ctx.user, { start: range.start, end: range.end, view: 'home' });
   const shared = entries.filter(e => e.type === 'expense');
   const line = m => `• ${memberName(m)}${m.id === ctx.user.id ? ' (you)' : ''}: ${money(ctx, totals(shared.filter(e => e.userId === m.id)).spent)}`;
-  return ctx.reply(`👪 *${home.name}* this month: ${money(ctx, totals(shared).spent)}\n${home.members.map(line).join('\n')}\n\n*Invite someone*\n${inviteText(home)}\n\n_${WHAT_IS_SHARED} Mark an expense as *private* to keep it to yourself. *leave household* stops sharing._`);
+  return ctx.reply(`👪 *${home.name}* this month: ${money(ctx, totals(shared).spent)}\n${home.members.map(line).join('\n')}\n\n*Invite someone*\n${inviteText(home)}\n\n_${WHAT_IS_SHARED} Add *private* to an expense to keep it to yourself, like *gift 350 private*. *leave household* stops sharing._`);
 }
 
 /** Leaving cannot be undone: what was shared is not shared again by coming back. So this asks first. */
@@ -576,7 +587,7 @@ const NO_CODE = '👪 To join a household I need its code. It is in the invitati
 
 async function join(ctx, code) {
   const home = await joinHousehold(ctx.user, code);
-  return ctx.reply(`👪 You joined *${home.name}*. What you log from now on is shared; what you logged before stays yours. Reply *private* to keep something to yourself.\n\n_${WHAT_IS_SHARED}_`);
+  return ctx.reply(`👪 You joined *${home.name}*. What you log from now on is shared; what you logged before stays yours. Add *private* to keep something to yourself, like *gift 350 private*.\n\n_${WHAT_IS_SHARED}_`);
 }
 
 const PARTNER = /^(?:partner|wife|husband|spouse|girlfriend|boyfriend|fianc[ée]e?|housemate|flatmate|roommate|other half|better half|vrou|man|maat)$/i;
@@ -613,7 +624,7 @@ function invoiced(ctx, text) {
   const to = words.match(/\b(?:to|aan)\s+(.+?)(?:\s+for\b.*)?$/i);
   const who = oneLine((to ? to[1] : words.replace(/\s+for\b.*$/i, '')).replace(/^(?:(?:for|an?|the|my)\s+)+/i, ''), 40);
   const name = who ? who.charAt(0).toUpperCase() + who.slice(1) : 'Acme';
-  return ctx.refuse(`🧾 An invoice that is sent is not money yet, so I saved nothing.\nOnce ${who ? name : 'it'} ${who ? 'pays' : 'is paid'}, send *${name} paid me ${amount ? amount.amount : 15000}* and I count it as income.`);
+  return ctx.refuse(`🧾 An invoice that is sent is not money yet, so I saved nothing.\nOnce ${who ? name : 'it'} ${who ? 'pays' : 'is paid'}, send *${name} paid me ${amount ? typed(ctx, amount) : 15000}* and I count it as income.`);
 }
 
 // ── Settings and data ────────────────────────────────────────────────────────
@@ -635,11 +646,12 @@ Reminders: *${user.reminders ? 'on' : 'off'}* (*${user.reminders ? 'stop' : 'sta
 const NOT_A_NAME = /^(?:later|maybe|back|now|soon|today|tonight|tomorrow|please|pls|when|if|asap|on|at|after|before|in|a|an|the|crazy|old|stupid|lazy)\b|\b(?:later|please|back|asap|tomorrow|tonight)$/i;
 
 async function setIncome(ctx, text) {
-  const amount = extractAmount(text);
-  if (!amount) return false;
-  await updateUser(ctx.user, { monthlyIncome: amount.amount });
-  ctx.user.monthlyIncome = amount.amount;
-  return ctx.reply(`💰 Monthly income set to *${money(ctx, amount.amount, 0)}*. Send *left* to see what you can still spend.`);
+  const said = extractAmount(text);
+  if (!said) return false;
+  const { amount, note } = await inOwnMoney(ctx, said);
+  await updateUser(ctx.user, { monthlyIncome: amount });
+  ctx.user.monthlyIncome = amount;
+  return ctx.reply(`💰 Monthly income set to *${money(ctx, amount, 0)}*.${note ? ` ${note}` : ''} Send *left* to see what you can still spend.`);
 }
 
 async function myData(ctx) {

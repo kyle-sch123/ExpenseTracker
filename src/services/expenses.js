@@ -19,7 +19,7 @@ import { chooseAccount, followPayment, loanFor, ownAccounts } from './accounts.j
 import { deleteFiles } from './storage.js';
 import { checkRoom } from './room.js';
 import { activeBills, checkOpen, isLatestPayment, matchBill, ownRecurring, planPayment, takeBack, undoPayments } from './recurring.js';
-import { countShares, readClaim, rescaleDebts, sharesOf } from './debts.js';
+import { NO_RATE, countShares, readClaim, rescaleDebts, sharesOf } from './debts.js';
 import { budgetAlerts, ownBudgets } from './budgets.js';
 
 const MAX_AMOUNT = 100_000_000;
@@ -250,8 +250,13 @@ export const createEntries = inTurn(async (user, wanted, {
     }
 
     const id = nanoid();
-    const claim = input.claimFrom && type === 'expense' ? readClaim(user, { person: input.claimFrom, amount: input.claimAmount }, homeTotal) : null;
-    if (claim) claims.push({ ...claim, isClaim: true, note: merchant, userId: user.id, receiptId: id });
+    let claim = null;
+    if (input.claimFrom && type === 'expense') {
+      if (currency !== user.currency && !fxRate) throw new UserError(NO_RATE);
+      const amount = input.claimAmount && input.claimCurrency === currency ? round2(input.claimAmount * homeTotal / total) : input.claimAmount;
+      claim = readClaim(user, { person: input.claimFrom, amount }, homeTotal);
+      claims.push({ ...claim, isClaim: true, note: merchant, userId: user.id, receiptId: id });
+    }
     items.push(...cleanItems(input.items).map(item => ({ ...item, receiptId: id })));
     rows.push({
       id,

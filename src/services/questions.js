@@ -8,7 +8,7 @@ import { oneLine } from '../utils/text.js';
 import { categoryEmoji, categoryLabel, isIncomeCategory, matchCategory } from '../config/categories.js';
 import { findMerchant } from '../config/merchants.js';
 import { looksLikeQuestion, paymentMethod } from '../bot/quickAdd.js';
-import { byCategory, byMerchant, costOf, loadEntries, monthlyTrend, previousPeriod, totals } from './analytics.js';
+import { byCategory, byMerchant, costOf, loadEntries, monthlyTrend, previousPeriod, purchases, totals } from './analytics.js';
 
 const FILLER = /\b(?:how much|how many|how often|what|whats|what's|did|do|does|have|has|had|i|we|me|my|our|spend|spent|spending|cost|costs|paid|pay|the|a|an|on|at|for|in|to|of|was|is|are|total|altogether|money|go|went|gone|show|all|list|times|time|so far|please|buy|bought|expenses?|purchases?|transactions?|slips?|receipts?|average|on average|per|usually|biggest|largest|highest|most|expensive|top|this|get|got|many|much|been|by|with|using)\b/gi;
 
@@ -118,7 +118,7 @@ export async function answerQuestion(user, query, { today, custom = [] }) {
 
   const entries = await loadEntries(user, filters);
   const income = metric === 'income' || isIncomeCategory(query.category);
-  const relevant = entries.filter(e => e.type === (income ? 'income' : 'expense'));
+  const relevant = purchases(entries.filter(e => e.type === (income ? 'income' : 'expense')));
   const sums = totals(entries);
   const title = `${subject ? `${subject}, ` : ''}${label}`;
 

@@ -27,6 +27,9 @@ const AFRIKAANS_DAYS = { son: 'sun', maa: 'mon', din: 'tue', woe: 'wed', don: 't
 
 const pad = n => String(n).padStart(2, '0');
 
+/** "december", "dec": from 1 to 12, or undefined */
+export const monthNumber = word => MONTH_LOOKUP[word.toLowerCase()];
+
 /** Today's date in a time zone, as "YYYY-MM-DD". */
 export function todayIn(tz = DEFAULT_TZ, now = new Date()) {
   try {

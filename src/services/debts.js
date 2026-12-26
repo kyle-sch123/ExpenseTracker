@@ -72,7 +72,7 @@ export async function countShares(receiptIds) {
   return counted;
 }
 
-const NO_RATE = 'There is no exchange rate for this expense yet, so I cannot work out what they owe. Please try again later.';
+export const NO_RATE = 'There is no exchange rate for this expense yet, so I cannot work out what they owe. Please try again later.';
 
 /** An expense as it is now, with who pays what of it back. */
 async function sharedEntry(user, id) {

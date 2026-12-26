@@ -7,16 +7,16 @@
 // a field name needs a cue ("total was 800", "shop: Spar"), because "total 800",
 // "shop 450" and "note book 45" are new expenses.
 
-import { addDays, addMonths, daysInMonth, extractDate, extractPeriod, makeYmd, toYmd } from '../utils/dates.js';
+import { addDays, addMonths, daysInMonth, extractDate, extractPeriod, findDate, makeYmd, monthNumber, toYmd } from '../utils/dates.js';
 import { findMerchant } from '../config/merchants.js';
 import { matchCategory } from '../config/categories.js';
-import { extractAmount, extractFrequency, extractPayment, takeAccount } from './quickAdd.js';
+import { extractAmount, extractFrequency, extractPayment, takeAccount, takePrivate } from './quickAdd.js';
 
 const UNDO = /^(?:undo|undo (?:that|last|it)|(?:delete|remove|scrap|cancel|erase) (?:that|this|it|(?:the |my )?last(?: one| expense| entry)?)|delete|remove|verwyder|kanselleer dit)$/i;
 const LEAD = /^(?:no|nope|sorry|oops|ag|actually|correction|fix|change|edit)\b[\s,:]*(?:that|it|last)?\s*(?:to|was|is|should be)?\s*/i;
 // "ag sorry it was 54", "nee dit was 50": politeness in front of the correction itself.
 const SOFTENERS = /^(?:(?:no|nope|nee|ja|sorry|oops|ag|eish|askies|jammer)\b[\s,!.]*)+(?=\S)/i;
-const NUMBER = '(?:r\\s?)?(?:\\d{1,3}(?:\\s\\d{3})+(?:[.,]\\d{1,2})?|\\d[\\d.,]*)k?';
+const NUMBER = '(?:(?:r|[$€£])\\s?)?(?:\\d{1,3}(?:\\s\\d{3})+(?:[.,]\\d{1,2})?|\\d[\\d.,]*)k?';
 // "was 50 not 45": the first number is right. "45 should be 54", "not 45, 54": the second is.
 const FIRST_IS_RIGHT = new RegExp(`^(?:it\\s+|that\\s+)?(?:was\\s+)?(${NUMBER})\\s*,?\\s+not\\s+${NUMBER}$`, 'i');
 const SECOND_IS_RIGHT = new RegExp(`^(?:${NUMBER}\\s+(?:should\\s+be|should\\s+have\\s+been|must\\s+be)|not\\s+${NUMBER}\\s*,?(?:\\s+but)?|change\\s+${NUMBER}\\s+to)\\s+(${NUMBER})$`, 'i');
@@ -53,7 +53,8 @@ function readClaim(text) {
     if (person && extractAmount(person)) return null;
     if (/^(?:i|we|you|who|nobody)\b|\b(?:not|never|won't|doesn't|didn't|don't)\b/i.test(person || '')) return null;
     const said = amounts.map(i => m[i]).find(Boolean);
-    return { person: SOMEONE.test(person || '') ? null : person, ...(said && { amount: extractAmount(said)?.amount }) };
+    const { amount, currency } = extractAmount(said || '') || {};
+    return { person: SOMEONE.test(person || '') ? null : person, ...(amount && { amount }), ...(currency && { currency }) };
   }
   return null;
 }
@@ -71,7 +72,30 @@ export function readPlace(text, custom) {
 
 export const isUndo = text => UNDO.test(String(text).trim().replace(/[.!]+$/, ''));
 
-const people = text => text.split(NAMES).map(s => s.trim().replace(/^(?:my|with)\s+/i, '')).filter(Boolean);
+const EVENLY = /[\s,(]+(?:50\s*[/-]\s*50|equally|evenly|half(?:[\s-]+half)?|halves|please|pls)\b\)?/gi;
+
+/**
+ * Who someone shares with, and what else they said about the expense: "Lerato and Sam yesterday #durban", "Sam for pizza".
+ * @returns {{ people: string[], about: string, what?: string }}
+ */
+export function readPeople(text, today) {
+  const about = [];
+  let names = ` ${text} `;
+  const take = (found, said = found) => { names = names.replace(found, ' '); about.push(said.trim()); };
+  for (const tag of names.match(/\s#[\p{L}\d_-]+/gu) || []) take(tag);
+  const hidden = takePrivate(names);
+  if (hidden.isPrivate) { names = ` ${hidden.rest} `; about.push('private'); }
+  const { date, found, rest } = findDate(names, today);
+  if (date && rest) take(found);
+  const place = names.match(/\s(?:at|from)\s+(.+?)\s*$/i);
+  if (place && findMerchant(place[1], { isName: true })) take(place[0]);
+  const paid = extractPayment(names);
+  if (paid.method) { names = paid.rest; about.push(`by ${paid.method}`); }
+  const what = names.match(/\sfor\s+(?:the\s+|an?\s+)?(.+?)\s*$/i);
+  if (what) names = names.slice(0, what.index);
+  const people = names.replace(EVENLY, ' ').split(NAMES).map(s => s.trim().replace(/^(?:my|with|me)\s+/i, '')).filter(name => name && !/^(?:me|myself|i|us)$/i.test(name));
+  return { people, about: about.join(' '), ...(what && { what: what[1] }) };
+}
 
 /** "2 years", "6 months", "until 3 march 2028", "90 days" → "YYYY-MM-DD" */
 export function readDeadline(text, today, from = today) {
@@ -86,14 +110,28 @@ export function readDeadline(text, today, from = today) {
   return extractDate(text, today, { future: true }).date;
 }
 
-/** "december", "dec 2027", "15 march", "in 6 months" → a date in the future */
-export function goalDeadline(text, today) {
+/** "december", "june next year", "the end of the year", "15 march", "in 6 months" → a date in the future */
+export function goalDeadline(input, today) {
+  const [thisYear, thisMonth] = today.split('-').map(Number);
+  const end = input.trim().match(/^(?:the\s+)?end\s+(?:of\s+)?(?:the\s+|this\s+)?(.+)$|^(month|year)[- ]?end$/i);
+  let text = (end?.[1] || end?.[2] || input).trim().replace(/(\S)\s+(?:of\s+)?next\s+year$/i, `$1 ${thisYear + 1}`);
+  const lastDay = (y, m) => makeYmd(y, m, daysInMonth(y, m));
+  // "By december", said a few days before New Year, means the next one.
+  const isSoon = day => day <= addDays(today, 14);
+  if (/^next\s+year$/i.test(text)) return lastDay(thisYear + 1, 12);
+  if (/^(?:this\s+)?year$/i.test(text)) return isSoon(`${thisYear}-12-31`) ? lastDay(thisYear + 1, 12) : lastDay(thisYear, 12);
+  if (end && /^(?:next\s+)?month$/i.test(text)) {
+    const first = addMonths(`${today.slice(0, 7)}-01`, /^next/i.test(text) || today === lastDay(thisYear, thisMonth) ? 2 : 1);
+    return addDays(first, -1);
+  }
+  const next = text.match(/^next\s+(\p{L}+)$/iu);
+  const isNext = next && monthNumber(next[1]);
+  if (isNext) [, text] = next;
   const month = extractPeriod(`in ${text}`, today);
   if (month?.kind === 'month' && !month.rest.trim() && !/\d{1,2}\s*[a-z]/i.test(text.replace(/\d{4}/, ''))) {
     const [year, m] = toYmd(month.start).split('-').map(Number);
-    const lastDay = y => makeYmd(y, m, daysInMonth(y, m));
-    // "By december", said a few days before New Year, means the next one.
-    return /\d{4}/.test(text) || lastDay(year) > addDays(today, 14) ? lastDay(year) : lastDay(year + 1);
+    if (/\d{4}/.test(text)) return lastDay(year, m);
+    return isSoon(lastDay(year, m)) || (isNext === thisMonth && year === thisYear) ? lastDay(year + 1, m) : lastDay(year, m);
   }
   return readDeadline(text, today);
 }
@@ -104,7 +142,7 @@ export function goalDeadline(text, today) {
  * @returns {null | { action: 'undo' } | { action: 'split', people: string[], ways?: number, share?: number }
  *   | { action: 'repeat', recurring: Object } | { action: 'patch', patch: Object }
  *   | { action: 'divide', amount?: number, item?: string, category?: string, isBusiness?: boolean }
- *   | { action: 'claim', person?: string|null, amount?: number, drop?: boolean }}
+ *   | { action: 'claim', person?: string|null, amount?: number, currency?: string, drop?: boolean }}
  */
 export function parseCorrection(input, { today, custom = [], accounts = [], replying = false }) {
   const text = String(input || '').trim().replace(/[.!]+$/, '').replace(/[’`]/g, "'").replace(/\s+/g, ' ');
@@ -116,7 +154,7 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
 
   // ── Splits and repeats ─────────────────────────────────────────────────────
   if ((m = text.match(/^split\s+(?:(?:this|it|that)\s+)?(?:(\d{1,2})\s*ways?\s*)?(?:with\s+(.+))?$/i)) && (m[1] || m[2])) {
-    return { action: 'split', people: m[2] ? people(m[2]) : [], ...(m[1] && { ways: Number(m[1]) }) };
+    return { action: 'split', people: m[2] ? readPeople(m[2], today).people : [], ...(m[1] && { ways: Number(m[1]) }) };
   }
   if (/^(?:it's |it is |make (?:it|this) |this is )?(?:every|each|monthly|weekly|yearly|annually)\b/i.test(text) && text.split(' ').length <= 8) {
     const recurring = extractFrequency(text);
@@ -149,8 +187,11 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
     return patch({ isBusiness: true });
   }
   if (/^(?:not (?:for )?(?:business|work)|mark (?:as |it )?personal|(?:it's|it was|that was) (?:personal|private use))$/i.test(text)) return patch({ isBusiness: false });
-  if (/^(?:(?:make it|keep it|mark (?:as |it )?)\s*)?(?:private|hidden|only me|just me)$/i.test(text)) return patch({ isPrivate: true });
-  if (/^(?:(?:make it|mark (?:as |it )?)\s*)?(?:shared|household|for everyone)$/i.test(text) && replying) return patch({ isPrivate: false });
+  const hidden = takePrivate(text);
+  if (/^hidden$/i.test(text)) return patch({ isPrivate: true });
+  if (!hidden.rest) return patch({ isPrivate: hidden.isPrivate });
+  if (/^(?:make|mark)\s+(?:it|this|that)\s+(?:as\s+)?(?:shared|household|public|for everyone)(?:\s+again)?$|^share\s+(?:it|this|that)\s+with\s+(?:everyone|everybody|the\s+(?:household|family|others))$/i.test(text)
+    || (replying && /^(?:shared|household|for everyone)$/i.test(text))) return patch({ isPrivate: false });
   if (/^(?:medical|donation|home[- ]office|retirement) (?:for )?(?:tax|sars)$|^(?:for )?(?:tax|sars):?\s+(?:medical|donation|home[- ]office|retirement|travel|business)$/i.test(text)) {
     const key = text.toLowerCase().match(/medical|donation|home[- ]office|retirement|travel|business/)[0].replace(' ', '-');
     return patch({ taxCategory: key });

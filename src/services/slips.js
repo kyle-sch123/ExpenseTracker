@@ -8,6 +8,7 @@ import { fileTypeOf } from '../utils/fileType.js';
 import { round2 } from '../utils/money.js';
 import { VAT_RATE } from '../config/tax.js';
 import { parseCorrection } from '../bot/corrections.js';
+import { takePrivate } from '../bot/quickAdd.js';
 import { ownAccounts } from './accounts.js';
 import { customCategories } from './categories.js';
 import { createEntry } from './expenses.js';
@@ -64,14 +65,16 @@ function findProblems(data, total) {
  * be done, such as "split with Sam" or "claim from Acme", is for the chat (`ask`).
  */
 function readCaption(caption, context) {
-  if (!caption) return {};
-  const read = parseCorrection(caption, { ...context, replying: true });
-  if (['split', 'claim', 'divide'].includes(read?.action)) return { ask: read };
+  const { isPrivate, rest: said } = takePrivate(caption || '');
+  const hidden = isPrivate && { isPrivate };
+  if (!said) return { fields: { ...hidden } };
+  const read = parseCorrection(said, { ...context, replying: true });
+  if (['split', 'claim', 'divide'].includes(read?.action)) return { ask: read, fields: { ...hidden } };
   if (read?.action === 'patch') {
     const { total, addTags, ...rest } = read.patch;
-    return { fields: { ...rest, ...(addTags && { tags: addTags }) } };
+    return { fields: { ...rest, ...hidden, ...(addTags && { tags: addTags }) } };
   }
-  return { fields: { note: caption } };
+  return { fields: { note: said, ...hidden } };
 }
 
 /**
@@ -98,6 +101,7 @@ export async function processSlip(user, { buffer, caption, source = 'photo', tod
     return null;
   });
   const discard = async () => { const path = await uploading; if (path) await deleteFiles([path]); };
+  const said = readCaption(caption, { today, custom, accounts });
 
   let data;
   try {
@@ -112,7 +116,7 @@ export async function processSlip(user, { buffer, caption, source = 'photo', tod
     if (!filePath) { await discard(); throw err; }
     const { entry } = await createEntry(user, {
       amount: 0, isUnread: true, merchant: 'Unknown merchant', reviewReasons: ['unread'],
-      filePath, fileType: mimeType, fileHash, ...(caption && { note: caption }),
+      filePath, fileType: mimeType, fileHash, ...(said.ask && { note: caption }), ...said.fields,
     }, { source, today });
     return { kind: 'unread', entry, reason: 'busy' };
   }
@@ -122,7 +126,6 @@ export async function processSlip(user, { buffer, caption, source = 'photo', tod
   const total = Math.abs(Number(data.total) || 0) * (data.is_refund ? -1 : 1);
   const checked = checkDate(data.date, today);
   const vatNumber = String(data.vat_number || '').replace(/\D/g, '');
-  const said = readCaption(caption, { today, custom, accounts });
   const returnBy = data.return_days > 0 && data.return_days <= 365 ? addDays(checked.date, data.return_days) : null;
 
   const result = await createEntry(user, {

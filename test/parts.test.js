@@ -42,6 +42,11 @@ test('part of an amount goes to another category, and nothing is lost', async ()
   assert.deepEqual(overview.byCategory.map(c => [c.key, c.total]), [['groceries', 650], ['gifts', 200]]);
   assert.deepEqual(overview.byMerchant.map(m => [m.label, m.count]), [['Checkers', 1]]);
 
+  const ask = async text => (await app.say(user, text))[0].text;
+  assert.match(await ask('how many expenses this month?'), /\*1\* expense,/);
+  assert.match(await ask("what's my biggest expense this month?"), /Checkers: R 850\.00/);
+  assert.match(await ask('average expense this month?'), /R 850\.00/);
+
   const detail = await get(gift.id);
   assert.equal(detail.slipTotal, 850);
   assert.deepEqual(detail.parts.map(p => [p.id, p.category, p.total]), [[entry.id, 'groceries', 650], [gift.id, 'gifts', 200]]);

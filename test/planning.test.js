@@ -2,7 +2,7 @@
 
 import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startApp } from './helpers/app.js';
+import { heard, startApp } from './helpers/app.js';
 
 let app;
 let user;
@@ -154,6 +154,32 @@ test('splitting, part payments and settling', async () => {
   assert.doesNotMatch(await say('owed'), /Thandi/);
 });
 
+test('splitting while logging: names, a day, a shop and what it was for', async () => {
+  const debts = async () => (await app.prisma.debt.findMany({ orderBy: [{ createdAt: 'asc' }, { person: 'asc' }], include: { receipt: true } }))
+    .map(d => [d.person, d.amount, d.receipt.merchant, d.receipt.date.toISOString().slice(0, 10)]);
+  const cases = {
+    'dinner 600 split with Lerato yesterday': [['Lerato', 300, 'Dinner', day(-1)]],
+    "dinner 600 split with Sam and Thabo at Nando's": [['Sam', 200, "Nando's", day(0)], ['Thabo', 200, "Nando's", day(0)]],
+    'split 300 with Sam for pizza yesterday': [['Sam', 150, 'Pizza', day(-1)]],
+    'uber 90 shared with Sam': [['Sam', 45, 'Uber', day(0)]],
+    'dinner 600 half with my brother': [['Brother', 300, 'Dinner', day(0)]],
+    'lunch 300 split between Sam, Lebo and me': [['Lebo', 100, 'Lunch', day(0)], ['Sam', 100, 'Lunch', day(0)]],
+  };
+  for (const [text, want] of Object.entries(cases)) {
+    await say(text);
+    assert.deepEqual((await debts()).slice(-want.length), want, text);
+    await app.prisma.debt.deleteMany();
+  }
+  for (const text of ['dinner 600 split 3 ways', 'dinner 600 split between 3 people', 'split 600 with 2 friends', 'split 600 between 3']) {
+    assert.match(await say(text), /Split 3 ways, so R 200\.00 each\. Who with\?/, text);
+    await say('no');
+  }
+  const before = await app.prisma.receipt.count();
+  app.state.answerAi = () => heard({ intent: 'other' });
+  await say('dinner 600 split with Sam 200');
+  assert.deepEqual([await app.prisma.receipt.count(), await debts()], [before, []], 'two amounts: better nothing than a guess');
+});
+
 test('what is left to spend subtracts bills and goals', async () => {
   await say('my income is 20000');
   user = await fresh(user);
@@ -210,6 +236,43 @@ test('a household shares expenses, except private ones', async () => {
   assert.match(mine, /👪 .*Thandi R 700.*you R 545/);
   assert.match(await say('summary', partner), /R 745\.00/);
   assert.match(await say('my summary'), /R 545\.00/);
+});
+
+test('what is marked private while it is logged is never seen by the others', async () => {
+  const { partner } = await makeHousehold();
+  const inHousehold = await say('coffee 45');
+  assert.doesNotMatch(inHousehold, /🔒/);
+  for (const text of ['ring 9000 private', 'private: flowers 300', 'lingerie 800 #private', "gift 350, don't tell Thandi", 'dinner 600 split with Alex, private']) assert.match(await say(text), /🔒 Private/, text);
+  assert.match(await say('taxi 80, perfume 700 private'), /Taxi.*R 80\.00 \(Today\)\n.*Perfume.*R 700\.00 \(Today\) 🔒/);
+  assert.match(await say('410 private'), /What was the \*R 410\.00\* 🔒 for/);
+  assert.match(await say('necklace'), /Necklace.*🔒 Private/s);
+  assert.match(await say('420'), /What was the \*R 420\.00\* for/);
+  assert.match(await say('keep it private'), /\*R 420\.00\* 🔒 for/);
+  assert.match(await say('earrings'), /Earrings.*🔒 Private/s);
+
+  const secrets = /\b(?:ring|flowers|lingerie|gift|dinner|perfume|necklace|earrings)\b|R (?:9.?000|300|800|350|600|700|410|420)\b/i;
+  for (const text of ['recent 20', 'summary', 'search gift', 'search ring', 'how much on gifts this month', "what's my biggest expense", 'household', 'what did Sam spend this month']) {
+    assert.doesNotMatch((await say(text, partner)).replace(/"[^"]*"|Gifts & giving/g, ''), secrets, text);
+  }
+  const { entries } = (await app.api(partner, 'GET', '/receipts?view=all')).data;
+  assert.deepEqual(entries.map(e => e.merchant).sort(), ['Coffee', 'Taxi']);
+  assert.equal((await app.api(partner, 'GET', '/overview?view=all')).data.totals.spent, 125);
+  assert.match(await say('recent'), /Earrings.*🔒/);
+
+  assert.match(await say('netflix 199 monthly private'), /reply \*private\* to the payment/);
+});
+
+test('private can be taken back, and means nothing without a household', async () => {
+  await say('coffee 45');
+  assert.match(await say('private'), /Only you see your expenses/);
+  const { partner } = await makeHousehold();
+  await say('gift 350 private');
+  assert.doesNotMatch(await say('recent', partner), /Gift/);
+  assert.doesNotMatch(await say('not private'), /🔒/);
+  assert.match(await say('recent', partner), /Gift/);
+  assert.match(await say('undo'), /🔒 Private/);
+  assert.doesNotMatch(await say('recent', partner), /Gift/);
+  assert.match(await say('gift 90 not private'), /\*Gift\*: \*R 90\.00\*\n(?!.*🔒)/);
 });
 
 test('members cannot change what someone else logged', async () => {

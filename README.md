@@ -16,7 +16,7 @@ Made for South Africa (rand, SARS tax years, VAT, local shops and banks). Runs o
 | **Know what is left** after bills and savings | `left` · `am I on track?` |
 | **See what is in your accounts**, and what to pay on a credit card by when | `balance 12000` · `moved 500 to savings` · `credit card due on the 10th` |
 | **Save** for something | `goal holiday 10000 by december` · `save 500 holiday` |
-| **Share** with your household, or split a bill | `create household` · `split with Sam` |
+| **Share** with your household, or split a bill | `create household` · `gift 350 private` · `dinner 600 split with Sam` |
 | **Get it back** from an employer, a client or the medical aid | `flight 2450, claim from Acme` · `claims` |
 | **Divide** one slip over several categories | `200 of that was gifts` |
 | **Do your taxes**: business costs, VAT, travel logbook | `for work` · `trip 45km to client` · `tax` |
@@ -64,7 +64,7 @@ createdb -O tracker tracker_test && createdb -O tracker tracker_demo_test
 
 npm install && npx prisma generate
 npm run demo     # the whole app with sample data; open the address it prints
-npm test         # more than 900 tests, about 30 seconds
+npm test         # about 1,000 tests, about 30 seconds
 ```
 
 To run it for real, copy `.env.example` to `.env`, fill it in, then `npm run build && npm start`.

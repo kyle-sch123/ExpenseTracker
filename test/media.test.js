@@ -96,6 +96,30 @@ test('captions add to a slip', async () => {
   assert.equal(note.note, 'braai with the neighbours');
 });
 
+test('a caption keeps a slip from the household, also when it cannot be read yet', async () => {
+  await app.say(user, 'create household Home');
+  assert.match((await app.photo(user, slip({ date: day(0) }), { caption: 'private' }))[0].text, /🔒 Private/);
+  assert.match((await app.photo(user, slip({ date: day(0), merchant: 'Typo', total: 90, items: [], vat: null }), { caption: 'gift for Thandi, keep it private' }))[0].text, /🔒 Private/);
+  const quota = { status: 429, error: 'quota' };
+  await app.photo(user, [quota, quota], { caption: 'private, for work' });
+  assert.deepEqual((await entries()).map(e => [e.householdId, e.note, e.isBusiness]), [[null, null, false], [null, 'gift for Thandi', false], [null, null, true]]);
+});
+
+test('storage that gives no answer holds nobody up for long', async t => {
+  await app.photo(user, slip({ date: day(0) }));
+  const { id } = await only();
+  const { deletes = 0 } = app.state;
+  let answer;
+  app.state.storageWaits = new Promise(resolve => { answer = resolve; });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const deleted = app.api(user, 'DELETE', `/receipts/${id}`);
+  while ((app.state.deletes || 0) === deletes) await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(3000);
+  assert.equal((await deleted).status, 200);
+  assert.equal((await entries()).length, 0);
+  answer();
+});
+
 test('refunds, foreign slips, payslips, warranties and return dates', async () => {
   await app.photo(user, slip({ date: day(0), is_refund: true, items: [], vat: null }));
   await app.photo(user, slip({ date: day(0), merchant: 'Amazon', currency: 'USD', total: 20, items: [], vat: null, category: 'shopping' }));
@@ -256,6 +280,12 @@ test('voice: an expense, with what was heard', async () => {
   }));
   assert.match(answer.text, /🎙️ _I paid 85 rand for lunch at Nandos_[\s\S]*Nando's.*R 85\.00/);
   assert.equal((await only()).source, 'voice');
+});
+
+test('voice: "keep it private" is heard too', async () => {
+  await app.say(user, 'create household Home');
+  await voice(heard({ transcript: 'I bought a present for 300, don\'t tell my wife', entries: [{ type: 'expense', amount: 300, merchant: 'Present', category: 'gifts', keep_private: true }] }));
+  assert.equal((await only()).householdId, null);
 });
 
 test('voice: commands, corrections, questions and bills work as if typed', async () => {

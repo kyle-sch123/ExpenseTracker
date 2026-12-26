@@ -365,6 +365,20 @@ test('a correction after a message that came to nothing is about that message', 
   delete app.state.answerAi;
 });
 
+test('when it goes wrong after saving, nobody is told to send it again, and a correction changes what was saved', async () => {
+  app.state.failSends = 1;
+  assert.match(await say('coffee 45'), /I had saved it already\. Send \*recent\* to check/);
+  await say('it was 50');
+  assert.deepEqual((await entries()).map(e => [e.merchant, e.total]), [['Coffee', 50]]);
+});
+
+test('a split that is not possible yet leaves the expense, and says so', async () => {
+  const text = await say('lunch 20 CHF split with Sam');
+  assert.match(text, /\*Lunch\*: \*CHF 20\.00\*[\s\S]*⚠️ Not split\. There is no exchange rate/);
+  await say('it was 30');
+  assert.deepEqual((await entries()).map(e => [e.merchant, e.total, e.currency]), [['Lunch', 30, 'CHF']]);
+});
+
 test('a message that is too long leaves the open question open', async () => {
   assert.match(await say('45'), /for\?/);
   assert.match(await say('a'.repeat(4001)), /shorter parts/);

@@ -4,6 +4,8 @@
 import prisma from '../db.js';
 import { matchCategory } from '../config/categories.js';
 import { findMerchant } from '../config/merchants.js';
+import { inOwnMoney, typed } from './amounts.js';
+import { readPeople } from './corrections.js';
 import { extractAmount, parseQuickAdd } from './quickAdd.js';
 import { formatDay } from '../utils/dates.js';
 import { round2 } from '../utils/money.js';
@@ -44,14 +46,16 @@ async function claims(ctx) {
 
 /** @param {{ sign: number, moves?: boolean }} how - sign 1: they owe me. `moves`: the money changed hands just now. */
 async function debt(ctx, person, text, { sign, moves = false }) {
-  const amount = extractAmount(text);
-  if (!amount || !person || NOT_A_PERSON.test(person)) return false;
-  const note = clean(amount.rest).replace(/^for\s+/i, '');
-  const { transfer, ...created } = await addDebt(ctx.user, { person, amount: sign * amount.amount, note, moved: moves });
+  const said = extractAmount(text);
+  if (!said || !person || NOT_A_PERSON.test(person)) return false;
+  const note = clean(said.rest).replace(/^for\s+/i, '');
+  const { amount, note: rate } = await inOwnMoney(ctx, said);
+  const { transfer, ...created } = await addDebt(ctx.user, { person, amount: sign * amount, note, moved: moves });
   await ctx.done('debt', { id: created.id, transfer: transfer?.id });
   const total = (await openDebts(ctx.user)).find(p => nameKey(p.person) === nameKey(created.person))?.amount || 0;
   const balances = await accountNote(ctx.user, [transfer?.fromId, transfer?.toId]);
-  return ctx.reply(`🤝 Noted${note ? `: ${note}` : ''}. ${total > 0 ? `${created.person} owes you *${money(ctx, total)}*.` : total < 0 ? `You owe ${created.person} *${money(ctx, -total)}*.` : `You and ${created.person} are even.`}${balances ? `\n\n${balances}` : ''}`);
+  const open = total > 0 ? `${created.person} owes you *${money(ctx, total)}*.` : total < 0 ? `You owe ${created.person} *${money(ctx, -total)}*.` : `You and ${created.person} are even.`;
+  return ctx.reply([`🤝 Noted${note ? `: ${note}` : ''}. ${open}${rate ? `\n${rate}` : ''}`, balances].filter(Boolean).join('\n\n'));
 }
 
 /**
@@ -65,12 +69,14 @@ async function settle(ctx, person, text = '', direction = 0) {
   const name = clean(person).replace(/\s+(?:his|her|their|the|my|back)$/i, '');
   const open = (await openDebts(ctx.user)).find(p => nameKey(p.person) === nameKey(name));
   if (!open || (direction && Math.sign(open.amount) !== direction)) return false;
-  const { person: who, settled, left, over, undo, transfer } = await settleDebt(ctx.user, open.person, extractAmount(text)?.amount);
+  const paid = extractAmount(text);
+  const { amount, note } = paid ? await inOwnMoney(ctx, paid) : {};
+  const { person: who, settled, left, over, undo, transfer } = await settleDebt(ctx.user, open.person, amount);
   await ctx.done('settle', { person: who, undo, transfer: transfer?.id });
   const balances = await accountNote(ctx.user, [transfer?.fromId, transfer?.toId]);
   const theyPaid = open.amount > 0;
   return ctx.reply([
-    left ? `✅ Noted ${money(ctx, settled)}. Still open with ${who}: ${money(ctx, left)}.` : `✅ All settled with ${who} (${money(ctx, settled)}).`,
+    `${left ? `✅ Noted ${money(ctx, settled)}. Still open with ${who}: ${money(ctx, left)}.` : `✅ All settled with ${who} (${money(ctx, settled)}).`}${note ? `\n${note}` : ''}`,
     over && `That is *${money(ctx, over)} more* than was open. What is it?`,
     balances,
   ].filter(Boolean).join('\n\n'), over ? [
@@ -93,8 +99,9 @@ function paidForMe(ctx, person, text) {
   if (NOT_A_PERSON.test(person)) return false;
   const amount = extractAmount(text);
   const what = clean(amount ? amount.rest : text);
+  const sum = amount ? typed(ctx, amount) : '150';
   const name = person.charAt(0).toUpperCase() + person.slice(1);
-  return ctx.refuse(`🤝 If ${name} paid for you, send *I owe ${name} ${amount ? amount.amount : '150'}${what ? ` for ${what}` : ''}*.\nIf it was your own money, just send *${what || 'lunch'} ${amount ? amount.amount : '150'}*.`);
+  return ctx.refuse(`🤝 If ${name} paid for you, send *I owe ${name} ${sum}${what ? ` for ${what}` : ''}*.\nIf it was your own money, just send *${what || 'lunch'} ${sum}*.`);
 }
 
 // ── Splitting a new expense ──────────────────────────────────────────────────
@@ -108,14 +115,15 @@ function sharedExpense(ctx, what) {
   return entry;
 }
 
-async function splitNew(ctx, what, names) {
-  // "with 2 housemates": a head count, the names come after.
-  const others = names.match(/^(\d{1,2})\s+(?:other\s+)?\p{L}+$/u);
-  if (others) return splitWays(ctx, what, Number(others[1]) + 1);
-  const first = sharedExpense(ctx, what);
-  if (!first) return false;
-  const people = names.replace(/\s+for\s+(.+)$/i, (_, note) => { first.merchant = first.merchant === 'Shared expense' ? note.charAt(0).toUpperCase() + note.slice(1) : first.merchant; return ''; })
-    .split(/\s*(?:,|&|\+|\band\b)\s*/i).map(clean).filter(Boolean);
+/** @param {string} names - "Sam and Alex", "2 housemates", or with `between` also "3 people", who are then everyone */
+async function splitNew(ctx, expense, names, { between = false } = {}) {
+  // A head count: the names come after.
+  const count = names.match(/^(\d{1,2})(\s+(?:other\s+|of\s+)?\p{L}+)?$/u);
+  if (count) return between || count[2] ? splitWays(ctx, expense, Number(count[1]) + (between ? 0 : 1)) : false;
+  const { people, about, what } = readPeople(names, ctx.today);
+  const first = sharedExpense(ctx, `${expense} ${about}`);
+  if (!first || !people.length || people.some(name => /\d/.test(name))) return false;
+  if (what && first.merchant === 'Shared expense') first.merchant = what.charAt(0).toUpperCase() + what.slice(1);
   first.category ||= matchCategory(first.merchant, ctx.custom);
   return saveEntries(ctx, [first], { people });
 }
@@ -150,6 +158,7 @@ export const PEOPLE_COMMANDS = [
   people(`(?:i\\s+)?got\\s+(?:my\\s+|the\\s+)?(.*\\d.*?)\\s+back\\s+from\\s+${PERSON}`, (ctx, m) => settle(ctx, m[2], m[1], 1)),
   people(`(?:i\\s+)?(?:paid|repaid|gave)(?:\\s+back)?\\s+${PERSON}(?:\\s+back)?(?:\\s+(?:his|her|their|the))?(?:\\s+(.*\\d.*))?`, (ctx, m) => settle(ctx, m[1].replace(/\s+back$/i, ''), m[2], -1)),
   [/^(?:we\s+)?(?:split|shared?)\s+(.*\d.*?)\s+(\d{1,2})\s*ways?$/i, (ctx, m) => splitWays(ctx, m[1], Number(m[2]))],
-  [/^(?:we\s+)?(?:split|shared?)\s+(.*\d.*?)\s+(?:with|between me and|between)\s+(.+)$/i, (ctx, m) => (/^\d{1,2}\s*ways?$/i.test(m[1]) ? false : splitNew(ctx, m[1], m[2]))],
-  [/^(.*\d.*?)\s+split\s+with\s+(.+)$/i, (ctx, m) => splitNew(ctx, m[1], m[2])],
+  [/^(?:we\s+)?(?:split|shared?)\s+(.*\d.*?)\s+(with|between)\s+(.+)$/i, (ctx, m) => (/^\d{1,2}\s*ways?$/i.test(m[1]) ? false : splitNew(ctx, m[1], m[3], { between: /^between$/i.test(m[2]) }))],
+  [/^(.*\d.*?)[\s,]+(?:split|shared?)\s+(\d{1,2})\s*ways?$/i, (ctx, m) => splitWays(ctx, m[1], Number(m[2]))],
+  [/^(.*\d.*?)[\s,]+(?:(?:we|i)\s+)?(?:split|shared?|(?:went\s+)?(?:half(?:-half)?|halves|50\s?\/\s?50))(?:\s+(?:it|this|that|equally|evenly|50\s?\/\s?50))?\s+(with|between)\s+(.+)$/i, (ctx, m) => splitNew(ctx, m[1], m[3], { between: /^between$/i.test(m[2]) })],
 ];

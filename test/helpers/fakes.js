@@ -42,6 +42,7 @@ export async function startFakes() {
       if (parts[2] === 'messages') {
         const message = JSON.parse(body);
         if (message.status === 'read') { state.typing.push(message.message_id); return json({ success: true }); }
+        if (state.refuses?.(body)) return json({ error: { message: 'Fake failure', code: 131000 } }, 400);
         if (state.failSends > 0) { state.failSends--; return json({ error: { message: 'Fake failure', code: 131000 } }, 400); }
         const problem = checkLimits(message);
         if (problem) { state.problems = [...(state.problems || []), problem]; return json({ error: { message: problem, code: 100 } }, 400); }
@@ -91,6 +92,8 @@ export async function startFakes() {
         return json({ message: 'ok', name: 'receipts' });
       }
       if (req.method === 'DELETE') {
+        state.deletes = (state.deletes || 0) + 1;
+        await state.storageWaits;
         const { prefixes } = JSON.parse(body);
         for (const path of prefixes) state.files.delete(path);
         return json(prefixes.map(name => ({ name })));
