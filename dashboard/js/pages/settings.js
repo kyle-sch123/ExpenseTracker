@@ -267,7 +267,7 @@ function data() {
   });
 
   const erase = h('button', {
-    type: 'button', class: 'btn btn-danger-quiet', text: 'Erase my account and everything in it…', onclick: () => confirmDialog({
+    type: 'button', class: 'btn btn-danger-quiet', text: 'Erase my account…', onclick: () => confirmDialog({
       title: 'Erase your account for good?', confirm: 'Erase everything', typed: 'ERASE',
       text: h('div', { class: 'stack-sm' },
         h('p', { text: 'This removes every entry and slip, your budgets, bills, goals, categories, shop rules, trips and what people owe. It cannot be undone, and nobody can bring it back.' }),

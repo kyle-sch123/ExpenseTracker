@@ -48,21 +48,13 @@ export function relativeDay(ymd, today) {
   return word || formatDay(ymd, { today, weekday: true });
 }
 
-/** "in 3 days", "2 days ago", "today" */
-function daysAway(ymd, today) {
-  const n = diffDays(ymd, today);
-  if (n === 0) return 'today';
-  if (n === 1) return 'tomorrow';
-  if (n === -1) return 'yesterday';
-  return n > 0 ? `in ${n} days` : `${-n} days ago`;
-}
-
-/** "Fri 1 Jan 2027 · in 6 days"; for today, tomorrow and yesterday the one word says it all. */
+/** "Fri 1 Jan 2027 (in 6 days)"; for today, tomorrow and yesterday the one word says it all. */
 export function dueText(ymd, today) {
-  if (Math.abs(diffDays(ymd, today)) <= 1) return relativeDay(ymd, today);
+  const n = diffDays(ymd, today);
+  if (Math.abs(n) <= 1) return relativeDay(ymd, today);
   // Each half stays whole when the line wraps: no lone "days" on the next line.
   const whole = text => text.replace(/ /g, '\u00a0');
-  return `${whole(relativeDay(ymd, today))} · ${whole(daysAway(ymd, today))}`;
+  return `${whole(relativeDay(ymd, today))} (${whole(n > 0 ? `in ${n} days` : `${-n} days ago`)})`;
 }
 
 /** "2026-12" → "December 2026" */

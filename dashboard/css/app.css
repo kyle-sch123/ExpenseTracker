@@ -108,7 +108,7 @@ img, svg { display: block; max-width: 100%; }
 @media (min-width: 768px) {
   .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .grid-fit { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+  .grid-fit { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); align-items: stretch; }
 }
 @media (min-width: 1080px) {
   .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -293,7 +293,7 @@ button.list-row { width: 100%; border: 0; background: none; text-align: left; cu
 .dlg-body { padding: 18px; overflow-y: auto; flex: 1 1 auto; overscroll-behavior: contain; }
 .dlg-foot { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; align-items: center; padding: 12px 18px; border-top: 1px solid var(--border); flex: none; background: var(--surface); padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 .dlg-foot .grow { flex: 1 1 auto; }
-.dlg-small { height: auto; width: calc(100% - 32px); max-width: 440px; margin: auto; border-radius: var(--radius); max-height: calc(100% - 32px); }
+.dlg-small { height: fit-content; width: calc(100% - 32px); max-width: 440px; margin: auto; border-radius: var(--radius); max-height: calc(100% - 32px); }
 @media (min-width: 768px) {
   .dlg-sheet { width: 480px; margin: 0 0 0 auto; border-width: 0 0 0 1px; }
   .dlg-wide { width: min(1080px, calc(100% - 48px)); height: min(860px, calc(100% - 48px)); margin: auto; border-radius: var(--radius); }

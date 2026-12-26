@@ -4,7 +4,7 @@ import { h, icon, replace } from '../dom.js';
 import { api } from '../api.js';
 import { app, category } from '../store.js';
 import { aboutHome, money, moneyShort, plural, rands } from '../format.js';
-import { addDays, daysInMonth, dueText, diffDays, formatDay, monthName, weekday } from '../dates.js';
+import { addDays, daysInMonth, diffDays, formatDay, monthName, relativeDay, weekday } from '../dates.js';
 import { link, navigate } from '../router.js';
 import { periodLabel, periodPicker, periodQuery, readPeriod } from '../period.js';
 import { bar, columnChart, heatmap, lineChart } from '../charts.js';
@@ -133,8 +133,8 @@ function leftToSpend(left) {
       h('p', null, h('a', { href: '/settings#income', text: 'Add income in Settings' })));
   }
   const line = (label, value, sign) => h('div', { class: 'spread sum-line' }, h('span', { class: 'muted', text: label }), h('span', { class: 'num', text: `${sign}${money(value)}` }));
-  // What is left before the goals. Short because of goals is a choice (amber); short without them is not (red).
-  const room = Math.round((left.expected - left.spent - left.comingBills) * 100) / 100;
+  // Short because of goals is a choice (amber); short without them is not (red).
+  const { room } = left;
   const state = left.left >= 0
     ? { title: 'Left to spend', figure: left.left, tone: '', text: left.left > 0 ? `${money(left.perDay)} a day for ${plural(left.daysLeft, 'day')}, today included` : 'Income is used up for this month.' }
     : room >= 0
@@ -297,12 +297,12 @@ function upcoming(list) {
   return h('section', { class: 'card' },
     h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Coming up' }), h('a', { href: '/plan?tab=bills', text: 'All bills' })),
     list.length
-      ? h('ul', { class: 'list' }, list.map(b => h('li', { class: 'list-row' },
+      ? h('ul', { class: 'list' }, list.slice(0, 4).map(b => h('li', { class: 'list-row' },
         h('span', { class: 'emoji', 'aria-hidden': 'true', text: category(b.category).emoji }),
         h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: b.merchant }),
           h('span', { class: 'list-sub' }, b.overdue
             ? h('span', { class: 'badge badge-danger' }, icon('alert', { size: 13 }), `Overdue since ${formatDay(b.date, { today: app.today })}`)
-            : dueText(b.date, app.today))),
+            : relativeDay(b.date, app.today))),
         h('span', { class: 'list-end' }, h('span', { class: 'num', text: `${b.type === 'income' ? '+' : ''}${money(b.amount, b.currency)}` }), aboutHome(b)))))
       : h('p', { class: 'muted' }, 'No bills in the next month. ', h('a', { href: '/plan?tab=bills&new=1', text: 'Add a bill' }), ' to be reminded before it is due.'));
 }

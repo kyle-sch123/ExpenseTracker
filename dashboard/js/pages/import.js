@@ -146,7 +146,7 @@ function review(dialog, body, { preview, file, onChange }) {
         onChange();
         table.remove(); // nothing left to lose, so closing no longer asks
         dialog.close();
-        toast(`Imported ${plural(result.count, 'entry', 'entries')}.`, { action: 'Undo', seconds: 12, onAction: () => undoImport(batch, onChange) });
+        toast(`Imported ${plural(result.count, 'entry', 'entries')}.${result.bills.length ? ` Marked as paid: ${result.bills.join(', ')}.` : ''}`, { action: 'Undo', seconds: 12, onAction: () => undoImport(batch, onChange) });
       } catch (err) {
         replace(alertBox, formAlert(err.message));
       }

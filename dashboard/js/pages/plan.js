@@ -3,7 +3,7 @@
 import { h, icon, replace } from '../dom.js';
 import { api } from '../api.js';
 import { app, category, categoriesOf } from '../store.js';
-import { aboutHome, currencyOptions, money, parseAmount, plural, rands } from '../format.js';
+import { aboutHome, billText, currencyOptions, money, parseAmount, plural, rands, rhythm } from '../format.js';
 import { dueText, formatDay, monthName, shiftMonth } from '../dates.js';
 import { link } from '../router.js';
 import { bar } from '../charts.js';
@@ -12,7 +12,7 @@ import { budgetBadge } from './overview.js';
 
 const TABS = [['budgets', 'Budgets'], ['bills', 'Bills'], ['goals', 'Goals'], ['owed', 'Owed']];
 const RENDER = { budgets, bills, goals, owed };
-const FREQUENCY = { weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly' };
+const RHYTHMS = ['weekly 1', 'weekly 2', 'weekly 4', 'monthly 1', 'monthly 2', 'monthly 3', 'monthly 6', 'yearly 1', 'yearly 2'];
 
 let region;
 let reload = () => {};
@@ -118,6 +118,9 @@ function budgets(url) {
 
 // ── Bills ────────────────────────────────────────────────────────────────────
 
+const toPay = b => Math.round((b.amount - b.paidSoFar) * 100) / 100;
+const readRhythm = key => { const [frequency, interval] = key.split(' '); return { frequency, interval: Number(interval) }; };
+
 function bills(url) {
   reload = () => loadInto(region, () => api('/bills'), data => {
     const active = data.bills.filter(b => b.active);
@@ -137,7 +140,7 @@ function bills(url) {
         h('ul', { class: 'list' }, data.suggestions.map(s => h('li', { class: 'list-row bill-row' },
           h('span', { class: 'emoji', 'aria-hidden': 'true', text: category(s.category).emoji }),
           h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: s.merchant }),
-            h('span', { class: 'list-sub', text: `${money(s.amount, s.currency)} ${FREQUENCY[s.frequency].toLowerCase()} · seen ${s.times} times` })),
+            h('span', { class: 'list-sub', text: `${money(s.amount, s.currency)} ${rhythm(s).toLowerCase()} · seen ${s.times} times` })),
           h('span', { class: 'row' },
             actionButton('Track it', async () => { await api('/bills/suggestions', { method: 'POST', body: { key: s.key, accept: true } }); toast(`${s.merchant} is now tracked.`); reload(); }),
             actionButton('Not a bill', async () => { await api('/bills/suggestions', { method: 'POST', body: { key: s.key, accept: false } }); reload(); }, { class: 'btn btn-quiet' })))))),
@@ -170,9 +173,10 @@ function bills(url) {
         h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: b.merchant }),
           h('span', { class: 'list-sub' }, !b.active ? 'Paused' : b.overdue
             ? h('span', { class: 'badge badge-danger' }, icon('alert', { size: 13 }), `Overdue since ${formatDay(b.nextDue, { today: app.today })}`)
-            : `${FREQUENCY[b.frequency]} · next ${formatDay(b.nextDue, { today: app.today })}`)),
+            : `${rhythm(b)} · next ${formatDay(b.nextDue, { today: app.today })}`),
+          b.active && b.paidSoFar > 0 && h('span', { class: 'list-sub' }, h('span', { class: 'num', text: `${money(b.paidSoFar, b.currency)} paid` }), ', ', h('span', { class: 'num', text: `${money(toPay(b), b.currency)} to go` }))),
         h('span', { class: 'list-end' }, h('span', { class: `num ${b.type === 'income' ? 'is-in' : ''}`, text: `${b.type === 'income' ? '+' : ''}${money(b.amount, b.currency)}` }),
-          aboutHome(b), b.frequency !== 'monthly' && h('span', { class: 'small muted num', text: `${money(b.perMonth)} a month` })),
+          aboutHome(b), (b.frequency !== 'monthly' || b.interval > 1) && h('span', { class: 'small muted num', text: `${money(b.perMonth)} a month` })),
         h('span', { class: 'chev' }, icon('down', { size: 16 }))),
       h('div', { class: 'bill-body stack-sm' },
         h('p', { class: 'small muted', text: [b.type === 'income' ? 'Regular income' : category(b.category).label, b.paymentMethod, b.lastPaidAt && `last ${b.type === 'income' ? 'received' : 'paid'} ${formatDay(b.lastPaidAt, { today: app.today })}`,
@@ -181,21 +185,30 @@ function bills(url) {
           h('button', { type: 'button', class: 'btn', onclick: () => billForm(b) }, icon('edit', { size: 16 }), 'Change'),
           h('button', {
             type: 'button', class: 'btn btn-danger-quiet', onclick: () => confirmDialog({
-              title: `Delete the bill ${b.merchant}?`, text: `${b.merchant} (${money(b.amount, b.currency)} ${FREQUENCY[b.frequency].toLowerCase()}) is no longer tracked and you get no reminders for it. Payments you already logged stay.`,
+              title: `Delete the bill ${b.merchant}?`, text: `${b.merchant} (${money(b.amount, b.currency)} ${rhythm(b).toLowerCase()}) is no longer tracked and you get no reminders for it. Payments you already logged stay.`,
               confirm: 'Delete bill', work: () => api(`/bills/${b.id}`, { method: 'DELETE' }),
             }).then(ok => { if (ok) { toast(`Deleted ${b.merchant}.`); reload(); } }),
           }, icon('trash', { size: 16 }), 'Delete…')))));
   }
 
   function payForm(b) {
-    const amount = amountField('Amount', b.amount, { hint: 'Change it if this one was different.' });
+    const open = toPay(b);
+    const amount = amountField('Amount', open, { hint: b.paidSoFar > 0 ? `${money(b.paidSoFar, b.currency)} of ${money(b.amount, b.currency)} is paid already.` : 'Change it if this one was different.' });
     const date = field({ label: 'Date', type: 'date', value: app.today, required: 'Choose the day it was paid.', attrs: { max: app.today } });
+    // Asked only when it is less than expected. Much less is most likely a part.
+    const isPart = checkbox({ label: 'There is more to pay', hint: 'The bill stays open until the rest is logged as well.' });
+    isPart.hidden = true;
+    amount.input.addEventListener('input', () => {
+      const typed = parseAmount(amount.value);
+      isPart.hidden = !(typed > 0 && typed < open);
+      isPart.input.checked = !isPart.hidden && (b.paidSoFar > 0 || typed < b.amount * 0.65);
+    });
     formDialog({
       title: `${b.type === 'income' ? 'Mark received' : 'Mark paid'}: ${b.merchant}`, submitLabel: b.type === 'income' ? 'Log it as received' : 'Log it as paid', size: 'small',
-      fields: [amount, date],
+      fields: [amount, date], extra: isPart,
       submit: async () => {
-        const result = await api(`/bills/${b.id}/pay`, { method: 'POST', body: { amount: parseAmount(amount.value), date: date.value } });
-        toast(`Logged ${b.merchant}, ${money(result.entry.total, result.entry.currency)}.${result.bill ? ` Next due ${formatDay(result.bill.nextDue, { today: app.today })}.` : ''}`);
+        const result = await api(`/bills/${b.id}/pay`, { method: 'POST', body: { amount: parseAmount(amount.value), date: date.value, ...(!isPart.hidden && { isPart: isPart.checked }) } });
+        toast(`Logged ${b.merchant}, ${money(result.entry.total, result.entry.currency)}. ${billText(result.bill)}`);
         reload();
       },
     });
@@ -208,7 +221,8 @@ function bills(url) {
     const amount = amountField('Amount', b?.amount);
     const currency = field({ label: 'Currency', type: 'select', value: b?.currency || app.currency, options: currencyOptions(b?.currency), hint: 'Totals are worked out in your own currency.' });
     const kind = field({ label: 'Kind', type: 'select', value: type, options: [['expense', 'A bill I pay'], ['income', 'Money I receive']] });
-    const frequency = field({ label: 'How often', type: 'select', value: b?.frequency || 'monthly', options: Object.entries(FREQUENCY) });
+    const now = b ? `${b.frequency} ${b.interval}` : 'monthly 1';
+    const often = field({ label: 'How often', type: 'select', value: now, options: [...new Set([...RHYTHMS, now])].map(key => [key, rhythm(readRhythm(key))]) });
     const nextDue = field({ label: 'Next due', type: 'date', value: b?.nextDue || app.today, required: 'Choose the next due date.' });
     const cat = field({ label: 'Category', type: 'select', value: b?.category || '', options: [...(b ? [] : [['', 'Choose for me']]), ...cats()] });
     const payment = field({ label: 'Paid by', type: 'select', value: b?.paymentMethod || '', options: [['', 'Not set'], ...new Set([...app.paymentMethods, 'Debit order', b?.paymentMethod].filter(Boolean))].map(o => (Array.isArray(o) ? o : [o, o])) });
@@ -217,10 +231,10 @@ function bills(url) {
     kind.input.addEventListener('change', () => { type = kind.value; replace(cat.input, cats().map(([value, text]) => h('option', { value, text }))); });
     formDialog({
       title: b ? `Change ${b.merchant}` : 'Add a bill', submitLabel: b ? 'Save changes' : 'Add bill',
-      fields: [name, amount, currency, frequency, nextDue, kind, cat, payment, remaining], extra: autoLog,
+      fields: [name, amount, currency, often, nextDue, kind, cat, payment, remaining], extra: autoLog,
       submit: async () => {
         const body = {
-          merchant: name.value, amount: parseAmount(amount.value), currency: currency.value, type, frequency: frequency.value, nextDue: nextDue.value,
+          merchant: name.value, amount: parseAmount(amount.value), currency: currency.value, type, ...readRhythm(often.value), nextDue: nextDue.value,
           ...(cat.value && { category: cat.value }), paymentMethod: payment.value || null, remaining: remaining.value || null, autoLog: autoLog.checked,
         };
         await api(b ? `/bills/${b.id}` : '/bills', { method: b ? 'PATCH' : 'POST', body });

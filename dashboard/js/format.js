@@ -2,6 +2,7 @@
 
 import { h } from './dom.js';
 import { app } from './store.js';
+import { formatDay } from './dates.js';
 
 const SYMBOLS = {
   ZAR: 'R ', USD: '$', EUR: '€', GBP: '£', AUD: 'A$', CAD: 'C$', NZD: 'NZ$',
@@ -29,7 +30,7 @@ export function moneyShort(amount, currency = app.currency) {
   return `${amount < 0 ? '-' : ''}${symbol(currency)}${short}`;
 }
 
-/** What someone typed as an amount: "1 299,50", "1,299.50", "45,5". Returns null when it is not a number. */
+/** What someone typed as an amount: "1 299,50", "1,299.50", "8.500", "45,5". Returns null when it is not a number. */
 export function parseAmount(raw) {
   let s = String(raw ?? '').trim().replace(/[\s\u00a0\u202f']/g, '').replace(/^[A-Za-z$€£¥₹₦]+/, '');
   if (!/^-?\d[\d.,]*$/.test(s)) return null;
@@ -40,12 +41,30 @@ export function parseAmount(raw) {
     s = s.split(decimal === '.' ? ',' : '.').join('').replace(decimal, '.');
   } else if (lastComma >= 0) {
     s = /^-?\d{1,3}(,\d{3})+$/.test(s) ? s.replace(/,/g, '') : s.replace(',', '.');
+  } else if (/^-?[1-9]\d{0,2}(\.\d{3})+$/.test(s)) {
+    s = s.replace(/\./g, ''); // nobody pays thousandths of a cent
   }
   const n = Number(s);
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
 }
 
 export const plural = (n, one, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+
+const UNITS = { weekly: 'week', monthly: 'month', yearly: 'year' };
+
+/** "Every month", "Every 3 months" */
+export const rhythm = ({ frequency, interval = 1 }) => `Every ${interval > 1 ? `${interval} ${UNITS[frequency]}s` : UNITS[frequency]}`;
+
+/** What saving an entry did to a bill. The answer of the server says so in `bill`. */
+export function billText(bill) {
+  if (!bill) return '';
+  const name = `${bill.merchant} ${bill.type === 'income' ? 'income' : 'bill'}`;
+  const next = `The next one is ${bill.type === 'income' ? 'expected' : 'due'} ${formatDay(bill.nextDue, { today: app.today })}.`;
+  if (bill.part) return `${money(bill.part.toGo, bill.currency)} of your ${name} is still to pay.`;
+  if (bill.finished) return `That was the last payment for ${bill.merchant}.`;
+  if (bill.isExtra) return `Your ${name} was already logged for this time, so this one is extra.`;
+  return `Counts as your ${name}. ${next}`;
+}
 
 /** "about R 360" under an amount in another currency; nothing when it is the person's own. */
 export function aboutHome({ currency, homeAmount }) {

@@ -61,9 +61,10 @@ async function clean(user, input, before = {}) {
     const ymd = String(input.nextDue).slice(0, 10);
     if (!isYmd(ymd) || ymd < '1990-01-01' || ymd > '2100-01-01') throw new UserError('Please enter a valid due date.');
     data.nextDue = fromYmd(ymd);
-    // Keep the 31st as the 31st even when the first due date is in a short month.
+    // Keep the 31st as the 31st, also when this due date is in a short month.
     const day = Number(input.anchorDay);
-    data.anchorDay = Number.isInteger(day) && day >= 1 && day <= 31 ? day : Number(ymd.slice(8));
+    if (Number.isInteger(day) && day >= 1 && day <= 31) data.anchorDay = day;
+    else if (!before.nextDue || toYmd(before.nextDue) !== ymd) data.anchorDay = Number(ymd.slice(8));
   }
   if (has('type')) data.type = input.type === 'income' ? 'income' : 'expense';
   if (has('category')) data.category = await isValidCategory(user.id, input.category) ? String(input.category) : 'other';

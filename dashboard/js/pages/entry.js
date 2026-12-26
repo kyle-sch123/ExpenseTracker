@@ -3,7 +3,7 @@
 import { h, icon, replace, uid } from '../dom.js';
 import { api } from '../api.js';
 import { app, category, categoriesOf, memberName } from '../store.js';
-import { money, parseAmount, plural } from '../format.js';
+import { billText, money, parseAmount, plural } from '../format.js';
 import { formatDay } from '../dates.js';
 import { actionButton, busy, checkbox, confirmDialog, field, formAlert, formSnapshot, notice, openDialog, toast, wireForm } from '../ui.js';
 import { currencyOptions } from '../format.js';
@@ -247,7 +247,8 @@ function editForm(entry, { dialog, changed }) {
       const result = await api(`/receipts/${entry.id}`, { method: 'PATCH', body });
       saved = true;
       dialog.close();
-      toast(result.learned ? `Saved. ${result.learned.merchant} goes under ${category(result.learned.category).label} from now on.` : 'Saved.');
+      const { learned, shares } = result;
+      toast(['Saved.', learned && `${learned.merchant} goes under ${category(learned.category).label} from now on.`, billText(result.bill), shares && `${owes(shares.names)} you ${money(shares.share)} now.`].filter(Boolean).join(' '));
       for (const text of result.alerts || []) setTimeout(() => toast(text.replace(/^\S+\s/, ''), { kind: 'error', seconds: 9 }), 600);
       changed();
     },
@@ -262,7 +263,7 @@ function itemsEditor(entry, totalNow) {
   const sumLine = h('p', { class: 'small', role: 'status' });
   const read = () => [...rows.children].map(row => {
     const [name, quantity, unitPrice] = [...row.querySelectorAll('input')].map(i => i.value.trim());
-    const q = parseAmount(quantity) || 1;
+    const q = Number(quantity.replace(',', '.')) || 1; // 1.250 is weight here, not a thousand
     const price = parseAmount(unitPrice) || 0;
     return { name: name || 'Item', quantity: q, unitPrice: price, total: Math.round(q * price * 100) / 100 };
   });
@@ -298,6 +299,8 @@ function itemsEditor(entry, totalNow) {
 
 // ── Split with people ────────────────────────────────────────────────────────
 
+const owes = names => `${names.join(' and ')} ${names.length === 1 ? 'owes' : 'each owe'}`;
+
 function splitBox(entry) {
   if (entry.type !== 'expense') return null;
   const listBox = h('div');
@@ -317,7 +320,7 @@ function splitBox(entry) {
         const result = await api(`/receipts/${entry.id}/split`, { method: 'POST', body: { people: names } });
         showDebts(result.names.map(person => ({ person, amount: result.share, settled: false })));
         people.input.value = '';
-        toast(`${result.names.join(' and ')} ${result.names.length === 1 ? 'owes' : 'each owe'} you ${money(result.share)}.`);
+        toast(`${owes(result.names)} you ${money(result.share)}.`);
       } catch (err) {
         replace(alertBox, formAlert(err.message));
       }

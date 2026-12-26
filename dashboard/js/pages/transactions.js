@@ -4,7 +4,7 @@
 import { h, icon, replace } from '../dom.js';
 import { api } from '../api.js';
 import { app, category, categoriesOf, loadProfile, memberName } from '../store.js';
-import { currencyOptions, money, parseAmount as parseMoney, plural } from '../format.js';
+import { billText, currencyOptions, money, parseAmount as parseMoney, plural } from '../format.js';
 import { formatDay, relativeDay } from '../dates.js';
 import { goBack, link, navigate } from '../router.js';
 import { periodLabel, periodPicker, periodQuery, readPeriod, setPeriod } from '../period.js';
@@ -424,7 +424,7 @@ function announceSaved({ entry, duplicate, bill, alerts }) {
       action: 'Compare', seconds: 12, onAction: () => navigate(link('/transactions', { entry: entry.id }), { state: { inApp: true } }),
     });
   } else {
-    toast(`Saved ${what}.${bill ? ` Counted as this ${bill.frequency === 'weekly' ? 'week' : bill.frequency === 'yearly' ? 'year' : 'month'}’s ${bill.merchant}.` : ''}`);
+    toast(`Saved ${what}. ${billText(bill)}`);
   }
   for (const text of alerts || []) setTimeout(() => toast(text.replace(/^\S+\s/, ''), { kind: 'error', seconds: 9 }), 600);
 }

@@ -252,6 +252,13 @@ test('the dashboard: a bill every three months, a part payment, and what is due'
   assert.equal((await app.api(user, 'PATCH', `/bills/${create.id}`, { frequency: 'yearly' })).data.interval, 1, 'three months do not become three years');
 });
 
+test('saving a bill unchanged keeps the 31st in a short month', async () => {
+  const { id } = await addBill({ nextDue: day('2027-02-28'), anchorDay: 31 });
+  const change = async body => (await app.api(user, 'PATCH', `/bills/${id}`, body)).data.anchorDay;
+  assert.equal(await change({ amount: 8100, nextDue: '2027-02-28', frequency: 'monthly', interval: 1 }), 31);
+  assert.equal(await change({ nextDue: '2027-02-27' }), 27);
+});
+
 test('a bill taken up again starts from today', async () => {
   const { id } = await addBill({ nextDue: day('2026-01-01'), anchorDay: 1, active: false, remaining: 0 });
   const { data } = await app.api(user, 'PATCH', `/bills/${id}`, { active: true });
