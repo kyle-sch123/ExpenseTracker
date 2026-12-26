@@ -55,6 +55,11 @@ test('a rollover budget carries over what was left', async () => {
   const text = await say('budgets');
   assert.match(text, /R 1,400 used/);
   assert.match(text, /\+R 400 from before/);
+
+  // Whether what is left of a month moves on, as the dashboard shows it.
+  const carries = async when => (await app.api(user, 'GET', `/budgets?month=${when.toISOString().slice(0, 7)}`)).data.budgets.map(b => b.carries);
+  assert.deepEqual([await carries(new Date()), await carries(lastMonth), await carries(new Date(Date.UTC(y, m - 3, 10)))], [[true], [true], [false]]);
+  await say('budget groceries 1000 without rollover');
 });
 
 test('removing a budget', async () => {

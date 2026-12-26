@@ -1,5 +1,6 @@
-// Totals, comparisons and insights. All in the user's own currency (homeTotal),
-// and all calculated here rather than by the AI.
+// Totals, comparisons and insights. All in the user's own currency, and all
+// calculated here rather than by the AI. What others pay back does not count as
+// spending: `cost` is what an entry really cost, `homeTotal` what was paid.
 
 import prisma from '../db.js';
 import { formatMoney, round2 } from '../utils/money.js';
@@ -18,17 +19,20 @@ import { budgetStatus } from './budgets.js';
 const FIELDS = {
   id: true, type: true, date: true, homeTotal: true, total: true, currency: true, fxRate: true, category: true,
   merchant: true, paymentMethod: true, isBusiness: true, tax: true, recurringId: true, userId: true, tags: true, source: true, slipId: true,
+  paidBack: true, paidBackHome: true,
 };
 
-const sum = (entries, value = e => e.homeTotal) => round2(entries.reduce((total, e) => total + value(e), 0));
+/** What an entry cost. In a report, whose entries have no `cost`, that is the full amount. */
+export const costOf = e => e.cost ?? e.homeTotal;
+const sum = (entries, value = costOf) => round2(entries.reduce((total, e) => total + value(e), 0));
 const spending = entries => entries.filter(e => e.type === 'expense');
 const earning = entries => entries.filter(e => e.type === 'income');
 
 /** Entries per purchase: a slip divided over categories was one purchase. */
 const purchases = entries => [...Map.groupBy(entries, e => e.slipId || e.id).values()];
 
-/** VAT in the user's currency. */
-const vatOf = e => (e.tax || 0) * (e.fxRate || 1);
+/** VAT in the user's currency, on the part they paid themselves. */
+const vatOf = e => (e.tax || 0) * (e.fxRate || 1) * (e.homeTotal ? costOf(e) / e.homeTotal : 1);
 
 // Business expenses for which SARS wants a full tax invoice, but which lack its
 // details. The same rule as needsFullInvoice(), for the database.
@@ -41,12 +45,13 @@ const WITHOUT_INVOICE = {
 };
 
 // Prisma passes % and _ on as wildcards, so they are escaped here.
-const like = text => ({ contains: String(text).replace(/[\\%_]/g, '\\$&'), mode: 'insensitive' });
+const literal = text => String(text).trim().replace(/[\\%_]/g, '\\$&');
+const like = text => ({ contains: literal(text), mode: 'insensitive' });
 
 /** Filters shared by the dashboard, the exports and chat questions. */
 export function buildWhere(user, filters = {}) {
   const {
-    start, end, view, type, category, merchant, item, search, paymentMethod, tag, business, review, member, source, taxCategory, slip, invoice, account,
+    start, end, view, type, category, merchant, item, search, paymentMethod, tag, business, review, member, source, taxCategory, tax, slip, invoice, account, owedBy,
   } = filters;
   const and = [visibleTo(user, view)];
   if (start || end) and.push({ date: { ...(start && { gte: start }), ...(end && { lt: end }) } });
@@ -60,6 +65,11 @@ export function buildWhere(user, filters = {}) {
   if (source) and.push({ source });
   if (account) and.push({ accountId: account, userId: user.id });
   if (taxCategory) and.push({ taxCategory: taxCategory === 'any' ? { not: null } : taxCategory });
+  if (tax) and.push({ OR: [{ isBusiness: true }, { taxCategory: { not: null } }] });
+  if (owedBy) {
+    const person = owedBy === 'any' ? {} : { person: { equals: literal(owedBy), mode: 'insensitive' } };
+    and.push({ debts: { some: { ...person, userId: user.id, settledAt: null, amount: { gt: 0 } } } });
+  }
   if (slip !== undefined) and.push({ imageUrl: slip ? { not: null } : null });
   if (invoice !== undefined) and.push(invoice ? { NOT: WITHOUT_INVOICE } : WITHOUT_INVOICE);
   if (item) and.push({ items: { some: { name: like(item) } } });
@@ -81,8 +91,16 @@ export function buildWhere(user, filters = {}) {
   return { AND: and };
 }
 
-export function loadEntries(user, filters, { select = FIELDS, take, orderBy = [{ date: 'desc' }, { createdAt: 'desc' }] } = {}) {
-  return prisma.receipt.findMany({ where: buildWhere(user, filters), select, orderBy, ...(take && { take }) });
+/** Whether sums are about one person. For a whole household, what a housemate pays back is still spent. */
+const isPersonal = (user, { view, member } = {}) => !user.householdId || view === 'me' || Boolean(member);
+
+/** What others pay back of an entry, or of the sum of several. */
+export const paidBackOf = (user, filters, { paidBack, paidBackHome }) => round2((paidBack || 0) + (isPersonal(user, filters) ? paidBackHome || 0 : 0));
+
+/** Entries to add up, each with what it really `cost`. */
+export async function loadEntries(user, filters, { take, orderBy = [{ date: 'desc' }, { createdAt: 'desc' }] } = {}) {
+  const entries = await prisma.receipt.findMany({ where: buildWhere(user, filters), select: FIELDS, orderBy, ...(take && { take }) });
+  return entries.map(e => ({ ...e, cost: round2(e.homeTotal - paidBackOf(user, filters, e)) }));
 }
 
 /** Group entries and add up each group, largest first. */
@@ -107,7 +125,9 @@ export function totals(entries) {
     net: round2(income - spent),
     count,
     average: count ? round2(spent / count) : 0,
+    getBack: sum(out, e => e.homeTotal - costOf(e)),
     business: sum(out.filter(e => e.isBusiness)),
+    businessVat: sum(out.filter(e => e.isBusiness), vatOf),
     vat: sum(out, vatOf),
   };
 }
@@ -120,7 +140,7 @@ export function byDay(entries) {
   const days = {};
   for (const e of spending(entries)) {
     const day = toYmd(e.date);
-    days[day] = round2((days[day] || 0) + e.homeTotal);
+    days[day] = round2((days[day] || 0) + costOf(e));
   }
   return days;
 }
@@ -159,7 +179,7 @@ export function forecast(entries, bills, today) {
   const spent = sum(out);
   const everyday = out.filter(e => !e.recurringId && !['home', 'insurance', 'education'].includes(e.category));
   // One unusual purchase should not be multiplied across the month.
-  const largest = everyday.length > 4 ? Math.max(...everyday.map(e => e.homeTotal)) : 0;
+  const largest = everyday.length > 4 ? Math.max(...everyday.map(costOf)) : 0;
   const pace = Math.max(0, sum(everyday) - largest) / day;
   const comingBills = sum(dueBetween(bills.filter(b => b.type === 'expense'), today, toYmd(monthRange(year, month).end)), d => d.homeAmount);
   return {
@@ -235,12 +255,12 @@ export async function insights(user, { today, view }) {
 
   // Rent is the biggest every month, so bills are left out here.
   const [biggest] = purchases(current.filter(e => !e.recurringId))
-    .map(parts => ({ ...parts[0], homeTotal: sum(parts) })).sort((a, b) => b.homeTotal - a.homeTotal);
+    .map(parts => ({ ...parts[0], cost: sum(parts) })).sort((a, b) => b.cost - a.cost);
   const spent = sum(current);
   if (biggest && spent > 0 && current.length >= 5) {
     notes.push({
       kind: 'largest',
-      text: `Biggest expense: ${biggest.merchant}, ${money(biggest.homeTotal)} on ${formatDay(biggest.date, { today })} (${Math.round(biggest.homeTotal / spent * 100)}% of the month).`,
+      text: `Biggest expense: ${biggest.merchant}, ${money(biggest.cost)} on ${formatDay(biggest.date, { today })} (${Math.round(biggest.cost / spent * 100)}% of the month).`,
     });
   }
 

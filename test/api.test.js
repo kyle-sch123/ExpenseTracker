@@ -199,6 +199,10 @@ test('the overview: totals, comparison, categories and trend', async () => {
   assert.deepEqual([now.totals.spent, now.totals.income, now.totals.count], [400, 5000, 2]);
   assert.deepEqual(now.byCategory.map(c => [c.key, c.total, c.share]), [['gas', 300, 75], ['groceries', 100, 25]]);
   assert.equal(now.trend.at(-1).spent, 400);
+  await create({ merchant: 'Takealot', amount: 230, tax: 30, isBusiness: true });
+  await create({ merchant: 'Makro', amount: 115, tax: 15 });
+  const { totals } = await api('GET', '/overview');
+  assert.deepEqual([totals.business, totals.businessVat, totals.vat], [230, 30, 45]);
   for (const query of ['month=2026-02', 'year=2025', 'taxyear=2027', 'week=this', 'week=last', 'from=2026-01-01&to=2026-12-31', 'month=2026-13', 'year=abc']) {
     assert.equal(await status(user, 'GET', `/overview?${query}`), 200, query);
   }
@@ -315,6 +319,16 @@ test('Excel: opens as a valid workbook with the right numbers', async () => {
   for (const [name, bytes] of Object.entries(parts).filter(([n]) => n.includes('worksheets'))) {
     for (const [, value] of strFromU8(bytes).matchAll(/<v>([^<]*)<\/v>/g)) assert.ok(Number.isFinite(Number(value)), `${name}: ${value}`);
   }
+});
+
+test('a download for the accountant has every deduction, not only business', async () => {
+  await create({ merchant: 'Laptop', amount: 9000, isBusiness: true });
+  await create({ merchant: 'SPCA', amount: 500, taxCategory: 'donation' });
+  await create({ merchant: 'Coffee', amount: 45 });
+  assert.deepEqual((await api('GET', '/receipts?tax=true')).entries.map(e => e.merchant).sort(), ['Laptop', 'SPCA']);
+  const file = await download({ format: 'csv', tax: true, taxyear: String((await api('GET', '/tax')).year) });
+  assert.match(file.name, /expenses-for-tax-\d{4}-tax-year\.csv/);
+  assert.deepEqual([/Laptop/, /SPCA/, /Coffee/].map(name => name.test(file.buffer.toString())), [true, true, false]);
 });
 
 test('Excel in a household: everybody\'s spending, but only your own tax sheets', async () => {

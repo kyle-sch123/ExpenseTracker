@@ -80,7 +80,10 @@ export function batchCard(entries, { user, today, custom }) {
   return `✅ *${entries.length} saved: ${totals}*\n${entries.map(e => entryLine(e, user, today, custom)).join('\n')}`;
 }
 
-const nameList = names => (names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(', ').replace(/, ([^,]*)$/, ' and $1'));
+const nameList = names => {
+  const shown = names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more`] : names;
+  return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}` : shown.join('');
+};
 
 /** Lines on a slip that seem to belong elsewhere, as suggestParts() found them. */
 export function strayNote(entry, strays, custom = []) {

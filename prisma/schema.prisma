@@ -100,7 +100,9 @@ model Receipt {
   paymentMethod   String?
   currency        String        @default("ZAR")
   fxRate          Float? // to the user's currency, when it differs
-  homeTotal       Float         @default(0) // total in the user's currency; every sum uses this
+  homeTotal       Float         @default(0) // total in the user's currency
+  paidBack        Float         @default(0) // of homeTotal: what a client, an insurer or friends pay back, so it is not theirs
+  paidBackHome    Float         @default(0) // of homeTotal: what others in the household pay back, so it stays in the family
   category        String
   tags            String[]      @default([])
   note            String?
@@ -281,6 +283,7 @@ model Debt {
   person    String
   amount    Float
   note      String?
+  isClaim   Boolean   @default(false) // paid back by an employer, client or insurer; otherwise a share or a loan
   settledAt DateTime?
   createdAt DateTime  @default(now())
 

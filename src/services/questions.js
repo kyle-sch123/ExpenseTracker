@@ -7,7 +7,7 @@ import { addDays, extractPeriod, formatDay, fromYmd, isYmd, monthRange, relative
 import { categoryEmoji, categoryLabel, isIncomeCategory } from '../config/categories.js';
 import { findMerchant } from '../config/merchants.js';
 import { looksLikeQuestion, matchCategory, paymentMethod } from '../bot/quickAdd.js';
-import { byCategory, byMerchant, loadEntries, monthlyTrend, previousPeriod, totals } from './analytics.js';
+import { byCategory, byMerchant, costOf, loadEntries, monthlyTrend, previousPeriod, totals } from './analytics.js';
 
 const FILLER = /\b(?:how much|how many|how often|what|whats|what's|did|do|does|have|has|had|i|we|me|my|our|spend|spent|spending|cost|costs|paid|pay|the|a|an|on|at|for|in|to|of|was|is|are|total|altogether|money|go|went|gone|show|all|list|times|time|so far|please|buy|bought|expenses?|purchases?|transactions?|slips?|receipts?|average|on average|per|usually|biggest|largest|highest|most|expensive|top|this|get|got|many|much|been|by|with|using)\b/gi;
 
@@ -122,8 +122,8 @@ export async function answerQuestion(user, query, { today, custom = [] }) {
   const title = `${subject ? `${subject}, ` : ''}${label}`;
 
   if (!relevant.length) return `🔍 Nothing found: ${title}.${query.hint ? `\n\n${query.hint}` : ''}`;
-  const line = e => `• ${e.merchant}: ${money(e.homeTotal)} (${relativeDay(e.date, today)})`;
-  const largest = () => [...relevant].sort((a, b) => b.homeTotal - a.homeTotal).slice(0, 5).map(line).join('\n');
+  const line = e => `• ${e.merchant}: ${money(costOf(e))} (${relativeDay(e.date, today)})`;
+  const largest = () => [...relevant].sort((a, b) => costOf(b) - costOf(a)).slice(0, 5).map(line).join('\n');
 
   if (income) {
     return `💰 *${money(sums.income)}* received, ${title}\n\n${relevant.slice(0, 5).map(line).join('\n')}`;

@@ -101,7 +101,7 @@ function sharedLine(ctx, entries, household) {
   const names = new Map(household.members.map(m => [m.id, m.id === ctx.user.id ? 'you' : memberName(m)]));
   const spent = entries.filter(e => e.type === 'expense');
   const parts = [...Map.groupBy(spent, e => e.userId)]
-    .map(([id, group]) => `${names.get(id) || 'former member'} ${money(ctx, group.reduce((n, e) => n + e.homeTotal, 0), 0)}`);
+    .map(([id, group]) => `${names.get(id) || 'former member'} ${money(ctx, totals(group).spent, 0)}`);
   return parts.length > 1 ? `👪 ${parts.join(', ')}` : null;
 }
 
@@ -286,8 +286,14 @@ async function paid(ctx, text) {
   const { date, rest } = extractDate(text, ctx.today);
   const amount = extractAmount(rest);
   const name = clean(amount ? amount.rest : rest).replace(/^(?:the|my|for)\s+|\s+(?:bill|debit order|subscription|for|of)$/gi, '');
-  const bill = name && await findRecurring(ctx.user, name);
-  if (!bill || merchantKey(bill.merchant) !== merchantKey(name)) return false;
+  const bill = name && await findRecurring(ctx.user, name).catch(err => {
+    // Several with that name: the amount may tell which.
+    const fitting = err.bills?.filter(b => [b.amount, toPay(b)].includes(amount?.amount));
+    if (fitting?.length === 1) return fitting[0];
+    throw err;
+  });
+  // "paid gym 500" may be for "Gym membership", but "paid gym shoes 500" is not for "Gym".
+  if (!bill || !`${merchantKey(bill.merchant)} `.startsWith(`${merchantKey(name)} `)) return false;
   if (!amount && bill.lastPaidAt && toYmd(bill.lastPaidAt) === (date || ctx.today)) {
     return ctx.reply(`👍 You already logged ${bill.merchant} for ${relativeDay(bill.lastPaidAt, ctx.today, { inline: true })}. Send *paid ${bill.merchant.toLowerCase()} ${bill.amount}* to log it again.`);
   }
@@ -642,7 +648,7 @@ async function household(ctx) {
   const range = currentMonth(ctx.today);
   const entries = await loadEntries(ctx.user, { start: range.start, end: range.end, view: 'home' });
   const shared = entries.filter(e => e.type === 'expense');
-  const line = m => `• ${memberName(m)}${m.id === ctx.user.id ? ' (you)' : ''}: ${money(ctx, shared.filter(e => e.userId === m.id).reduce((n, e) => n + e.homeTotal, 0))}`;
+  const line = m => `• ${memberName(m)}${m.id === ctx.user.id ? ' (you)' : ''}: ${money(ctx, totals(shared.filter(e => e.userId === m.id)).spent)}`;
   return ctx.reply(`👪 *${home.name}* this month: ${money(ctx, totals(shared).spent)}\n${home.members.map(line).join('\n')}\n\n*Invite someone*\n${inviteText(home)}\n\n_Mark something as *private* to keep it to yourself. *leave household* stops sharing._`);
 }
 

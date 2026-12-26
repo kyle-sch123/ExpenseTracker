@@ -57,7 +57,10 @@ export async function leaveHousehold(user) {
   if (!household) throw new UserError('You are not in a household.', { status: 404 });
   const others = household.members.filter(m => m.id !== user.id);
   await prisma.$transaction([
-    prisma.receipt.updateMany({ where: { userId: user.id, householdId: household.id }, data: { householdId: null } }),
+    // What a former housemate still owes comes from outside from now on.
+    prisma.$executeRaw`
+      UPDATE "Receipt" SET "householdId" = NULL, "paidBack" = "paidBack" + "paidBackHome", "paidBackHome" = 0
+      WHERE "userId" = ${user.id} AND "householdId" = ${household.id}`,
     prisma.user.update({ where: { id: user.id }, data: { householdId: null } }),
     others.length
       // The old invite would let them straight back in.
