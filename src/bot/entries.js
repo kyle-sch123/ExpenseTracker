@@ -1,0 +1,386 @@
+// Chat actions on entries: saving, correcting, the buttons under a message, and
+// the review queue.
+
+import { nanoid } from 'nanoid';
+import prisma from '../db.js';
+import { UserError } from '../utils/errors.js';
+import { formatMoney } from '../utils/money.js';
+import { extractDate, formatDay, relativeDay, toYmd } from '../utils/dates.js';
+import {
+  EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryEmoji, categoryLabel,
+} from '../config/categories.js';
+import { ownEntry, createEntry, deleteBatch, deleteEntry, latestEntry, resolveReview, updateEntry } from '../services/expenses.js';
+import { splitEntry } from '../services/debts.js';
+import { createRecurring, shiftDue } from '../services/recurring.js';
+import { applyRuleToPast } from '../services/rules.js';
+import { clearSession, setSession } from '../services/conversationState.js';
+import { parseCorrection, readDeadline } from './corrections.js';
+import { firstDueDate, extractAmount, matchCategory } from './quickAdd.js';
+import { REVIEW_TEXT, batchCard, billNote, entryAmount, entryButtons, entryCard, entryLine } from './messages.js';
+
+const paragraphs = (...parts) => parts.flat().filter(Boolean).join('\n\n');
+
+// ── Saving ───────────────────────────────────────────────────────────────────
+
+/** Ask what an amount was for when someone sends only a number. */
+export async function askWhatFor(ctx, entry) {
+  await setSession(ctx.user.phone, 'what-for', { amount: entry.amount, currency: entry.currency, date: entry.date });
+  await ctx.reply(`What was the *${formatMoney(entry.amount, entry.currency || ctx.user.currency)}* for?\n_For example: lunch at Nando's_`);
+}
+
+/**
+ * Save what someone typed or said.
+ * @param {Object[]} entries - from parseQuickAdd() or Gemini
+ */
+export async function saveEntries(ctx, entries, { source = 'text', people = null } = {}) {
+  const { user, today, custom } = ctx;
+
+  // "netflix 199 monthly" sets up a bill; it does not say it was paid today.
+  const bills = entries.filter(e => e.recurring);
+  const single = entries.filter(e => !e.recurring);
+  const billNotes = [];
+  let billButtons;
+  for (const e of bills) {
+    const { bill, note, buttons } = await saveBill(ctx, e);
+    billNotes.push(note);
+    if (bills.length === 1 && !single.length) billButtons = buttons;
+    ctx.lastBill = bill;
+  }
+  if (!single.length) return ctx.reply(billNotes.join('\n\n'), billButtons);
+
+  const batchId = nanoid(12);
+  const results = [];
+  for (const e of single) results.push(await createEntry(user, e, { source, batchId, today }));
+  const saved = results.map(r => r.entry);
+  const notes = [...results.map(r => billNote(r.bill, today)), ...new Set(results.flatMap(r => r.alerts)), ...billNotes];
+
+  if (people?.length && saved.length === 1) notes.unshift(await splitNote(ctx, saved[0], people));
+  const id = saved.length === 1
+    ? await ctx.reply(paragraphs(entryCard(saved[0], { user, today, custom }), notes), entryButtons(saved[0]))
+    : await ctx.reply(paragraphs(batchCard(saved, { user, today, custom }), notes), [
+      { id: `undo:${batchId}`, title: '↩️ Undo all' }, { id: 'cmd:summary', title: '📊 This month' },
+    ]);
+  await ctx.remember([id, ctx.messageId], saved);
+  return id;
+}
+
+/** Create a bill from "netflix 199 monthly on the 5th". */
+export async function saveBill(ctx, entry) {
+  const { user, today } = ctx;
+  if (!entry.merchant) throw new UserError('What is the bill called? For example: *bill netflix 199 monthly*');
+  const recurring = entry.recurring || { frequency: 'monthly' };
+  const nextDue = firstDueDate(recurring, today);
+  const bill = await createRecurring(user, {
+    type: entry.type || 'expense', merchant: entry.merchant, amount: Math.abs(entry.amount), currency: entry.currency || user.currency,
+    ...(entry.category && { category: entry.category }), paymentMethod: entry.paymentMethod,
+    frequency: recurring.frequency, nextDue, ...(recurring.day && { anchorDay: recurring.day }),
+  });
+  const income = bill.type === 'income';
+  const note = `🔁 *${bill.merchant}*: ${formatMoney(bill.amount, bill.currency)} ${bill.frequency}\n${income ? 'Next expected' : 'Next due'}: ${relativeDay(bill.nextDue, today)}${income ? '' : '. I will remind you the day before.'}`;
+  const buttons = [
+    { id: `bill:paid:${bill.id}`, title: income ? '✅ Received today' : '✅ Paid today' },
+    { id: `bill:day:${bill.id}`, title: '📅 Change day' },
+    { id: `bill:del:${bill.id}`, title: '↩️ Undo' },
+  ];
+  return { bill, note, buttons };
+}
+
+/** Reply for a slip that was read from a photo or PDF. */
+export async function replyWithSlip(ctx, result, extraIds = []) {
+  const { user, today, custom } = ctx;
+  if (result.kind === 'same-file') {
+    return ctx.reply(`👀 You already sent this slip.\n${entryLine(result.entry, user, today, custom)}`, [
+      { id: `edit:${result.entry.id}`, title: '✏️ Edit' },
+    ]);
+  }
+  const { entry, duplicate, bill, alerts, split } = result;
+  const notes = [billNote(bill, today), ...alerts];
+  if (split) notes.unshift(await splitNote(ctx, entry, split.people, split.ways).catch(err => err.message));
+  let buttons = entryButtons(entry);
+  let warning;
+  if (duplicate) {
+    warning = `⚠️ *Is this a duplicate?* You already have ${duplicate.entry.merchant} for ${entryAmount(duplicate.entry, user)} on ${formatDay(duplicate.entry.date, { today })}.`;
+    buttons = [
+      { id: `dup:del:${entry.id}`, title: '🗑️ Remove this one' },
+      { id: `dup:keep:${entry.id}`, title: 'Keep both' },
+      { id: `edit:${entry.id}`, title: '✏️ Edit' },
+    ];
+  }
+  const id = await ctx.reply(paragraphs(entryCard(entry, { user, today, custom }), warning, notes), buttons);
+  await ctx.remember([id, ctx.messageId, ...extraIds], [entry]);
+  return id;
+}
+
+async function splitNote(ctx, entry, people, ways) {
+  const { share, names } = await splitEntry(ctx.user, entry, people, ways);
+  return `🤝 Split: ${names.join(' and ')} ${names.length === 1 ? 'owes' : 'each owe'} you *${formatMoney(share, ctx.user.currency)}*. Send *owed* to see who owes what.`;
+}
+
+// ── Finding the entry someone means ──────────────────────────────────────────
+
+/** Entries behind the message being replied to, or null without a (known) reply. */
+async function repliedEntries(ctx) {
+  if (!ctx.replyTo) return null;
+  const refs = await prisma.messageRef.findMany({
+    where: { messageId: ctx.replyTo, userId: ctx.user.id }, include: { receipt: true },
+  });
+  return refs.length ? refs.map(r => r.receipt) : null;
+}
+
+const goneText = 'That expense is no longer there.';
+
+// ── Corrections ──────────────────────────────────────────────────────────────
+
+/**
+ * Apply a message such as "it was 50" to an earlier entry.
+ * @returns {Promise<boolean>} false when the message is not a correction
+ */
+export async function tryCorrection(ctx, text) {
+  const { user, today, custom } = ctx;
+  const replied = await repliedEntries(ctx);
+  const change = parseCorrection(text, { today, custom, replying: Boolean(replied) });
+  if (!change) return false;
+
+  if (change.action === 'unknown-category') {
+    await ctx.reply(`I don't have a category called "${change.name}". Send *categories* to see them, or *add category ${change.name}* to make it.`);
+    return true;
+  }
+  if (replied?.length > 1 && change.action !== 'undo') {
+    await ctx.reply('That message was about several expenses. Reply to a message about just one, or open the dashboard to change them.');
+    return true;
+  }
+  const entry = replied ? replied[0] : await latestEntry(user);
+  if (!entry) {
+    await ctx.reply('There is no recent expense to change. Reply to one of my messages to pick an older one.');
+    return true;
+  }
+
+  if (change.action === 'undo') {
+    const removed = replied?.length === 1 ? [await deleteEntry(user, entry.id)] : await deleteBatch(user, entry.batchId || '');
+    await replyRemoved(ctx, removed.length ? removed : [await deleteEntry(user, entry.id)]);
+    return true;
+  }
+  if (change.action === 'split') {
+    if (!change.people.length) {
+      await setSession(user.phone, 'split', { id: entry.id, ways: change.ways });
+      await ctx.reply(`Who are you splitting ${entry.merchant} with?`);
+      return true;
+    }
+    await ctx.reply(paragraphs(entryLine(entry, user, today, custom), await splitNote(ctx, entry, change.people, change.ways)));
+    return true;
+  }
+  if (change.action === 'repeat') {
+    const { note, buttons } = await repeatEntry(ctx, entry, change.recurring);
+    await ctx.reply(note, buttons);
+    return true;
+  }
+
+  const { refund, ...patch } = change.patch;
+  if (refund) Object.assign(patch, { total: -Math.abs(patch.total ?? entry.total) });
+  if (patch.warrantyUntil) patch.warrantyUntil = readDeadline(text, today, toYmd(entry.date)) || patch.warrantyUntil;
+  await applyPatch(ctx, entry.id, patch);
+  return true;
+}
+
+/** Change an entry and show the result. */
+async function applyPatch(ctx, id, patch) {
+  const { user, today, custom } = ctx;
+  const { entry, learned, alerts } = await updateEntry(user, id, patch, { today });
+  const lesson = learned && `🧠 From now on I file ${learned.merchant} under ${categoryLabel(learned.category)}.`;
+  const sentId = await ctx.reply(
+    paragraphs(entryCard(entry, { user, today, custom, title: '✏️ *Updated*' }), lesson, alerts),
+    learned ? [
+      { id: `past:${learned.id}`, title: 'Fix older ones too' },
+      { id: `norule:${learned.id}`, title: 'Only this one' },
+      { id: `edit:${entry.id}`, title: '✏️ Edit' },
+    ] : entryButtons(entry),
+  );
+  await ctx.remember(sentId, [entry]);
+}
+
+async function replyRemoved(ctx, entries) {
+  const { user, today, custom } = ctx;
+  await ctx.reply(entries.length === 1
+    ? `🗑️ Removed: ${entryLine(entries[0], user, today, custom)}`
+    : `🗑️ Removed ${entries.length} entries, ${formatMoney(entries.reduce((n, e) => n + e.homeTotal, 0), user.currency)} in total.`);
+}
+
+/** Turn an entry into a bill; the entry counts as its latest payment. */
+async function repeatEntry(ctx, entry, recurring) {
+  const paidOn = toYmd(entry.date);
+  const anchorDay = recurring.day || Number(paidOn.slice(8));
+  const bill = await createRecurring(ctx.user, {
+    type: entry.type, merchant: entry.merchant, amount: Math.abs(entry.total), currency: entry.currency,
+    category: entry.category, paymentMethod: entry.paymentMethod, frequency: recurring.frequency,
+    nextDue: recurring.day ? firstDueDate(recurring, ctx.today) : shiftDue({ frequency: recurring.frequency, anchorDay }, paidOn), anchorDay,
+  });
+  await prisma.$transaction([
+    prisma.receipt.update({ where: { id: entry.id }, data: { recurringId: bill.id } }),
+    prisma.recurring.update({ where: { id: bill.id }, data: { lastPaidAt: entry.date } }),
+  ]);
+  return {
+    note: `🔁 *${bill.merchant}* is now a ${bill.frequency} bill of ${formatMoney(bill.amount, bill.currency)}. Next one: ${formatDay(bill.nextDue, { today: ctx.today })}. I will remind you the day before.`,
+    buttons: [{ id: `bill:day:${bill.id}`, title: '📅 Change day' }, { id: `bill:del:${bill.id}`, title: '↩️ Undo' }],
+  };
+}
+
+// ── Buttons ──────────────────────────────────────────────────────────────────
+
+/** Categories in the order this person uses them. */
+async function rankedCategories(ctx, type) {
+  const used = await prisma.receipt.groupBy({
+    by: ['category'], where: { userId: ctx.user.id, type }, _count: true, orderBy: { _count: { category: 'desc' } },
+  });
+  const rank = new Map(used.map((u, i) => [u.category, i]));
+  const keys = type === 'income'
+    ? INCOME_CATEGORIES.map(c => c.key)
+    : [...EXPENSE_CATEGORIES.map(c => c.key), ...ctx.custom.map(c => c.name)];
+  return keys.sort((a, b) => (rank.get(a) ?? 99) - (rank.get(b) ?? 99));
+}
+
+const PAGE = 9; // a WhatsApp menu holds ten rows; the last one is "More"
+
+async function askCategory(ctx, id, page = 0) {
+  const entry = await ownEntry(ctx.user, id);
+  const keys = await rankedCategories(ctx, entry.type);
+  const rows = keys.slice(page * PAGE, (page + 1) * PAGE)
+    .map(key => ({ id: `setcat:${id}:${key}`, title: `${categoryEmoji(key, ctx.custom)} ${categoryLabel(key)}` }));
+  if (keys.length > (page + 1) * PAGE) rows.push({ id: `cat:${id}:${page + 1}`, title: 'More…' });
+  await setSession(ctx.user.phone, 'edit', { id, field: 'category' });
+  await ctx.list(`Which category for *${entry.merchant}*? Pick one or type its name.`, 'Categories', rows);
+}
+
+const EDIT_FIELDS = {
+  amount: { title: '💵 Amount', ask: 'What was the amount?' },
+  shop: { title: '🏪 Shop or name', ask: 'What is the shop or description?' },
+  date: { title: '📅 Date', ask: 'Which day? For example *yesterday* or *12 dec*.' },
+  payment: { title: '💳 Payment', ask: 'How did you pay? For example *cash*, *card* or *EFT*.' },
+  note: { title: '📝 Note', ask: 'What should the note say?' },
+  split: { title: '🤝 Split', ask: 'Who are you splitting it with?' },
+  warranty: { title: '🛠️ Warranty', ask: 'How long is the warranty? For example *1 year* or *until 3 march 2028*.' },
+};
+
+async function showEditMenu(ctx, id) {
+  const entry = await ownEntry(ctx.user, id);
+  const rows = [
+    ...Object.entries(EDIT_FIELDS).map(([field, { title }]) => ({ id: `ed:${id}:${field}`, title })),
+    { id: `ed:${id}:business`, title: entry.isBusiness ? '💼 Not business' : '💼 Mark as business' },
+    ctx.user.householdId
+      ? { id: `ed:${id}:private`, title: entry.householdId ? '🔒 Make private' : '👪 Share' }
+      : { id: `ed:${id}:repeat`, title: '🔁 Happens monthly' },
+    { id: `ed:${id}:delete`, title: '🗑️ Delete' },
+  ];
+  await ctx.list(`What should change?\n${entryLine(entry, ctx.user, ctx.today, ctx.custom)}`, 'Choose', rows);
+}
+
+async function chooseEdit(ctx, id, field) {
+  const { user } = ctx;
+  const entry = await ownEntry(user, id);
+  if (field === 'delete') return replyRemoved(ctx, [await deleteEntry(user, id)]);
+  if (field === 'business') return applyPatch(ctx, id, { isBusiness: !entry.isBusiness });
+  if (field === 'private') return applyPatch(ctx, id, { isPrivate: Boolean(entry.householdId) });
+  if (field === 'repeat') {
+    const { note, buttons } = await repeatEntry(ctx, entry, { frequency: 'monthly' });
+    return ctx.reply(note, buttons);
+  }
+  if (!EDIT_FIELDS[field]) return null;
+  await setSession(user.phone, 'edit', { id, field });
+  return ctx.reply(EDIT_FIELDS[field].ask);
+}
+
+/** The answer to a question from the edit menu. Returns false when it makes no sense. */
+export async function answerEdit(ctx, { id, field }, text) {
+  const { user, today, custom } = ctx;
+  const patches = {
+    amount: () => { const m = extractAmount(text); return m && { total: m.amount, ...(m.currency && { currency: m.currency }) }; },
+    shop: () => ({ merchant: text }),
+    date: () => { const { date } = extractDate(text, today); return date && { date }; },
+    payment: () => ({ paymentMethod: parseCorrection(text, { today, replying: true })?.patch?.paymentMethod || text }),
+    note: () => ({ note: text }),
+    category: () => { const key = matchCategory(text, custom, { exact: true }); return key && { category: key }; },
+    warranty: () => null,
+  };
+  if (field === 'split') {
+    const entry = await ownEntry(user, id);
+    await clearSession(user.phone);
+    const split = parseCorrection(/^(?:with|\d+ ways?)\b/i.test(text) ? `split ${text}` : `split with ${text}`, { today });
+    await ctx.reply(await splitNote(ctx, entry, split?.people || [], split?.ways));
+    return true;
+  }
+  let patch = patches[field]?.();
+  if (field === 'warranty') {
+    const entry = await ownEntry(user, id);
+    const until = readDeadline(text, today, toYmd(entry.date));
+    patch = until && { warrantyUntil: until };
+  }
+  if (!patch) return false;
+  await clearSession(user.phone);
+  await applyPatch(ctx, id, patch);
+  return true;
+}
+
+// ── Review queue ─────────────────────────────────────────────────────────────
+
+/** Show the next entry that needs a look, with what to look at. */
+export async function showReview(ctx, intro) {
+  const { user, today, custom } = ctx;
+  const where = { userId: user.id, needsReview: true };
+  const [entry, left] = await Promise.all([
+    prisma.receipt.findFirst({ where, orderBy: { createdAt: 'desc' }, include: { items: true } }),
+    prisma.receipt.count({ where }),
+  ]);
+  if (!entry) return ctx.reply(paragraphs(intro, '✨ Nothing left to check.'));
+
+  let buttons = [
+    { id: `ok:${entry.id}`, title: '✅ Looks right' }, { id: `edit:${entry.id}`, title: '✏️ Edit' }, { id: `rev:del:${entry.id}`, title: '🗑️ Delete' },
+  ];
+  let question = `Why: ${entry.reviewReasons.map(r => REVIEW_TEXT[r]).filter(Boolean).join('; ') || 'please check it'}.`;
+  if (entry.duplicateOfId) {
+    const other = await prisma.receipt.findUnique({ where: { id: entry.duplicateOfId } });
+    if (other) {
+      question = `⚠️ Looks the same as ${entryLine(other, user, today, custom)}`;
+      buttons = [{ id: `dup:del:${entry.id}`, title: '🗑️ Remove this one' }, { id: `dup:keep:${entry.id}`, title: 'Keep both' }, { id: `edit:${entry.id}`, title: '✏️ Edit' }];
+    }
+  }
+  const id = await ctx.reply(paragraphs(intro, `🔎 *To check: ${left}*`, entryCard({ ...entry, reviewReasons: [] }, { user, today, custom }), question), buttons);
+  return ctx.remember(id, [entry]);
+}
+
+/** Handle a tapped button or menu row about an entry. Returns false if it is not one. */
+export async function handleEntryAction(ctx, id) {
+  const { user } = ctx;
+  const [action, a, b] = id.split(':');
+  try {
+    switch (action) {
+      case 'undo': {
+        const removed = await deleteBatch(user, a);
+        await (removed.length ? replyRemoved(ctx, removed) : ctx.reply(goneText));
+        return true;
+      }
+      case 'cat': await askCategory(ctx, a, Number(b) || 0); return true;
+      case 'setcat': await clearSession(user.phone); await applyPatch(ctx, a, { category: b }); return true;
+      case 'edit': await showEditMenu(ctx, a); return true;
+      case 'ed': await chooseEdit(ctx, a, b); return true;
+      case 'ok': await resolveReview(user, a, 'ok'); await showReview(ctx, '👍 Marked as right.'); return true;
+      case 'rev': await deleteEntry(user, b); await showReview(ctx, '🗑️ Removed.'); return true;
+      case 'dup':
+        await resolveReview(user, b, a === 'del' ? 'delete' : 'keep');
+        await ctx.reply(a === 'del' ? '🗑️ Removed the duplicate.' : '👍 Kept both.');
+        return true;
+      case 'past': {
+        const rule = await prisma.merchantRule.findFirst({ where: { id: a, userId: user.id } });
+        const count = rule ? await applyRuleToPast(user.id, rule) : 0;
+        await ctx.reply(count ? `✅ Moved ${count} older ${rule.merchant} ${count === 1 ? 'expense' : 'expenses'} to ${categoryLabel(rule.category)}.` : 'There were no older ones to change.');
+        return true;
+      }
+      case 'norule':
+        await prisma.merchantRule.deleteMany({ where: { id: a, userId: user.id } });
+        await ctx.reply('👍 Only this one, then.');
+        return true;
+      default: return false;
+    }
+  } catch (err) {
+    if (err instanceof UserError && err.code === 'NOT_FOUND') { await ctx.reply(goneText); return true; }
+    throw err;
+  }
+}

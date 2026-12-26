@@ -1,0 +1,344 @@
+// Exports: Excel, CSV, PDF, and a zip with the slips themselves.
+
+import { Zip, ZipPassThrough } from 'fflate';
+import prisma from '../db.js';
+import { UserError } from '../utils/errors.js';
+import { formatMoney, round2 } from '../utils/money.js';
+import { addDays, formatDay, toYmd, todayIn } from '../utils/dates.js';
+import { toCsv } from '../utils/csv.js';
+import { buildXlsx } from '../utils/xlsx.js';
+import { categoryLabel } from '../config/categories.js';
+import { FULL_INVOICE_ABOVE, taxCategoryLabel } from '../config/tax.js';
+import { buildWhere, byCategory, byMerchant, totals } from './analytics.js';
+import { logbook } from './trips.js';
+import { readFile } from './storage.js';
+
+const MAX_ENTRIES = 20_000;
+const MAX_SLIPS = 1500;
+
+export const MIME = {
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pdf: 'application/pdf',
+  csv: 'text/csv; charset=utf-8',
+  zip: 'application/zip',
+  json: 'application/json',
+};
+
+async function loadForExport(user, filters) {
+  const entries = await prisma.receipt.findMany({
+    where: buildWhere(user, filters),
+    include: { items: true, user: { select: { name: true, phone: true } } },
+    orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
+    take: MAX_ENTRIES,
+  });
+  if (!entries.length) throw new UserError('There is nothing to export for that period.', { status: 404, code: 'EMPTY' });
+  return entries;
+}
+
+const homeVat = e => (e.tax === null ? null : round2(e.tax * (e.fxRate || 1)));
+
+/** What to look at before using a slip for a VAT claim. */
+export function vatRemark(entry) {
+  const missing = [];
+  if (!entry.vatNumber) missing.push('supplier VAT number');
+  if (entry.homeTotal > FULL_INVOICE_ABOVE && !entry.invoiceNumber) missing.push('invoice number');
+  if (!entry.imageUrl) missing.push('slip');
+  return missing.length ? `Missing: ${missing.join(', ')}` : 'Complete';
+}
+
+function entryColumns(currency) {
+  return [
+    { header: 'Date', type: 'date', width: 11 },
+    { header: 'Type', width: 9 },
+    { header: 'Shop / description', width: 28 },
+    { header: 'Category', width: 16 },
+    { header: `Amount (${currency})`, type: 'money', width: 15 },
+    { header: 'Original amount', type: 'money', width: 15 },
+    { header: 'Currency', width: 9 },
+    { header: 'Exchange rate', type: 'number', width: 13 },
+    { header: `VAT (${currency})`, type: 'money', width: 12 },
+    { header: 'Payment', width: 13 },
+    { header: 'Business', width: 9 },
+    { header: 'Tax use', width: 22 },
+    { header: 'Tags', width: 16 },
+    { header: 'Note', width: 28 },
+    { header: 'VAT number', width: 13 },
+    { header: 'Invoice no.', width: 14 },
+    { header: 'Slip', width: 6 },
+    { header: 'Logged by', width: 14 },
+  ];
+}
+
+const entryRow = e => [
+  e.date, e.type === 'income' ? 'Income' : 'Expense', e.merchant, categoryLabel(e.category), e.homeTotal,
+  e.total, e.currency, e.fxRate, homeVat(e), e.paymentMethod, e.isBusiness ? 'Yes' : '', taxCategoryLabel(e.taxCategory),
+  e.tags.join(', '), e.note, e.vatNumber, e.invoiceNumber, e.imageUrl ? 'Yes' : '', e.user?.name || '',
+];
+
+function categorySheet(entries, currency) {
+  const rows = byCategory(entries);
+  return {
+    name: 'By category',
+    columns: [{ header: 'Category', width: 22 }, { header: `Total (${currency})`, type: 'money', width: 16 }, { header: 'Expenses', type: 'number', width: 10 }, { header: 'Share', type: 'percent', width: 9 }],
+    rows: rows.map(c => [c.label, c.total, c.count, c.share / 100]),
+    totals: ['Total', totals(entries).spent, null, null],
+  };
+}
+
+const itemSheet = entries => ({
+  name: 'Items',
+  columns: [{ header: 'Date', type: 'date', width: 11 }, { header: 'Shop', width: 24 }, { header: 'Item', width: 36 }, { header: 'Quantity', type: 'number', width: 9 }, { header: 'Unit price', type: 'money', width: 12 }, { header: 'Total', type: 'money', width: 12 }, { header: 'Currency', width: 9 }],
+  rows: entries.flatMap(e => e.items.map(i => [e.date, e.merchant, i.name, i.quantity, i.unitPrice, i.total, e.currency])),
+});
+
+function vatSheet(entries, currency) {
+  const business = entries.filter(e => e.type === 'expense' && e.isBusiness);
+  return {
+    name: 'VAT (business)',
+    columns: [{ header: 'Date', type: 'date', width: 11 }, { header: 'Supplier', width: 26 }, { header: 'VAT number', width: 13 }, { header: 'Invoice no.', width: 14 }, { header: `Excl. VAT (${currency})`, type: 'money', width: 17 }, { header: `VAT (${currency})`, type: 'money', width: 13 }, { header: `Incl. VAT (${currency})`, type: 'money', width: 17 }, { header: 'Check', width: 40 }],
+    rows: business.map(e => [e.date, e.merchant, e.vatNumber, e.invoiceNumber, round2(e.homeTotal - (homeVat(e) || 0)), homeVat(e) || 0, e.homeTotal, vatRemark(e)]),
+    totals: ['Total', null, null, null, round2(totals(business).spent - totals(business).vat), totals(business).vat, totals(business).spent, null],
+  };
+}
+
+function taxSheet(entries, currency) {
+  const kept = entries.filter(e => e.type === 'expense' && e.taxCategory);
+  const groups = [...Map.groupBy(kept, e => e.taxCategory)];
+  return {
+    name: 'For SARS',
+    columns: [{ header: 'Tax use', width: 26 }, { header: 'Date', type: 'date', width: 11 }, { header: 'Paid to', width: 28 }, { header: 'Category', width: 16 }, { header: `Amount (${currency})`, type: 'money', width: 15 }, { header: 'Slip', width: 6 }, { header: 'Note', width: 30 }],
+    rows: groups.flatMap(([key, group]) => group.map(e => [taxCategoryLabel(key), e.date, e.merchant, categoryLabel(e.category), e.homeTotal, e.imageUrl ? 'Yes' : 'No', e.note])),
+    totals: ['Total', null, null, null, totals(kept).spent, null, null],
+  };
+}
+
+function tripSheet(book) {
+  return {
+    name: 'Travel logbook',
+    columns: [{ header: 'Date', type: 'date', width: 11 }, { header: 'From', width: 22 }, { header: 'To', width: 22 }, { header: 'Reason', width: 32 }, { header: 'Km', type: 'number', width: 8 }, { header: 'Type', width: 10 }, { header: 'Odometer start', type: 'number', width: 14 }, { header: 'Odometer end', type: 'number', width: 13 }, { header: 'Rate per km', type: 'money', width: 11 }, { header: 'Value (R)', type: 'money', width: 12 }],
+    rows: book.trips.map(t => [t.date, t.origin, t.destination, t.reason, t.km, t.isBusiness ? 'Business' : 'Private', t.odometerFrom, t.odometerTo, t.isBusiness ? t.ratePerKm : null, t.isBusiness ? round2(t.km * t.ratePerKm) : null]),
+    totals: ['Business total', null, null, null, book.businessKm, null, null, null, null, book.claimValue],
+  };
+}
+
+function odometerSheet(book) {
+  return {
+    name: 'Odometer',
+    columns: [{ header: 'Date', type: 'date', width: 11 }, { header: 'Reading (km)', type: 'number', width: 14 }],
+    rows: book.readings.map(r => [r.date, r.reading]),
+  };
+}
+
+const fileName = (label, extension) => `expenses-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}.${extension}`;
+
+/**
+ * Build an export in memory.
+ * @param {'xlsx'|'csv'|'pdf'} format
+ * @param {{ start: Date, end: Date, label: string, kind?: string }} period
+ */
+export async function buildExport(user, format, period, filters = {}) {
+  const range = { start: period.start, end: period.end };
+  const entries = await loadForExport(user, { ...filters, ...range });
+  const count = entries.length;
+  if (format === 'csv') {
+    const columns = entryColumns(user.currency);
+    return { count, filename: fileName(period.label, 'csv'), mimeType: MIME.csv, buffer: Buffer.from(toCsv(columns, entries.map(entryRow))) };
+  }
+  const book = await logbook(user, range);
+  if (format === 'pdf') {
+    return { count, filename: fileName(period.label, 'pdf'), mimeType: MIME.pdf, buffer: await buildPdf(user, entries, period, book) };
+  }
+  const sheets = [
+    { name: 'Expenses', columns: entryColumns(user.currency), rows: entries.map(entryRow) },
+    categorySheet(entries, user.currency),
+  ];
+  if (entries.some(e => e.items.length)) sheets.push(itemSheet(entries));
+  if (entries.some(e => e.isBusiness)) sheets.push(vatSheet(entries, user.currency));
+  if (entries.some(e => e.taxCategory)) sheets.push(taxSheet(entries, user.currency));
+  if (book.trips.length) sheets.push(tripSheet(book));
+  if (book.readings.length) sheets.push(odometerSheet(book));
+  return { count, filename: fileName(period.label, 'xlsx'), mimeType: MIME.xlsx, buffer: buildXlsx(sheets) };
+}
+
+/** Only the travel logbook, as Excel. */
+export async function buildLogbook(user, period) {
+  const book = await logbook(user, period);
+  if (!book.trips.length && !book.readings.length) throw new UserError('There are no trips in that period.', { status: 404, code: 'EMPTY' });
+  return {
+    count: book.trips.length, filename: `travel-logbook-${period.label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.xlsx`,
+    mimeType: MIME.xlsx, buffer: buildXlsx([tripSheet(book), odometerSheet(book)]),
+  };
+}
+
+// ── PDF ──────────────────────────────────────────────────────────────────────
+
+/** The built-in PDF fonts only know Western characters. */
+const plain = text => String(text ?? '').normalize('NFC').replace(/[^\u0020-\u007e\u00a0-\u00ff–—‘’“”•…€]/gu, '').replace(/\s{2,}/g, ' ').trim();
+
+async function buildPdf(user, entries, period, book) {
+  const { default: PDFDocument } = await import('pdfkit');
+  const doc = new PDFDocument({ size: 'A4', margin: 48, bufferPages: true, info: { Title: `Expense report ${period.label}` } });
+  const chunks = [];
+  const done = new Promise((resolve, reject) => {
+    doc.on('data', c => chunks.push(c));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+  });
+
+  const INK = '#1c241c';
+  const MUTED = '#667066';
+  const BAR = '#4d7c0f';
+  const left = doc.page.margins.left;
+  const width = doc.page.width - left * 2;
+  const bottom = doc.page.height - doc.page.margins.bottom;
+  const money = n => formatMoney(n, user.currency);
+  const sums = totals(entries);
+  const lastDay = addDays(toYmd(period.end), -1);
+
+  doc.font('Helvetica-Bold').fontSize(20).fillColor(INK).text('Expense report');
+  doc.font('Helvetica').fontSize(10).fillColor(MUTED)
+    .text(plain(`${user.name ? `${user.name}  •  ` : ''}${formatDay(period.start)} – ${formatDay(lastDay)}  •  made on ${formatDay(todayIn(user.timezone))}`));
+  doc.moveDown(1.2);
+
+  const facts = [
+    ['Spent', money(sums.spent)], ['Received', money(sums.income)], ['Business', money(sums.business)], ['VAT on slips', money(sums.vat)],
+  ];
+  const top = doc.y;
+  facts.forEach(([label, value], i) => {
+    const x = left + i * (width / facts.length);
+    doc.font('Helvetica').fontSize(9).fillColor(MUTED).text(label, x, top, { width: width / facts.length - 8, lineBreak: false });
+    doc.font('Helvetica-Bold').fontSize(13).fillColor(INK).text(value, x, top + 13, { width: width / facts.length - 8, lineBreak: false });
+  });
+  doc.x = left;
+  doc.y = top + 44;
+
+  const heading = text => {
+    if (doc.y > bottom - 80) doc.addPage();
+    doc.moveDown(0.6);
+    doc.font('Helvetica-Bold').fontSize(12).fillColor(INK).text(text, left, doc.y, { width });
+    doc.moveDown(0.4);
+  };
+
+  const categories = byCategory(entries);
+  if (categories.length) {
+    heading('By category');
+    const largest = Math.max(1, ...categories.map(c => c.total));
+    for (const c of categories) {
+      if (doc.y > bottom - 18) doc.addPage();
+      const y = doc.y;
+      doc.font('Helvetica').fontSize(10).fillColor(INK).text(plain(c.label), left, y, { width: 130, lineBreak: false });
+      doc.rect(left + 138, y + 1, Math.max(1, Math.max(0, c.total) / largest * (width - 138 - 130)), 8).fill(BAR);
+      doc.fillColor(INK).text(`${money(c.total)}  (${c.share}%)`, left + width - 125, y, { width: 125, align: 'right', lineBreak: false });
+      doc.y = y + 16;
+    }
+  }
+
+  const table = (columns, rows) => {
+    const drawRow = (values, bold) => {
+      const y = doc.y;
+      let x = left;
+      doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9).fillColor(bold ? MUTED : INK);
+      columns.forEach((c, i) => {
+        let text = plain(values[i]);
+        while (text.length > 1 && doc.widthOfString(text) > c.width - 6) text = `${text.slice(0, -2).trimEnd()}…`;
+        doc.text(text, x, y, { width: c.width - 6, align: c.align || 'left', lineBreak: false });
+        x += c.width;
+      });
+      doc.y = y + 14;
+    };
+    drawRow(columns.map(c => c.header), true);
+    for (const row of rows) {
+      if (doc.y > bottom - 14) { doc.addPage(); drawRow(columns.map(c => c.header), true); }
+      drawRow(row);
+    }
+  };
+
+  const money2 = e => (e.currency === user.currency ? money(e.homeTotal) : `${money(e.homeTotal)} (${formatMoney(e.total, e.currency)})`);
+  const listed = type => entries.filter(e => e.type === type);
+  heading('Expenses');
+  table(
+    [{ header: 'Date', width: 62 }, { header: 'Shop / description', width: 170 }, { header: 'Category', width: 90 }, { header: 'Payment', width: 62 }, { header: 'Amount', width: width - 384, align: 'right' }],
+    listed('expense').map(e => [formatDay(e.date), `${e.merchant}${e.isBusiness ? ' [business]' : ''}`, categoryLabel(e.category), e.paymentMethod || '', money2(e)]),
+  );
+  if (listed('income').length) {
+    heading('Money received');
+    table(
+      [{ header: 'Date', width: 62 }, { header: 'From', width: 230 }, { header: 'Category', width: 90 }, { header: 'Amount', width: width - 382, align: 'right' }],
+      listed('income').map(e => [formatDay(e.date), e.merchant, categoryLabel(e.category), money2(e)]),
+    );
+  }
+  if (book.trips.some(t => t.isBusiness)) {
+    heading(`Business travel: ${book.businessKm} km, worth ${money(book.claimValue)} at the SARS rate`);
+    table(
+      [{ header: 'Date', width: 62 }, { header: 'From', width: 110 }, { header: 'To', width: 110 }, { header: 'Reason', width: width - 342 }, { header: 'Km', width: 60, align: 'right' }],
+      book.trips.filter(t => t.isBusiness).map(t => [formatDay(t.date), t.origin || '', t.destination || '', t.reason || '', String(t.km)]),
+    );
+  }
+
+  const pages = doc.bufferedPageRange();
+  for (let i = 0; i < pages.count; i++) {
+    doc.switchToPage(i);
+    // Writing below the margin would otherwise start a new page.
+    doc.page.margins.bottom = 0;
+    doc.font('Helvetica').fontSize(8).fillColor(MUTED)
+      .text(`Page ${i + 1} of ${pages.count}`, left, doc.page.height - 32, { width, align: 'right', lineBreak: false });
+  }
+  doc.end();
+  return done;
+}
+
+// ── Slips ────────────────────────────────────────────────────────────────────
+
+const safeName = text => plain(text).replace(/[^\p{L}\d .,_()-]+/gu, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 60) || 'slip';
+
+/**
+ * Stream a zip with every slip and the Excel file. Slips are fetched one at a
+ * time, because the free server has little memory.
+ */
+export async function streamZip(user, period, filters, response) {
+  const book = await buildExport(user, 'xlsx', period, filters);
+  const slips = (await loadForExport(user, { ...filters, start: period.start, end: period.end })).filter(e => e.imageUrl).slice(0, MAX_SLIPS);
+  response.setHeader('Content-Type', MIME.zip);
+  response.setHeader('Content-Disposition', `attachment; filename="${fileName(period.label, 'zip')}"`);
+
+  let failure = null;
+  const zip = new Zip((err, chunk, final) => {
+    if (err) { failure = err; return; }
+    response.write(chunk);
+    if (final) response.end();
+  });
+  const add = (name, buffer) => {
+    const file = new ZipPassThrough(name); // photos and Excel files are already compressed
+    zip.add(file);
+    file.push(buffer, true);
+  };
+  add(book.filename, book.buffer);
+  const used = new Set();
+  for (const e of slips) {
+    if (failure || response.destroyed) break;
+    const buffer = await readFile(e.imageUrl).catch(() => null);
+    if (!buffer) continue;
+    const extension = String(e.imageUrl).split('?')[0].split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+    const base = `slips/${toYmd(e.date).slice(0, 7)}/${toYmd(e.date)} ${safeName(e.merchant)} ${e.total.toFixed(2)}`;
+    let name = `${base}.${extension}`;
+    for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base} (${n}).${extension}`;
+    used.add(name.toLowerCase());
+    add(name, buffer);
+    if (response.writableNeedDrain) await new Promise(resolve => { response.once('drain', resolve); response.once('close', resolve); });
+  }
+  zip.end();
+}
+
+/** Everything stored about someone, for "my data" (POPIA section 23). */
+export async function buildPersonalData(user) {
+  const where = { userId: user.id };
+  const [entries, budgets, bills, goals, debts, trips, odometer, categories, rules] = await Promise.all([
+    prisma.receipt.findMany({ where, include: { items: true }, orderBy: { date: 'asc' } }),
+    prisma.budget.findMany({ where }), prisma.recurring.findMany({ where }),
+    prisma.goal.findMany({ where, include: { entries: true } }), prisma.debt.findMany({ where }),
+    prisma.trip.findMany({ where }), prisma.odometer.findMany({ where }),
+    prisma.category.findMany({ where }), prisma.merchantRule.findMany({ where }),
+  ]);
+  const { dashboardToken, ...profile } = user;
+  return { exportedAt: new Date().toISOString(), profile, entries, budgets, bills, goals, debts, trips, odometer, categories, rules };
+}

@@ -1,0 +1,288 @@
+// Totals, comparisons and insights. All in the user's own currency (homeTotal),
+// and all calculated here rather than by the AI.
+
+import prisma from '../db.js';
+import { formatMoney, round2 } from '../utils/money.js';
+import {
+  MONTHS, addDays, addMonths, daysInMonth, diffDays, formatDay, fromYmd, monthRange, toYmd,
+} from '../utils/dates.js';
+import { categoryLabel } from '../config/categories.js';
+import { findMerchant, merchantKey } from '../config/merchants.js';
+import { visibleTo } from './expenses.js';
+import { dueBetween, listRecurring } from './recurring.js';
+import { budgetStatus } from './budgets.js';
+
+const FIELDS = {
+  id: true, type: true, date: true, homeTotal: true, total: true, currency: true, fxRate: true, category: true,
+  merchant: true, paymentMethod: true, isBusiness: true, tax: true, recurringId: true, userId: true, tags: true, source: true,
+};
+
+const sum = (entries, value = e => e.homeTotal) => round2(entries.reduce((total, e) => total + value(e), 0));
+const spending = entries => entries.filter(e => e.type === 'expense');
+const earning = entries => entries.filter(e => e.type === 'income');
+
+/** VAT in the user's currency. */
+const vatOf = e => (e.tax || 0) * (e.fxRate || 1);
+
+/** Filters shared by the dashboard, the exports and chat questions. */
+export function buildWhere(user, filters = {}) {
+  const { start, end, view, type, category, merchant, item, search, paymentMethod, tag, business, review, member, source } = filters;
+  const and = [visibleTo(user, view)];
+  const like = text => ({ contains: String(text), mode: 'insensitive' });
+  if (start || end) and.push({ date: { ...(start && { gte: start }), ...(end && { lt: end }) } });
+  if (type) and.push({ type });
+  if (category) and.push({ category: Array.isArray(category) ? { in: category } : category });
+  if (paymentMethod) and.push({ paymentMethod: like(paymentMethod) });
+  if (tag) and.push({ tags: { has: String(tag).toLowerCase() } });
+  if (business !== undefined && business !== null) and.push({ isBusiness: business });
+  if (review) and.push({ needsReview: true, userId: user.id });
+  if (member) and.push({ userId: member });
+  if (source) and.push({ source });
+  if (item) and.push({ items: { some: { name: like(item) } } });
+  if (merchant) {
+    // "woolies" should find Woolworths, and the other way round.
+    const known = findMerchant(merchant, { isName: true })?.name;
+    and.push({ OR: [{ merchant: like(merchant) }, ...(known ? [{ merchant: like(known) }] : [])] });
+  }
+  if (search) {
+    const known = findMerchant(search, { isName: true })?.name;
+    and.push({
+      OR: [
+        { merchant: like(search) }, ...(known ? [{ merchant: like(known) }] : []),
+        { note: like(search) }, { category: like(String(search).replace(/\s+/g, '-')) },
+        { tags: { has: String(search).toLowerCase().replace(/^#/, '') } }, { items: { some: { name: like(search) } } },
+      ],
+    });
+  }
+  return { AND: and };
+}
+
+export function loadEntries(user, filters, { select = FIELDS, take, orderBy = [{ date: 'desc' }, { createdAt: 'desc' }] } = {}) {
+  return prisma.receipt.findMany({ where: buildWhere(user, filters), select, orderBy, ...(take && { take }) });
+}
+
+/** Group entries and add up each group, largest first. */
+export function groupTotals(entries, keyOf, labelOf = key => key) {
+  const total = sum(entries);
+  return [...Map.groupBy(entries, keyOf)]
+    .map(([key, group]) => ({
+      key, label: labelOf(key, group), total: sum(group), count: group.length,
+      share: total > 0 ? Math.round(sum(group) / total * 100) : 0,
+    }))
+    .sort((a, b) => b.total - a.total);
+}
+
+export function totals(entries) {
+  const out = spending(entries);
+  const spent = sum(out);
+  const income = sum(earning(entries));
+  return {
+    spent,
+    income,
+    net: round2(income - spent),
+    count: out.length,
+    average: out.length ? round2(spent / out.length) : 0,
+    business: sum(out.filter(e => e.isBusiness)),
+    vat: sum(out, vatOf),
+  };
+}
+
+export const byCategory = entries => groupTotals(spending(entries), e => e.category, categoryLabel);
+export const byMerchant = entries => groupTotals(spending(entries), e => merchantKey(e.merchant), (_, group) => group[0].merchant);
+export const byPayment = entries => groupTotals(spending(entries), e => e.paymentMethod || 'Not set');
+
+export function byDay(entries) {
+  const days = {};
+  for (const e of spending(entries)) {
+    const day = toYmd(e.date);
+    days[day] = round2((days[day] || 0) + e.homeTotal);
+  }
+  return days;
+}
+
+/** Spending and income per calendar month, oldest first. */
+export async function monthlyTrend(user, { months = 6, endMonth, view, category } = {}) {
+  const last = `${endMonth}-01`;
+  const first = addMonths(last, -(months - 1));
+  const entries = await loadEntries(user, { start: fromYmd(first), end: fromYmd(addMonths(last, 1)), view, category });
+  const groups = Map.groupBy(entries, e => toYmd(e.date).slice(0, 7));
+  return Array.from({ length: months }, (_, i) => {
+    const month = addMonths(first, i).slice(0, 7);
+    const { spent, income } = totals(groups.get(month) || []);
+    return { month, label: MONTHS[Number(month.slice(5)) - 1].slice(0, 3), spent, income };
+  });
+}
+
+/** Same number of days in the month before, so half a month is not compared with a whole one. */
+export function previousPeriod({ start, end }, kind, today) {
+  const startYmd = toYmd(start);
+  const endYmd = toYmd(end);
+  if (kind === 'month') {
+    const previousStart = addMonths(startYmd, -1);
+    const running = today >= startYmd && today < endYmd;
+    const days = running ? Number(today.slice(8)) : Infinity;
+    const stop = addDays(previousStart, days);
+    return { start: fromYmd(previousStart), end: fromYmd(stop < startYmd ? stop : startYmd), partial: running };
+  }
+  if (kind === 'year' || kind === 'taxyear') {
+    const running = today >= startYmd && today < endYmd;
+    const stop = running ? addDays(addMonths(today, -12), 1) : startYmd;
+    return { start: fromYmd(addMonths(startYmd, -12)), end: fromYmd(stop), partial: running };
+  }
+  const length = diffDays(endYmd, startYmd);
+  return { start: fromYmd(addDays(startYmd, -length)), end: start, partial: false };
+}
+
+/**
+ * Where the month is heading: what is spent, plus bills still to come, plus
+ * everyday spending at the pace so far. Bills are kept out of the pace, because
+ * rent on the 1st says nothing about the 20th.
+ */
+export function forecast(entries, bills, today) {
+  const [year, month, day] = today.split('-').map(Number);
+  const days = daysInMonth(year, month);
+  const out = spending(entries);
+  const spent = sum(out);
+  const everyday = out.filter(e => !e.recurringId && !['home', 'insurance', 'education'].includes(e.category));
+  // One unusual purchase should not be multiplied across the month.
+  const largest = everyday.length > 4 ? Math.max(...everyday.map(e => e.homeTotal)) : 0;
+  const pace = Math.max(0, sum(everyday) - largest) / day;
+  const comingBills = sum(dueBetween(bills.filter(b => b.type === 'expense'), today, toYmd(monthRange(year, month).end)), d => d.bill.amount);
+  return {
+    spent,
+    comingBills,
+    perDay: round2(pace),
+    daysLeft: days - day,
+    projected: round2(spent + comingBills + pace * (days - day)),
+  };
+}
+
+/** What can still be spent this month: income minus spending, bills and goals. */
+export async function leftToSpend(user, today) {
+  const [year, month] = today.split('-').map(Number);
+  const range = monthRange(year, month);
+  const [entries, bills, goals] = await Promise.all([
+    loadEntries(user, { ...range, view: 'me' }),
+    listRecurring(user),
+    prisma.goal.findMany({ where: { userId: user.id, completedAt: null, deadline: { gte: fromYmd(today) } } }),
+  ]);
+  const { spent, income } = totals(entries);
+  const due = dueBetween(bills, today, toYmd(range.end));
+  const comingBills = sum(due.filter(d => d.bill.type === 'expense'), d => d.bill.amount);
+  const comingIncome = sum(due.filter(d => d.bill.type === 'income'), d => d.bill.amount);
+  const expected = Math.max(user.monthlyIncome || 0, income + comingIncome);
+  const forGoals = round2(goals.reduce((total, g) => {
+    const months = Math.max(1, (g.deadline.getUTCFullYear() - year) * 12 + g.deadline.getUTCMonth() + 1 - month);
+    return total + Math.max(0, g.target - g.saved) / months;
+  }, 0));
+  const left = round2(expected - spent - comingBills - forGoals);
+  const daysLeft = diffDays(toYmd(range.end), today);
+  return {
+    hasIncome: expected > 0, expected, received: income, spent, comingBills, forGoals, left, daysLeft,
+    perDay: left > 0 ? round2(left / daysLeft) : 0,
+  };
+}
+
+/** Short observations worth knowing, most useful first. */
+export async function insights(user, { today, view }) {
+  const [year, month, day] = today.split('-').map(Number);
+  const range = monthRange(year, month);
+  const threeBack = fromYmd(addMonths(toYmd(range.start), -3));
+  const entries = await loadEntries(user, { start: threeBack, end: range.end, view });
+  const money = n => formatMoney(n, user.currency, { decimals: 0 });
+  const current = spending(entries).filter(e => e.date >= range.start && toYmd(e.date) <= today);
+  const earlier = spending(entries).filter(e => e.date < range.start);
+  const notes = [];
+
+  // Categories running above their own normal, up to the same day of the month.
+  const monthsWithData = new Set(earlier.map(e => toYmd(e.date).slice(0, 7))).size;
+  if (monthsWithData >= 1) {
+    const sameDays = earlier.filter(e => Number(toYmd(e.date).slice(8)) <= day);
+    const normal = new Map(groupTotals(sameDays, e => e.category).map(c => [c.key, c.total / monthsWithData]));
+    const changes = groupTotals(current, e => e.category, categoryLabel)
+      .map(c => ({ ...c, usual: normal.get(c.key) || 0 }))
+      .filter(c => c.usual > 0)
+      .map(c => ({ ...c, difference: c.total - c.usual }));
+    const up = changes.filter(c => c.difference > c.usual * 0.25 && c.difference > 100).sort((a, b) => b.difference - a.difference)[0];
+    const down = changes.filter(c => -c.difference > c.usual * 0.25 && -c.difference > 100).sort((a, b) => a.difference - b.difference)[0];
+    if (up) notes.push({ kind: 'up', text: `${up.label} is ${money(up.difference)} above your usual for this point in the month.` });
+    if (down) notes.push({ kind: 'down', text: `${down.label} is ${money(-down.difference)} below your usual. Nice.` });
+  }
+
+  const biggest = [...current].sort((a, b) => b.homeTotal - a.homeTotal)[0];
+  const spent = sum(current);
+  if (biggest && spent > 0 && current.length >= 5) {
+    notes.push({
+      kind: 'largest',
+      text: `Biggest expense: ${biggest.merchant}, ${money(biggest.homeTotal)} on ${formatDay(biggest.date, { today })} (${Math.round(biggest.homeTotal / spent * 100)}% of the month).`,
+    });
+  }
+
+  const [top] = byMerchant(current).filter(m => m.count >= 3).sort((a, b) => b.count - a.count);
+  if (top) notes.push({ kind: 'frequent', text: `You went to ${top.label} ${top.count} times, ${money(top.total / top.count)} on average.` });
+
+  if (day >= 7) {
+    const daysWithSpending = new Set(current.map(e => toYmd(e.date))).size;
+    const free = day - daysWithSpending;
+    if (free >= 3 && current.length) notes.push({ kind: 'free-days', text: `${free} days without spending so far this month.` });
+  }
+
+  const subscriptions = (await listRecurring(user)).filter(b => b.type === 'expense' && b.category === 'subscriptions');
+  if (subscriptions.length >= 2) {
+    const yearly = sum(subscriptions, b => b.amount * (b.frequency === 'weekly' ? 52 : b.frequency === 'monthly' ? 12 : 1));
+    notes.push({ kind: 'subscriptions', text: `Your ${subscriptions.length} subscriptions add up to ${money(yearly)} a year.` });
+  }
+  return notes.slice(0, 5);
+}
+
+/** What a product cost at each shop over time, from slip lines. */
+export async function priceHistory(user, item) {
+  const lines = await prisma.receiptItem.findMany({
+    where: { name: { contains: String(item), mode: 'insensitive' }, total: { gt: 0 }, receipt: { ...visibleTo(user), type: 'expense' } },
+    include: { receipt: { select: { merchant: true, date: true, currency: true } } },
+    orderBy: { receipt: { date: 'desc' } },
+    take: 200,
+  });
+  return lines.map(l => ({
+    name: l.name,
+    price: l.unitPrice > 0 ? l.unitPrice : round2(l.total / l.quantity),
+    quantity: l.quantity,
+    merchant: l.receipt.merchant,
+    currency: l.receipt.currency,
+    date: toYmd(l.receipt.date),
+  }));
+}
+
+/** Everything the overview page shows, in one answer to keep data use low. */
+export async function overview(user, { period, view, today }) {
+  const { start, end, kind } = period;
+  const previous = previousPeriod(period, kind, today);
+  const thisMonth = today.slice(0, 7);
+  const month = kind === 'month' ? toYmd(start).slice(0, 7) : thisMonth;
+  const isCurrentMonth = kind === 'month' && month === thisMonth;
+  const [entries, before, trend, bills, budgets] = await Promise.all([
+    loadEntries(user, { start, end, view }),
+    loadEntries(user, { start: previous.start, end: previous.end, view }),
+    monthlyTrend(user, { months: 6, endMonth: month, view }),
+    listRecurring(user),
+    budgetStatus(user, today, month),
+  ]);
+  const previousByCategory = new Map(byCategory(before).map(c => [c.key, c.total]));
+  return {
+    totals: totals(entries),
+    previous: { ...totals(before), partial: previous.partial },
+    byCategory: byCategory(entries).map(c => ({ ...c, previous: previousByCategory.get(c.key) || 0 })),
+    byMerchant: byMerchant(entries).slice(0, 8),
+    byPayment: byPayment(entries),
+    byMember: user.householdId && view !== 'me' ? groupTotals(spending(entries), e => e.userId) : [],
+    days: byDay(entries),
+    previousDays: kind === 'month' ? byDay(before) : {},
+    trend,
+    budgets,
+    forecast: isCurrentMonth ? forecast(entries.filter(e => toYmd(e.date) <= today), bills, today) : null,
+    left: isCurrentMonth ? await leftToSpend(user, today) : null,
+    insights: isCurrentMonth ? await insights(user, { today, view }) : [],
+    upcoming: dueBetween(bills, today, addDays(today, 31)).slice(0, 6)
+      .map(({ bill, date, overdue }) => ({ id: bill.id, merchant: bill.merchant, amount: bill.amount, currency: bill.currency, type: bill.type, category: bill.category, date, overdue })),
+  };
+}

@@ -1,0 +1,91 @@
+// A household is a small group that shares one ledger. Joining never gives
+// access to the bot itself: every member must have been approved by the admin.
+
+import { customAlphabet } from 'nanoid';
+import prisma from '../db.js';
+import { UserError } from '../utils/errors.js';
+
+const MAX_MEMBERS = 10;
+const newCode = customAlphabet('23456789ABCDEFGHJKMNPQRSTUVWXYZ', 8); // no look-alikes
+
+export async function getHousehold(user) {
+  if (!user.householdId) return null;
+  return prisma.household.findUnique({
+    where: { id: user.householdId },
+    include: { members: { select: { id: true, name: true, phone: true }, orderBy: { createdAt: 'asc' } } },
+  });
+}
+
+export function memberName(member) {
+  return member?.name?.trim() || `+${String(member?.phone || '').slice(-4).padStart(8, '•')}`;
+}
+
+export async function createHousehold(user, name) {
+  if (user.householdId) throw new UserError('You are already in a household. Leave it first to start a new one.', { status: 409 });
+  const household = await prisma.household.create({
+    data: { name: String(name || '').trim().slice(0, 40) || 'Our household', inviteCode: newCode(), ownerId: user.id },
+  });
+  await prisma.user.update({ where: { id: user.id }, data: { householdId: household.id } });
+  return household;
+}
+
+export function findByCode(code) {
+  const clean = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return clean ? prisma.household.findUnique({ where: { inviteCode: clean }, include: { members: true } }) : null;
+}
+
+export async function joinHousehold(user, code) {
+  if (user.householdId) throw new UserError('You are already in a household. Leave it first to join another.', { status: 409 });
+  const household = await findByCode(code);
+  if (!household) throw new UserError('That invite code does not work. Ask for a new one.', { status: 404 });
+  if (household.members.length >= MAX_MEMBERS) throw new UserError('That household is full.', { status: 409 });
+  if (household.members.some(m => m.currency !== user.currency)) {
+    throw new UserError(`Everyone in a household needs the same currency. This one uses ${household.members[0].currency}.`, { status: 409 });
+  }
+  await prisma.user.update({ where: { id: user.id }, data: { householdId: household.id } });
+  return household;
+}
+
+/** Leaving takes your own expenses with you. The last one out closes it. */
+export async function leaveHousehold(user) {
+  const household = await getHousehold(user);
+  if (!household) throw new UserError('You are not in a household.', { status: 404 });
+  const others = household.members.filter(m => m.id !== user.id);
+  await prisma.$transaction([
+    prisma.receipt.updateMany({ where: { userId: user.id, householdId: household.id }, data: { householdId: null } }),
+    prisma.user.update({ where: { id: user.id }, data: { householdId: null } }),
+    others.length
+      ? prisma.household.update({ where: { id: household.id }, data: household.ownerId === user.id ? { ownerId: others[0].id } : {} })
+      : prisma.household.delete({ where: { id: household.id } }),
+  ]);
+  return household;
+}
+
+function requireOwner(user, household) {
+  if (!household) throw new UserError('You are not in a household.', { status: 404 });
+  if (household.ownerId !== user.id) throw new UserError('Only the person who started the household can do that.', { status: 403 });
+}
+
+export async function removeMember(user, memberId) {
+  const household = await getHousehold(user);
+  requireOwner(user, household);
+  const member = household.members.find(m => m.id === memberId);
+  if (!member || member.id === user.id) throw new UserError('That person is not in your household.', { status: 404 });
+  await leaveHousehold({ ...member, householdId: household.id });
+  await renewCode(user); // the old invite would let them straight back in
+  return member;
+}
+
+export async function renewCode(user) {
+  const household = await getHousehold(user);
+  requireOwner(user, household);
+  return prisma.household.update({ where: { id: household.id }, data: { inviteCode: newCode() } });
+}
+
+export async function renameHousehold(user, name) {
+  const household = await getHousehold(user);
+  requireOwner(user, household);
+  const clean = String(name || '').trim().slice(0, 40);
+  if (!clean) throw new UserError('Please enter a name.');
+  return prisma.household.update({ where: { id: household.id }, data: { name: clean } });
+}

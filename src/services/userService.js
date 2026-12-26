@@ -1,117 +1,119 @@
+import { randomUUID } from 'node:crypto';
 import prisma from '../db.js';
+import { settings } from '../config/settings.js';
+import { todayIn } from '../utils/dates.js';
+import { deleteFiles } from './storage.js';
+import { leaveHousehold } from './household.js';
 
 /**
- * Normalize a phone number to digits only (Meta sends international format
- * without a leading "+"; admins may type "+", spaces, or dashes).
+ * The address we know someone by: their number as digits only, or WhatsApp's
+ * own id ("ZA.1349…") for people who hide their number.
  */
-export function normalizePhone(phone) {
-  return String(phone || '').replace(/\D/g, '');
-}
-
-/** Look up a user by phone. Does NOT create — registration is admin-gated. */
-export async function getUser(phone) {
-  return prisma.user.findUnique({ where: { phone: normalizePhone(phone) } });
-}
-
-export async function getUserByToken(token) {
-  if (!token) return null;
-  return prisma.user.findUnique({ where: { dashboardToken: token } });
+export function normalizeAddress(value) {
+  const text = String(value || '').trim();
+  return /^[A-Z]{2}\.[A-Za-z0-9.]+$/.test(text) ? text : text.replace(/\D/g, '');
 }
 
 /**
- * Create a pending registration request for an unknown number, capturing the
- * WhatsApp profile name if available. Idempotent — returns the existing user
- * if the number is already known.
+ * Find someone by an incoming message. Does not create anyone: the admin
+ * decides who gets in. Learns WhatsApp's id, so a person is still recognised
+ * after hiding their number.
  */
-export async function registerPending(phone, profileName) {
-  const normalized = normalizePhone(phone);
-  const existing = await prisma.user.findUnique({ where: { phone: normalized } });
-  if (existing) return existing;
-
-  const user = await prisma.user.create({
-    data: { phone: normalized, name: profileName || null, status: 'pending' },
-  });
-  console.log(`[User] New pending request: phone=${normalized} name="${profileName || ''}"`);
+export async function findSender({ phone, waUserId }) {
+  let user = waUserId ? await prisma.user.findUnique({ where: { waUserId } }) : null;
+  if (!user && phone) {
+    user = await prisma.user.findUnique({ where: { phone: normalizeAddress(phone) } });
+    if (user && waUserId && !user.waUserId) {
+      user = await prisma.user.update({ where: { id: user.id }, data: { waUserId } });
+    }
+  }
+  if (!user && waUserId) user = await prisma.user.findUnique({ where: { phone: waUserId } });
   return user;
 }
 
-/** Set a user's status, creating the user if it doesn't exist yet. */
-export async function setStatus(phone, status, name) {
-  const normalized = normalizePhone(phone);
-  const data = { status };
-  if (name) data.name = name;
+export function getUserByToken(token) {
+  return token ? prisma.user.findUnique({ where: { dashboardToken: String(token) } }) : null;
+}
+
+/** Remember an access request. Returns null when the person is already known. */
+export async function registerPending({ phone, waUserId, name }) {
+  const address = normalizeAddress(phone || waUserId);
+  const { count } = await prisma.user.createMany({
+    data: [{ phone: address, waUserId: waUserId || null, name: name?.slice(0, 80) || null }], skipDuplicates: true,
+  });
+  return count ? prisma.user.findUnique({ where: { phone: address } }) : null;
+}
+
+/** Set someone's status, creating them if needed (for "invite"). */
+export async function setStatus(address, status, name) {
+  const phone = normalizeAddress(address);
   return prisma.user.upsert({
-    where:  { phone: normalized },
-    update: data,
-    create: { phone: normalized, status, name: name || null },
+    where: { phone },
+    update: { status, ...(name && { name }) },
+    create: { phone, status, name: name || null },
   });
 }
 
-export async function setName(phone, name) {
-  return prisma.user.update({
-    where: { phone: normalizePhone(phone) },
-    data:  { name },
+/** Note that someone wrote to us, which opens WhatsApp's 24-hour window. */
+export function touchInbound(user, at) {
+  return prisma.user.update({ where: { id: user.id }, data: { lastInboundAt: at } });
+}
+
+export function markWelcomed(user) {
+  return prisma.user.update({ where: { id: user.id }, data: { welcomed: true } });
+}
+
+/** A new token makes every earlier dashboard link stop working. */
+export function resetToken(user) {
+  return prisma.user.update({ where: { id: user.id }, data: { dashboardToken: randomUUID() } });
+}
+
+/** Erase someone and everything stored about them, slips included. */
+export async function deleteUser(user) {
+  if (user.householdId) await leaveHousehold(user);
+  const slips = await prisma.receipt.findMany({
+    where: { userId: user.id, imageUrl: { not: null } }, select: { imageUrl: true },
   });
+  await prisma.$transaction([
+    prisma.receipt.deleteMany({ where: { userId: user.id } }),
+    prisma.session.deleteMany({ where: { phone: user.phone } }),
+    prisma.usageDaily.deleteMany({ where: { phone: { in: [user.phone, `msg:${user.phone}`] } } }),
+    prisma.user.delete({ where: { id: user.id } }), // the rest goes with it
+  ]);
+  await deleteFiles(slips.map(s => s.imageUrl));
+  // The admin account itself always exists, so the bot stays manageable.
+  if (user.role === 'admin') await ensureAdmin();
 }
 
-export async function markWelcomed(phone) {
-  return prisma.user.update({
-    where: { phone: normalizePhone(phone) },
-    data:  { welcomed: true },
-  });
-}
-
-export async function deleteUser(phone) {
-  const normalized = normalizePhone(phone);
-  const user = await prisma.user.findUnique({ where: { phone: normalized } });
-  if (!user) return null;
-  // Receipts reference the user; remove them (and their items cascade) first.
-  await prisma.receipt.deleteMany({ where: { userId: user.id } });
-  await prisma.user.delete({ where: { phone: normalized } });
-  return user;
-}
-
-export async function listUsers() {
+export function listUsers() {
   return prisma.user.findMany({ orderBy: [{ status: 'asc' }, { createdAt: 'asc' }] });
 }
 
-export function isAdmin(user) {
-  return user?.role === 'admin';
-}
+export const isAdmin = user => user?.role === 'admin';
 
-/**
- * Ensure the ADMIN_PHONE number exists as an active admin. Run at startup.
- */
+/** Make sure the ADMIN_PHONE number exists as an active admin. Runs at start-up. */
 export async function ensureAdmin() {
-  const adminPhone = normalizePhone(process.env.ADMIN_PHONE);
-  if (!adminPhone) {
-    console.warn('[User] ADMIN_PHONE not set — no admin configured. Set it to manage registrations.');
+  const phone = normalizeAddress(process.env.ADMIN_PHONE);
+  if (!phone) {
+    console.warn('[Users] ADMIN_PHONE is not set, so nobody can approve new people.');
     return null;
   }
-  const admin = await prisma.user.upsert({
-    where:  { phone: adminPhone },
+  return prisma.user.upsert({
+    where: { phone },
     update: { role: 'admin', status: 'active' },
-    create: { phone: adminPhone, role: 'admin', status: 'active', name: 'Admin' },
+    create: { phone, role: 'admin', status: 'active', name: 'Admin' },
   });
-  console.log(`[User] Admin ensured: phone=${adminPhone} id=${admin.id}`);
-  return admin;
 }
 
 /**
- * Increment today's receipt-processing count for a phone and report whether the
- * daily cap (MAX_RECEIPTS_PER_DAY, default 30) has been exceeded.
- * @returns {{ allowed: boolean, count: number, limit: number }}
+ * Count one use of something limited per person per day.
+ * @param {'slip'|'message'} kind
  */
-export async function checkAndBumpDailyUsage(phone) {
-  const normalized = normalizePhone(phone);
-  const limit = parseInt(process.env.MAX_RECEIPTS_PER_DAY) || 30;
-  const date = new Date().toISOString().slice(0, 10); // YYYY-MM-DD (UTC)
-
-  const usage = await prisma.usageDaily.upsert({
-    where:  { phone_date: { phone: normalized, date } },
-    update: { count: { increment: 1 } },
-    create: { phone: normalized, date, count: 1 },
+export async function checkDailyLimit(user, kind) {
+  const limit = kind === 'slip' ? settings.receiptsPerDay : settings.aiMessagesPerDay;
+  const key = { phone: kind === 'slip' ? user.phone : `msg:${user.phone}`, date: todayIn(user.timezone) };
+  const { count } = await prisma.usageDaily.upsert({
+    where: { phone_date: key }, update: { count: { increment: 1 } }, create: { ...key, count: 1 },
   });
-
-  return { allowed: usage.count <= limit, count: usage.count, limit };
+  return { allowed: count <= limit, limit };
 }

@@ -11,7 +11,8 @@ datasource db {
 
 model User {
   id             String   @id @default(cuid())
-  phone          String   @unique
+  phone          String   @unique // or the WhatsApp user id, when the number is hidden
+  waUserId       String?  @unique // WhatsApp's own id; stays the same when a number is hidden
   name           String?
   role           String   @default("user") // "user" | "admin"
   status         String   @default("pending") // "pending" | "active" | "blocked"
@@ -37,6 +38,7 @@ model User {
   rules       MerchantRule[]
   debts       Debt[]
   trips       Trip[]
+  odometer    Odometer[]
   notices     Notice[]
   messageRefs MessageRef[]
 
@@ -70,10 +72,11 @@ model ProcessedMessage {
   createdAt DateTime @default(now())
 }
 
-// Daily counters: receipts per user, and AI calls (phone = "ai:<model>")
+// Counters: receipts per user per day, AI calls per day (phone = "ai:<model>"),
+// and WhatsApp messages sent per month (phone = "wa:sent", date = "YYYY-MM")
 model UsageDaily {
   phone String
-  date  String // "YYYY-MM-DD"
+  date  String // "YYYY-MM-DD" or "YYYY-MM"
   count Int    @default(0)
 
   @@id([phone, date])
@@ -112,6 +115,7 @@ model Receipt {
   fileType        String? // MIME type of the stored slip
   fileHash        String? // sha256, to spot the same photo sent twice
   rawJson         String?
+  batchId         String? // entries from one message or one import, so they can be undone together
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @default(now()) @updatedAt
   items           ReceiptItem[]
@@ -130,6 +134,7 @@ model Receipt {
   @@index([userId, date])
   @@index([householdId, date])
   @@index([userId, fileHash])
+  @@index([batchId])
 }
 
 model ReceiptItem {
@@ -144,16 +149,17 @@ model ReceiptItem {
   @@index([receiptId])
 }
 
-// Links a message we sent to the expense it was about, so a reply to that
-// message can correct it.
+// Links a message (theirs or ours) to the expenses it was about, so a reply to
+// that message can correct them.
 model MessageRef {
-  id        String   @id // Meta's message id
+  messageId String // Meta's message id
   receiptId String
   receipt   Receipt  @relation(fields: [receiptId], references: [id], onDelete: Cascade)
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
 
+  @@id([messageId, receiptId])
   @@index([createdAt])
 }
 
@@ -216,6 +222,7 @@ model Recurring {
   anchorDay     Int       @default(1) // day of month to keep after short months
   nextDue       DateTime
   autoLog       Boolean   @default(false) // log it on the day without asking
+  remaining     Int? // payments left, for instalments
   active        Boolean   @default(true)
   lastPaidAt    DateTime?
   createdAt     DateTime  @default(now())
@@ -283,6 +290,17 @@ model Trip {
   createdAt    DateTime @default(now())
 
   @@index([userId, date])
+}
+
+// Odometer readings. SARS wants one at the start and end of each tax year.
+model Odometer {
+  id      String   @id @default(cuid())
+  userId  String
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  date    DateTime
+  reading Float
+
+  @@unique([userId, date])
 }
 
 // Outbox for alerts, reminders and summaries. The unique key makes each one go

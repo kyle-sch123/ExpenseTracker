@@ -1,0 +1,137 @@
+// From a photo or PDF to a saved expense: read it, check it, file it.
+
+import { createHash } from 'node:crypto';
+import prisma from '../db.js';
+import { addDays, addMonths, diffDays, isYmd, todayIn } from '../utils/dates.js';
+import { round2 } from '../utils/money.js';
+import { VAT_RATE } from '../config/tax.js';
+import { parseCorrection } from '../bot/corrections.js';
+import { customCategories } from './categories.js';
+import { createEntry } from './expenses.js';
+import { extractReceipt, extractStatement } from './gemini.js';
+import { previewTransactions } from './importer.js';
+import { deleteFiles, saveFile } from './storage.js';
+
+export const SLIP_TYPES = new Set([
+  'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'image/gif', 'application/pdf',
+]);
+
+const coded = (message, code) => Object.assign(new Error(message), { code });
+const near = (a, b) => Math.abs(a - b) <= Math.max(1, Math.abs(b) * 0.01);
+
+/** Fix what can be fixed about the date and say what looks off. */
+function checkDate(raw, today) {
+  if (!isYmd(raw)) return { date: today, reason: 'date-missing' };
+  if (raw <= addDays(today, 1)) {
+    return { date: raw > today ? today : raw, reason: diffDays(today, raw) > 730 ? 'date-odd' : null };
+  }
+  // A date in the future is often day and month read the wrong way round.
+  const [y, m, d] = raw.split('-');
+  const swapped = `${y}-${d}-${m}`;
+  if (isYmd(swapped) && swapped <= today) return { date: swapped, reason: 'date' };
+  return { date: today, reason: 'date-odd' };
+}
+
+/** Things a person should look at. Exported for tests. */
+export function findProblems(data, total) {
+  const problems = [];
+  const unsure = new Set(data.unsure || []);
+  if (!data.readable || unsure.has('total')) problems.push('total');
+  for (const field of ['merchant', 'currency', 'items']) if (unsure.has(field)) problems.push(field);
+
+  const lines = round2((data.items || []).reduce((n, i) => n + (Number(i.total) || 0), 0));
+  const amount = Math.abs(total);
+  if (data.items?.length && lines !== 0) {
+    const vat = Number(data.vat) || 0;
+    const tip = Number(data.tip) || 0;
+    // Slips list prices with VAT, invoices often without.
+    const accepted = [amount, amount - tip, amount - vat, amount - vat - tip, Math.abs(Number(data.subtotal) || amount)];
+    if (!accepted.some(value => near(Math.abs(lines), value))) problems.push('items-total');
+  }
+  // VAT is at most 15/115 of the total. Less is normal: many foods are zero-rated.
+  const mostVat = amount * VAT_RATE / (1 + VAT_RATE);
+  if ((data.currency || 'ZAR') === 'ZAR' && (unsure.has('vat') || Number(data.vat) > mostVat + Math.max(0.5, mostVat * 0.01))) problems.push('vat');
+  return problems;
+}
+
+/** A caption may say more: "for work", "#durban", "split with Sam", "lunch with client". */
+function readCaption(caption, context) {
+  if (!caption) return {};
+  const read = parseCorrection(caption, { ...context, replying: true });
+  if (read?.action === 'split') return { split: read };
+  if (read?.action === 'patch') {
+    const { total, addTags, ...rest } = read.patch;
+    return { fields: { ...rest, ...(addTags && { tags: addTags }) } };
+  }
+  return { fields: { note: caption } };
+}
+
+/**
+ * Read and save a slip.
+ * @returns {Promise<{ kind: 'entry', entry, duplicate, bill, alerts, split? }
+ *   | { kind: 'same-file', entry } | { kind: 'statement', preview }>}
+ */
+export async function processSlip(user, { buffer, mimeType, caption, source = 'photo', today = todayIn(user.timezone) }) {
+  const fileHash = createHash('sha256').update(buffer).digest('hex');
+  const same = await prisma.receipt.findFirst({ where: { userId: user.id, fileHash }, include: { items: true } });
+  if (same) return { kind: 'same-file', entry: same };
+
+  const custom = await customCategories(user.id);
+  const base64 = buffer.toString('base64');
+  const uploading = saveFile(buffer, mimeType).catch(err => {
+    console.warn('[Slips] The file was not stored:', err.message);
+    return null;
+  });
+  const discard = async () => { const path = await uploading; if (path) await deleteFiles([path]); };
+
+  let data;
+  try {
+    data = await extractReceipt({ base64, mimeType, today, caption, custom });
+    if (data.document_type === 'bank_statement') {
+      const { transactions } = await extractStatement({ base64, mimeType, today, custom });
+      await discard();
+      return { kind: 'statement', preview: await previewTransactions(user, transactions) };
+    }
+    if (!Number.isFinite(Number(data.total)) || Number(data.total) === 0 || data.total === null) {
+      throw coded('No total on the slip', 'NO_TOTAL');
+    }
+  } catch (err) {
+    await discard();
+    throw err;
+  }
+
+  const isPayslip = data.document_type === 'payslip';
+  const total = data.is_refund ? -Math.abs(Number(data.total)) : Math.abs(Number(data.total));
+  const checked = checkDate(data.date, today);
+  const vatNumber = String(data.vat_number || '').replace(/\D/g, '');
+  const said = readCaption(caption, { today, custom });
+  const returnBy = data.return_days > 0 && data.return_days <= 365 ? addDays(checked.date, data.return_days) : null;
+
+  const result = await createEntry(user, {
+    type: isPayslip ? 'income' : 'expense',
+    amount: total,
+    currency: data.currency || user.currency,
+    merchant: data.merchant || 'Unknown merchant',
+    merchantAddress: data.merchant_address,
+    date: checked.date,
+    time: data.time,
+    subtotal: data.subtotal,
+    tax: data.vat,
+    tip: data.tip,
+    paymentMethod: data.payment_method,
+    category: isPayslip ? 'salary' : data.category,
+    items: data.items,
+    vatNumber: vatNumber.length === 10 ? vatNumber : null,
+    invoiceNumber: data.invoice_number,
+    warrantyUntil: data.warranty_months > 0 && data.warranty_months <= 240 ? addMonths(checked.date, data.warranty_months) : null,
+    returnBy: returnBy && returnBy >= today ? returnBy : null,
+    reviewReasons: [...findProblems(data, total), ...(checked.reason ? [checked.reason] : [])],
+    filePath: await uploading,
+    fileType: mimeType,
+    fileHash,
+    rawJson: JSON.stringify(data),
+    ...said.fields,
+    ...(said.fields?.category && { categoryIsExplicit: true }),
+  }, { source, today, findDuplicates: true });
+  return { kind: 'entry', ...result, split: said.split };
+}

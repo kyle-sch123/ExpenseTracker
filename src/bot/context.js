@@ -1,0 +1,83 @@
+// What a command needs to answer one message: who is asking, what day it is for
+// them, and how to reply.
+
+import prisma from '../db.js';
+import { customCategories } from '../services/categories.js';
+import { claimNotices, releaseNotices } from '../services/notifications.js';
+import { sendButtons, sendDocument, sendLink, sendList, sendText, showTyping } from '../services/whatsapp.js';
+import { todayIn } from '../utils/dates.js';
+
+const MAX_BODY = 1024; // for messages with buttons
+
+/**
+ * @param {Object} user
+ * @param {Object} message - the incoming WhatsApp message
+ */
+export async function createContext(user, message = {}) {
+  const sentAt = message.timestamp ? new Date(Number(message.timestamp) * 1000) : new Date();
+  const ctx = {
+    user,
+    messageId: message.id || null,
+    replyTo: message.context?.id || null,
+    // The day the message was sent. WhatsApp can deliver hours later.
+    today: todayIn(user.timezone, sentAt),
+    custom: await customCategories(user.id),
+    prefix: null, // e.g. what we heard in a voice note
+    replied: false,
+  };
+
+  /** Add queued notices (without buttons) to the end of a reply, to save a message. */
+  const withNotices = async (text, limit) => {
+    if (ctx.replied) return { text };
+    const plain = (await claimNotices(user)).filter(n => {
+      if (n.buttons) ctx.later = [...(ctx.later || []), n];
+      return !n.buttons;
+    });
+    const added = [];
+    let result = text;
+    for (const notice of plain) {
+      if (result.length + notice.body.length + 12 > limit) { await releaseNotices([notice]); continue; }
+      result += `\n\n———\n${notice.body}`;
+      added.push(notice);
+    }
+    return { text: result, added };
+  };
+
+  const deliver = async (text, limit, send) => {
+    const body = ctx.prefix ? `${ctx.prefix}\n\n${text}` : text;
+    ctx.prefix = null;
+    const { text: full, added = [] } = await withNotices(body, limit);
+    ctx.replied = true;
+    try {
+      return await send(full);
+    } catch (err) {
+      if (added.length) await releaseNotices(added);
+      throw err;
+    }
+  };
+
+  ctx.reply = (text, buttons) => deliver(text, buttons?.length ? MAX_BODY : 4000, full => (
+    buttons?.length ? sendButtons(user.phone, full, buttons) : sendText(user.phone, full)));
+  ctx.list = (text, label, rows) => deliver(text, 4000, full => sendList(user.phone, full, label, rows));
+  ctx.link = (text, label, url) => deliver(text, MAX_BODY, full => sendLink(user.phone, full, label, url));
+  ctx.document = file => { ctx.replied = true; return sendDocument(user.phone, file); };
+  ctx.typing = () => showTyping(ctx.messageId);
+
+  /** Notices with their own buttons go out as separate messages, after the reply. */
+  ctx.finish = async () => {
+    for (const notice of ctx.later || []) {
+      await sendButtons(user.phone, notice.body, notice.buttons).catch(async err => {
+        console.error('[Notices] Delivery failed:', err.message);
+        await releaseNotices([notice]);
+      });
+    }
+  };
+
+  /** Remember which entries a message was about, so a reply to it can change them. */
+  ctx.remember = async (messageIds, entries) => {
+    const data = [].concat(messageIds).filter(Boolean)
+      .flatMap(messageId => entries.map(e => ({ messageId, receiptId: e.id, userId: user.id })));
+    if (data.length) await prisma.messageRef.createMany({ data, skipDuplicates: true });
+  };
+  return ctx;
+}

@@ -1,0 +1,166 @@
+// Everything the bot says. WhatsApp shows *bold* and _italic_.
+
+import { settings, dashboardUrl } from '../config/settings.js';
+import { formatMoney } from '../utils/money.js';
+import { formatDay, relativeDay, toYmd } from '../utils/dates.js';
+import { categoryEmoji, categoryLabel } from '../config/categories.js';
+
+const SOURCE_ICON = { photo: '🧾', pdf: '🧾', voice: '🎙️' };
+
+export const REVIEW_TEXT = {
+  duplicate: 'this may be a duplicate',
+  'items-total': "the items don't add up to the total",
+  date: 'the date was hard to read',
+  'date-missing': 'no date on the slip, so I used today',
+  'date-odd': 'the date looks unusual',
+  total: 'the total was hard to read',
+  merchant: 'the shop name was hard to read',
+  vat: "the VAT doesn't match the total",
+  currency: 'the currency was hard to read',
+  items: 'some items were hard to read',
+  'no-rate': "I couldn't get the exchange rate yet",
+};
+
+/** "R 45.00", or "$20.00 (about R 355.06)" for foreign money. */
+export function entryAmount(entry, user) {
+  const own = formatMoney(entry.total, entry.currency);
+  return entry.currency === user.currency || !entry.fxRate ? own : `${own} (about ${formatMoney(entry.homeTotal, user.currency)})`;
+}
+
+export function entryLine(entry, user, today, custom = []) {
+  const emoji = entry.type === 'income' ? '💰' : categoryEmoji(entry.category, custom);
+  return `${emoji} *${entry.merchant}*: ${entryAmount(entry, user)} (${relativeDay(entry.date, today)})`;
+}
+
+/** The confirmation after an entry is saved or changed. */
+export function entryCard(entry, { user, today, custom = [], title } = {}) {
+  const icon = title ? '' : (entry.type === 'income' ? '💰 ' : '✅ ');
+  const details = [
+    `${categoryEmoji(entry.category, custom)} ${categoryLabel(entry.category)}`,
+    relativeDay(entry.date, today),
+    entry.paymentMethod,
+  ].filter(Boolean).join(' · ');
+  const extras = [
+    entry.items?.length > 1 && `${entry.items.length} items`,
+    entry.tax && `VAT ${formatMoney(entry.tax, entry.currency)}`,
+    entry.isBusiness && '💼 Business',
+    entry.taxCategory && entry.taxCategory !== 'business' && '🗂️ Kept for tax',
+    entry.tags?.length && entry.tags.map(t => `#${t}`).join(' '),
+  ].filter(Boolean).join(' · ');
+  const reasons = (entry.reviewReasons || []).filter(r => r !== 'duplicate').map(r => REVIEW_TEXT[r]).filter(Boolean);
+  return [
+    title,
+    `${icon}*${entry.merchant}*: *${entryAmount(entry, user)}*`,
+    details,
+    extras && `${SOURCE_ICON[entry.source] || ''} ${extras}`.trim(),
+    entry.note && `📝 ${entry.note}`,
+    entry.warrantyUntil && `🛠️ Warranty until ${formatDay(entry.warrantyUntil)}`,
+    entry.returnBy && `↩️ Return by ${formatDay(entry.returnBy, { today })}`,
+    reasons.length && `⚠️ Please check: ${reasons.join('; ')}.`,
+  ].filter(Boolean).join('\n');
+}
+
+export function entryButtons(entry) {
+  return [
+    { id: `undo:${entry.batchId || entry.id}`, title: '↩️ Undo' },
+    { id: `cat:${entry.id}`, title: '🏷️ Category' },
+    { id: `edit:${entry.id}`, title: '✏️ Edit' },
+  ];
+}
+
+export function batchCard(entries, { user, today, custom }) {
+  const spent = entries.filter(e => e.type === 'expense').reduce((n, e) => n + e.homeTotal, 0);
+  const received = entries.filter(e => e.type === 'income').reduce((n, e) => n + e.homeTotal, 0);
+  const totals = [spent && formatMoney(spent, user.currency), received && `${formatMoney(received, user.currency)} received`].filter(Boolean).join(', ');
+  return `✅ *${entries.length} saved: ${totals}*\n${entries.map(e => entryLine(e, user, today, custom)).join('\n')}`;
+}
+
+/** What a bill payment changed. */
+export function billNote(bill, today) {
+  if (!bill) return null;
+  const parts = [bill.finished ? `🎉 That was the last payment for ${bill.merchant}.` : `🔁 Counts as your ${bill.merchant} bill. Next one: ${formatDay(toYmd(bill.nextDue), { today })}.`];
+  if (bill.priceChange) {
+    const { from, to } = bill.priceChange;
+    parts.push(`${to > from ? '📈' : '📉'} It went from ${formatMoney(from, bill.currency)} to ${formatMoney(to, bill.currency)}.`);
+  }
+  return parts.join('\n');
+}
+
+export function helpText() {
+  return `📋 *What you can send me*
+
+📸 A photo, PDF or voice note
+💬 *coffee 45* or *R250 petrol at Engen yesterday, card*
+💰 *salary 25000* or *+500 refund from Takealot*
+❓ *How much did I spend on fuel last month?*
+
+*See your money*
+summary · last week · compare · recent · left · search spar · price milk
+
+*Plan*
+budget groceries 3000 · bills · bill netflix 199 monthly · goal holiday 10000 by december · save 500 holiday
+
+*Fix something*
+undo · it was 50 · category fuel · paid cash · #holiday · for work
+_Or reply to any of my messages with the change._
+
+*Share and tax*
+split with Sam · owed · household · trip 45km to client · export · report · tax
+
+dashboard · review · settings · my data · help`;
+}
+
+export const HELP_MENU = [
+  { id: 'cmd:summary', title: '📊 This month', description: 'What you spent, by category' },
+  { id: 'cmd:budgets', title: '🎯 Budgets', description: 'Limits and what is left' },
+  { id: 'cmd:left', title: '💵 Left to spend', description: 'Income minus spending and bills' },
+  { id: 'cmd:bills', title: '🔁 Bills', description: 'What is due and when' },
+  { id: 'cmd:recent', title: '🕐 Recent', description: 'Your latest expenses' },
+  { id: 'cmd:goals', title: '🐖 Goals', description: 'What you are saving for' },
+  { id: 'cmd:export', title: '📤 Export', description: 'Excel file of this month' },
+  { id: 'cmd:household', title: '👪 Household', description: 'Share expenses with others' },
+  { id: 'cmd:dashboard', title: '🌐 Dashboard', description: 'Your private web page' },
+  { id: 'cmd:settings', title: '⚙️ Settings', description: 'Summaries, reminders, currency' },
+];
+
+export function welcomeText(user) {
+  return `👋 *Welcome${user.name ? ` ${user.name}` : ''}!* I keep track of what you spend.
+
+Just tell me: *coffee 45*
+Or send a *photo of a slip*, a PDF or a voice note.
+
+Ask me things like *how much on groceries this month?*, set a limit with *budget groceries 3000*, and send *help* to see everything.
+
+🌐 Your private dashboard (don't share this link):
+${dashboardUrl(user)}
+
+*Good to know*
+• Amounts are in ${user.currency} unless you say otherwise.
+• Up to ${settings.receiptsPerDay} slips a day. I can misread one, so check the amount.
+• Slips, voice notes and sentences I can't read myself go to Google Gemini to be read. On its free plan Google may use them to improve its products.
+• Send *my data* for a copy of everything, or *delete my data* to erase it.
+• This helps you organise. It is not tax advice.`;
+}
+
+export function notRegisteredText() {
+  return `⏳ *You're not registered yet.*
+
+This is a private expense tracker. The admin has been asked to approve you. I'll be ready once that is done.`;
+}
+
+export function adminHelpText() {
+  return `🛠️ *Admin commands*
+
+approve <number> [name]
+invite <number> [name]
+block <number>
+remove <number> — deletes them and their data
+users — everyone and their status
+status — is everything working, and how much of the free limits is used`;
+}
+
+export function userListText(users) {
+  const icon = { active: '✅', pending: '⏳', blocked: '🚫' };
+  const address = u => (/^\d+$/.test(u.phone) ? `+${u.phone}` : u.phone);
+  return `👥 *Users (${users.length})*\n\n${users.map(u => `${icon[u.status] || '•'} ${address(u)}${u.name ? ` ${u.name}` : ''}${u.role === 'admin' ? ' (admin)' : ''}`).join('\n')}`;
+}

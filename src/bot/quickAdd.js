@@ -263,13 +263,19 @@ function parseSegment(segment, context) {
   }
   description = cleanName(description);
 
+  const described = matchCategory(description, custom, { income });
   entry.category =
-    matchCategory(description, custom, { income })
+    described
     || (merchant ? findMerchant(merchant, { isName: true })?.category : null)
     || (merchant ? matchCategory(merchant, custom, { income }) : null)
     || null;
+  // "lunch at Spar" says what it was; a learned "Spar is groceries" must not win.
+  entry.categoryIsExplicit = Boolean(merchant && described);
   // A shop's own category beats a vague word: "woolies food" is groceries.
-  if (known && !place && !income && !matchCategory(description, custom, { exact: true })) entry.category = known.category;
+  if (known && !place && !income && !matchCategory(description, custom, { exact: true })) {
+    entry.category = known.category;
+    entry.categoryIsExplicit = false;
+  }
 
   entry.merchant = merchant || titleCase(description) || null;
   if (merchant && description && !entry.note && normalizeMerchant(description) !== normalizeMerchant(merchant)) {
@@ -324,7 +330,7 @@ function splitSegments(line, today) {
  *
  * @param {string} text
  * @param {{ today: string, custom?: {name:string}[] }} context
- * @returns {null | Array<{type, amount, currency, merchant, category, date, paymentMethod, tags, note, isBusiness, recurring}>}
+ * @returns {null | Array<{type, amount, currency, merchant, category, categoryIsExplicit, date, paymentMethod, tags, note, isBusiness, recurring}>}
  */
 export function parseQuickAdd(text, { today, custom = [] }) {
   const input = String(text || '').trim();

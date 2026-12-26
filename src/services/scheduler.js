@@ -1,0 +1,248 @@
+// Timed work: bill reminders, summaries, clean-up. There is no separate worker
+// on the free plan, so this runs every few minutes from the keep-alive ping and
+// from a timer. A row in JobRun makes sure each job happens once per period.
+
+import prisma from '../db.js';
+import { formatMoney } from '../utils/money.js';
+import { addDays, addMonths, formatDay, fromYmd, hourIn, monthRange, relativeDay, toYmd, todayIn, weekStart } from '../utils/dates.js';
+import { categoryEmoji } from '../config/categories.js';
+import { merchantKey } from '../config/merchants.js';
+import { settings } from '../config/settings.js';
+import { byCategory, loadEntries, previousPeriod, totals } from './analytics.js';
+import { budgetStatus, describeBudget } from './budgets.js';
+import { customCategories } from './categories.js';
+import { createEntry, repairExchangeRates } from './expenses.js';
+import { deliverNotices, queueNotice } from './notifications.js';
+import { dueBetween, listRecurring, suggestRecurring } from './recurring.js';
+
+const MORNING = 7;
+const SUMMARY_HOUR = 8;
+
+/** Run `job` unless it already ran for this key. A failure is tried again later. */
+async function once(key, job) {
+  const { count } = await prisma.jobRun.createMany({ data: [{ id: key }], skipDuplicates: true });
+  if (!count) return false;
+  try {
+    await job();
+    return true;
+  } catch (err) {
+    console.error(`[Jobs] ${key} failed:`, err.message);
+    await prisma.jobRun.deleteMany({ where: { id: key } });
+    return false;
+  }
+}
+
+// ── Daily ────────────────────────────────────────────────────────────────────
+
+const billLine = ({ bill, date }, today) =>
+  `${categoryEmoji(bill.category)} ${bill.merchant}: ${formatMoney(bill.amount, bill.currency)} (${relativeDay(fromYmd(date), today).toLowerCase()})`;
+
+export async function remindBills(user, today) {
+  const bills = await listRecurring(user);
+
+  // Bills that log themselves, including days the service was down.
+  for (const { bill, date } of dueBetween(bills.filter(b => b.autoLog), addDays(today, -30), addDays(today, 1))) {
+    const { entry } = await createEntry(user, {
+      type: bill.type, amount: bill.amount, currency: bill.currency, merchant: bill.merchant,
+      category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date,
+    }, { source: 'recurring', today });
+    await queueNotice(user, {
+      kind: 'bill', dedupeKey: `logged:${bill.id}:${date}`, expiresAt: fromYmd(addDays(today, 7)),
+      body: `🔁 Logged ${entry.merchant}: ${formatMoney(entry.total, entry.currency)}`,
+    });
+  }
+
+  if (!user.reminders) return;
+  const due = dueBetween(bills.filter(b => !b.autoLog && b.type === 'expense'), today, addDays(today, 2)).filter(d => !d.overdue);
+  const fresh = [];
+  for (const d of due) {
+    // One reminder per due date, on the day before (or the day itself).
+    const { count } = await prisma.jobRun.createMany({ data: [{ id: `bill:${d.bill.id}:${d.date}` }], skipDuplicates: true });
+    if (count) fresh.push(d);
+  }
+  if (!fresh.length) return;
+  const single = fresh.length === 1 ? fresh[0] : null;
+  await queueNotice(user, {
+    kind: 'bill',
+    dedupeKey: `bills:${today}`,
+    body: single
+      ? `🔔 *Bill due ${relativeDay(fromYmd(single.date), today).toLowerCase()}*\n${single.bill.merchant}: ${formatMoney(single.bill.amount, single.bill.currency)}`
+      : `🔔 *Bills due*\n${fresh.map(d => billLine(d, today)).join('\n')}`,
+    buttons: single
+      ? [{ id: `bill:paid:${single.bill.id}`, title: '✅ Paid' }, { id: `bill:skip:${single.bill.id}`, title: 'Skip this one' }]
+      : [{ id: `bills:paid:${fresh.map(d => d.bill.id).join(',')}`.slice(0, 256), title: '✅ All paid' }, { id: 'cmd:bills', title: 'Show bills' }],
+    expiresAt: fromYmd(addDays(fresh[fresh.length - 1].date, 4)),
+  });
+}
+
+/** Warranties that end in 30 days or a week, and return dates 3 days ahead. */
+export async function remindDates(user, today) {
+  if (!user.reminders) return;
+  const soon = await prisma.receipt.findMany({
+    where: {
+      userId: user.id,
+      OR: [
+        { warrantyUntil: { in: [fromYmd(addDays(today, 30)), fromYmd(addDays(today, 7))] } },
+        { returnBy: { in: [fromYmd(addDays(today, 3)), fromYmd(addDays(today, 1))] } },
+      ],
+    },
+  });
+  for (const e of soon) {
+    const isReturn = e.returnBy && toYmd(e.returnBy) >= today && toYmd(e.returnBy) <= addDays(today, 3);
+    const until = toYmd(isReturn ? e.returnBy : e.warrantyUntil);
+    await queueNotice(user, {
+      kind: 'warranty',
+      dedupeKey: `${isReturn ? 'return' : 'warranty'}:${e.id}:${today}`,
+      body: isReturn
+        ? `↩️ Last day to return *${e.merchant}* (${formatMoney(e.total, e.currency)}): ${formatDay(until, { today, weekday: true })}`
+        : `🛠️ The warranty on *${e.merchant}* (${formatMoney(e.total, e.currency)}, ${formatDay(e.date)}) ends on ${formatDay(until)}`,
+      expiresAt: fromYmd(addDays(until, 1)),
+    });
+  }
+}
+
+// ── Summaries ────────────────────────────────────────────────────────────────
+
+const change = (now, before) => {
+  if (!(before > 0)) return '';
+  const percent = Math.round((now - before) / before * 100);
+  if (percent === 0) return ' (same as before)';
+  return ` (${percent > 0 ? '▲' : '▼'} ${Math.abs(percent)}%)`;
+};
+
+export async function weeklySummary(user, today) {
+  const start = addDays(weekStart(today), -7);
+  const end = weekStart(today);
+  const [entries, before, budgets, bills, custom, review] = await Promise.all([
+    loadEntries(user, { start: fromYmd(start), end: fromYmd(end) }),
+    loadEntries(user, { start: fromYmd(addDays(start, -7)), end: fromYmd(start) }),
+    budgetStatus(user, today),
+    listRecurring(user),
+    customCategories(user.id),
+    prisma.receipt.count({ where: { userId: user.id, needsReview: true } }),
+  ]);
+  if (!entries.length && !before.length) return null; // nothing to say
+  const money = n => formatMoney(n, user.currency, { decimals: 0 });
+  const now = totals(entries);
+  const due = dueBetween(bills.filter(b => b.type === 'expense'), today, addDays(today, 7));
+  const tight = budgets.filter(b => b.percent >= 80);
+  return [
+    `📊 *Your week* (${formatDay(start, { today })} – ${formatDay(addDays(end, -1), { today })})`,
+    `Spent: *${money(now.spent)}*${change(now.spent, totals(before).spent)}${now.income ? `\nReceived: ${money(now.income)}` : ''}`,
+    byCategory(entries).slice(0, 4).map(c => `${categoryEmoji(c.key, custom)} ${c.label}: ${money(c.total)}`).join('\n'),
+    tight.length && tight.slice(0, 3).map(b => describeBudget(b, user.currency, custom)).join('\n'),
+    due.length && `🔔 *Due this week*\n${due.slice(0, 5).map(d => billLine(d, today)).join('\n')}`,
+    review && `🔎 ${review} ${review === 1 ? 'entry needs' : 'entries need'} a check. Send *review*.`,
+    '_Send *stop summary* to switch this off._',
+  ].filter(Boolean).join('\n\n');
+}
+
+export async function monthlySummary(user, today) {
+  const [year, month] = addMonths(`${today.slice(0, 7)}-01`, -1).split('-').map(Number);
+  const range = monthRange(year, month);
+  const before = previousPeriod(range, 'month', today);
+  const [entries, earlier, budgets, custom] = await Promise.all([
+    loadEntries(user, range),
+    loadEntries(user, { start: before.start, end: before.end }),
+    budgetStatus(user, today, toYmd(range.start).slice(0, 7)),
+    customCategories(user.id),
+  ]);
+  if (!entries.length) return null;
+  const money = n => formatMoney(n, user.currency, { decimals: 0 });
+  const now = totals(entries);
+  const kept = budgets.filter(b => b.percent <= 100).length;
+  const largest = entries.filter(e => e.type === 'expense').sort((a, b) => b.homeTotal - a.homeTotal)[0];
+  return [
+    `🗓️ *${formatDay(range.start).split(' ').slice(1).join(' ')} in short*`,
+    `Spent: *${money(now.spent)}*${change(now.spent, totals(earlier).spent)}${now.income ? `\nReceived: ${money(now.income)}\n${now.net >= 0 ? `Kept: ${money(now.net)}` : `Short: ${money(-now.net)}`}` : ''}`,
+    byCategory(entries).slice(0, 5).map(c => `${categoryEmoji(c.key, custom)} ${c.label}: ${money(c.total)} (${c.share}%)`).join('\n'),
+    largest && `Biggest: ${largest.merchant}, ${money(largest.homeTotal)}`,
+    budgets.length && `🎯 ${kept} of ${budgets.length} budgets kept`,
+    'Send *report last month* for the full PDF.',
+  ].filter(Boolean).join('\n\n');
+}
+
+/** Ask once about an expense that seems to repeat. */
+async function offerRecurring(user, today) {
+  const [found] = await suggestRecurring(user, today);
+  if (!found) return;
+  await queueNotice(user, {
+    kind: 'bill',
+    dedupeKey: `suggest:${merchantKey(found.merchant)}`,
+    body: `🔁 *${found.merchant}* (${formatMoney(found.amount, found.currency)}) looks like a ${found.frequency} bill. Shall I keep track of it and remind you?`,
+    buttons: [
+      { id: `suggest:yes:${merchantKey(found.merchant)}`, title: '✅ Track it' },
+      { id: `suggest:no:${merchantKey(found.merchant)}`, title: 'No thanks' },
+    ],
+    expiresAt: fromYmd(addDays(today, 14)),
+  });
+}
+
+// ── Clean-up ─────────────────────────────────────────────────────────────────
+
+export async function cleanUp(now = new Date()) {
+  const ago = days => new Date(now - days * 86_400_000);
+  const today = toYmd(now);
+  await prisma.$transaction([
+    prisma.processedMessage.deleteMany({ where: { createdAt: { lt: ago(14) } } }), // Meta retries for up to 7 days
+    prisma.messageRef.deleteMany({ where: { createdAt: { lt: ago(90) } } }),
+    prisma.session.deleteMany({ where: { updatedAt: { lt: ago(2) } } }),
+    prisma.notice.deleteMany({ where: { createdAt: { lt: ago(120) } } }),
+    prisma.jobRun.deleteMany({ where: { createdAt: { lt: ago(400) } } }),
+    prisma.usageDaily.deleteMany({ where: { date: { lt: addMonths(today, -13).slice(0, 7) } } }),
+  ]);
+}
+
+// ── Entry point ──────────────────────────────────────────────────────────────
+
+let running = false;
+
+/** Do whatever is due now. Safe to call as often as you like. */
+export async function runDueJobs(now = new Date()) {
+  if (running) return;
+  running = true;
+  try {
+    await once(`daily:${toYmd(now)}`, async () => {
+      await cleanUp(now);
+      await repairExchangeRates();
+    });
+    const users = await prisma.user.findMany({ where: { status: 'active' } });
+    for (const user of users) {
+      const today = todayIn(user.timezone, now);
+      const hour = hourIn(user.timezone, now);
+      if (hour >= MORNING) {
+        await once(`day:${user.id}:${today}`, async () => {
+          await remindBills(user, today);
+          await remindDates(user, today);
+        });
+      }
+      const monday = weekStart(today);
+      // Until Wednesday, in case the service was down on Monday.
+      if (user.summaries && (today > monday || hour >= SUMMARY_HOUR) && today <= addDays(monday, 2)) {
+        await once(`week:${user.id}:${monday}`, async () => {
+          const body = await weeklySummary(user, today);
+          if (body) await queueNotice(user, { kind: 'weekly', dedupeKey: `weekly:${monday}`, body, expiresAt: fromYmd(addDays(monday, 6)) });
+          await offerRecurring(user, today);
+        });
+      }
+      if (user.summaries && Number(today.slice(8)) <= 3 && hour >= SUMMARY_HOUR) {
+        await once(`month:${user.id}:${today.slice(0, 7)}`, async () => {
+          const body = await monthlySummary(user, today);
+          if (body) await queueNotice(user, { kind: 'monthly', dedupeKey: `monthly:${today.slice(0, 7)}`, body, expiresAt: fromYmd(`${today.slice(0, 7)}-15`) });
+        });
+      }
+      await deliverNotices(user, { now });
+    }
+  } catch (err) {
+    console.error('[Jobs] Run failed:', err.message);
+  } finally {
+    running = false;
+  }
+}
+
+/** Run jobs every few minutes for as long as the service is up. */
+export function startScheduler() {
+  const timer = setInterval(runDueJobs, Math.max(1, settings.keepAliveMinutes || 5) * 60_000);
+  timer.unref();
+  return () => clearInterval(timer);
+}

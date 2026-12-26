@@ -1,4 +1,5 @@
 import prisma from '../db.js';
+import { UserError } from '../utils/errors.js';
 import {
   EXPENSE_CATEGORIES, INCOME_CATEGORIES, builtInCategory, categoryLabel,
 } from '../config/categories.js';
@@ -46,12 +47,10 @@ export async function isValidCategory(userId, key) {
 
 export async function addCategory(userId, name, { emoji, color } = {}) {
   const key = categoryKey(name);
-  if (!key) throw Object.assign(new Error('Please give the category a name.'), { status: 400 });
-  if (builtInCategory(key)) {
-    throw Object.assign(new Error(`"${categoryLabel(key)}" already exists.`), { status: 409 });
-  }
+  if (!key) throw new UserError('Please give the category a name.');
+  if (builtInCategory(key)) throw new UserError(`"${categoryLabel(key)}" already exists.`, { status: 409 });
   const count = await prisma.category.count({ where: { userId } });
-  if (count >= 40) throw Object.assign(new Error('You can have up to 40 of your own categories.'), { status: 400 });
+  if (count >= 40) throw new UserError('You can have up to 40 of your own categories.');
   const data = {
     emoji: emoji || '🏷️',
     color: /^#[0-9a-f]{6}$/i.test(color || '') ? color : PALETTE[count % PALETTE.length],

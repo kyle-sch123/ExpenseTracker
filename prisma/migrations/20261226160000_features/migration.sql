@@ -2,7 +2,8 @@
 -- the feature set. Only adds tables and columns; existing rows are kept.
 
 -- AlterTable
-ALTER TABLE "Receipt" ADD COLUMN     "duplicateOfId" TEXT,
+ALTER TABLE "Receipt" ADD COLUMN     "batchId" TEXT,
+ADD COLUMN     "duplicateOfId" TEXT,
 ADD COLUMN     "fileHash" TEXT,
 ADD COLUMN     "fileType" TEXT,
 ADD COLUMN     "fxRate" DOUBLE PRECISION,
@@ -34,7 +35,8 @@ ADD COLUMN     "lastInboundAt" TIMESTAMP(3),
 ADD COLUMN     "monthlyIncome" DOUBLE PRECISION,
 ADD COLUMN     "reminders" BOOLEAN NOT NULL DEFAULT true,
 ADD COLUMN     "summaries" BOOLEAN NOT NULL DEFAULT true,
-ADD COLUMN     "timezone" TEXT NOT NULL DEFAULT 'Africa/Johannesburg';
+ADD COLUMN     "timezone" TEXT NOT NULL DEFAULT 'Africa/Johannesburg',
+ADD COLUMN     "waUserId" TEXT;
 
 -- CreateTable
 CREATE TABLE "Household" (
@@ -49,12 +51,12 @@ CREATE TABLE "Household" (
 
 -- CreateTable
 CREATE TABLE "MessageRef" (
-    "id" TEXT NOT NULL,
+    "messageId" TEXT NOT NULL,
     "receiptId" TEXT NOT NULL,
     "userId" TEXT NOT NULL,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-    CONSTRAINT "MessageRef_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "MessageRef_pkey" PRIMARY KEY ("messageId","receiptId")
 );
 
 -- CreateTable
@@ -111,6 +113,7 @@ CREATE TABLE "Recurring" (
     "anchorDay" INTEGER NOT NULL DEFAULT 1,
     "nextDue" TIMESTAMP(3) NOT NULL,
     "autoLog" BOOLEAN NOT NULL DEFAULT false,
+    "remaining" INTEGER,
     "active" BOOLEAN NOT NULL DEFAULT true,
     "lastPaidAt" TIMESTAMP(3),
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -172,6 +175,16 @@ CREATE TABLE "Trip" (
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "Trip_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "Odometer" (
+    "id" TEXT NOT NULL,
+    "userId" TEXT NOT NULL,
+    "date" TIMESTAMP(3) NOT NULL,
+    "reading" DOUBLE PRECISION NOT NULL,
+
+    CONSTRAINT "Odometer_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -253,6 +266,9 @@ CREATE INDEX "Debt_userId_settledAt_idx" ON "Debt"("userId", "settledAt");
 CREATE INDEX "Trip_userId_date_idx" ON "Trip"("userId", "date");
 
 -- CreateIndex
+CREATE UNIQUE INDEX "Odometer_userId_date_key" ON "Odometer"("userId", "date");
+
+-- CreateIndex
 CREATE INDEX "Notice_sentAt_idx" ON "Notice"("sentAt");
 
 -- CreateIndex
@@ -268,7 +284,13 @@ CREATE INDEX "Receipt_householdId_date_idx" ON "Receipt"("householdId", "date");
 CREATE INDEX "Receipt_userId_fileHash_idx" ON "Receipt"("userId", "fileHash");
 
 -- CreateIndex
+CREATE INDEX "Receipt_batchId_idx" ON "Receipt"("batchId");
+
+-- CreateIndex
 CREATE INDEX "ReceiptItem_receiptId_idx" ON "ReceiptItem"("receiptId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "User_waUserId_key" ON "User"("waUserId");
 
 -- CreateIndex
 CREATE INDEX "User_householdId_idx" ON "User"("householdId");
@@ -319,8 +341,10 @@ ALTER TABLE "Debt" ADD CONSTRAINT "Debt_receiptId_fkey" FOREIGN KEY ("receiptId"
 ALTER TABLE "Trip" ADD CONSTRAINT "Trip_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "Notice" ADD CONSTRAINT "Notice_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "Odometer" ADD CONSTRAINT "Odometer_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
+-- AddForeignKey
+ALTER TABLE "Notice" ADD CONSTRAINT "Notice_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- ── Existing rows ────────────────────────────────────────────────────────────
 
@@ -362,6 +386,7 @@ ALTER TABLE "Goal" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "GoalEntry" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Debt" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Trip" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "Odometer" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Notice" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Heartbeat" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "FxRate" ENABLE ROW LEVEL SECURITY;

@@ -1,32 +1,20 @@
-// Durable session tracking for multi-step WhatsApp conversations.
-// Backed by the Session table so in-progress flows survive restarts and the
-// free-tier instance sleeping. Same interface as before, but now async.
+// Where someone is in a multi-step chat. Kept in the database, so a restart in
+// the middle of a question does not lose the thread.
 
 import prisma from '../db.js';
 
-const SESSION_TIMEOUT = 5 * 60 * 1000; // 5 minutes
+const TIMEOUT_MS = 30 * 60_000;
 
 export async function getSession(phone) {
   const row = await prisma.session.findUnique({ where: { phone } });
-  if (!row) return null;
-
-  // Expire stale sessions (mirrors the old 5-minute timeout).
-  if (Date.now() - new Date(row.updatedAt).getTime() > SESSION_TIMEOUT) {
-    await prisma.session.delete({ where: { phone } }).catch(() => {});
-    return null;
-  }
-
+  if (!row || Date.now() - row.updatedAt > TIMEOUT_MS) return null;
   return { step: row.step, data: row.data };
 }
 
-export async function setSession(phone, { step, data }) {
-  await prisma.session.upsert({
-    where:  { phone },
-    update: { step, data },
-    create: { phone, step, data },
-  });
+export function setSession(phone, step, data = {}) {
+  return prisma.session.upsert({ where: { phone }, update: { step, data }, create: { phone, step, data } });
 }
 
-export async function clearSession(phone) {
-  await prisma.session.delete({ where: { phone } }).catch(() => {});
+export function clearSession(phone) {
+  return prisma.session.deleteMany({ where: { phone } });
 }
