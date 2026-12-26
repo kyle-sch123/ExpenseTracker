@@ -97,7 +97,9 @@ const PHRASES = [
   ['coffee 45 card', { amount: 45, paymentMethod: 'Card', merchant: 'Coffee' }],
   ['coffee 45 cash', { amount: 45, paymentMethod: 'Cash' }],
   ['cash 45 coffee', { amount: 45, paymentMethod: 'Cash', merchant: 'Coffee' }],
-  ['paid 300 for dinner with my credit card', { amount: 300, paymentMethod: 'Card', category: 'dining' }],
+  ['paid 300 for dinner with my credit card', { amount: 300, paymentMethod: 'Credit card', category: 'dining' }],
+  ['shoes 900 credit card', { amount: 900, paymentMethod: 'Credit card', merchant: 'Shoes' }],
+  ['took 50 from my wallet for taxi', { amount: 50, paymentMethod: 'Cash', category: 'transport', merchant: 'Taxi' }],
   ['plumber 1200 eft', { amount: 1200, paymentMethod: 'EFT', category: 'home' }],
   ['market 90 snapscan', { amount: 90, paymentMethod: 'SnapScan' }],
   ['gardener 350 payshap', { amount: 350, paymentMethod: 'PayShap', category: 'home' }],
@@ -263,7 +265,27 @@ const PHRASES = [
   ['insurance 900 quarterly for 2 years', { recurring: { frequency: 'monthly', interval: 3, remaining: 8 } }],
   ['licence 700 yearly on 29 february', { recurring: { frequency: 'yearly', date: '2027-02-28', day: 29 } }],
 
+  // Somebody else pays it back
+  ['flight 3500, claim from Acme', { amount: 3500, merchant: 'Flight', claimFrom: 'Acme' }],
+  ['doctor 800, claim 600 from the medical aid', { amount: 800, category: 'health', claimFrom: 'Medical Aid', claimAmount: 600 }],
+  ['taxi 250 claim it back from work', { amount: 250, merchant: 'Taxi', claimFrom: 'Work', isBusiness: false }],
+  ['printing 90 bill to Khanya Consulting', { amount: 90, claimFrom: 'Khanya Consulting' }],
+  ['hotel 1200 to be reimbursed by Acme', { amount: 1200, merchant: 'Hotel', claimFrom: 'Acme' }],
+  ['insurance claim 500', { amount: 500, claimFrom: undefined }],
+
+  // Partly something else
+  ['checkers 850 of which 200 gifts', { amount: 850, category: 'groceries', parts: [{ amount: 200, category: 'gifts' }] }],
+  ['checkers 900, 200 of that was gifts and 100 for the dogs', { amount: 900, parts: [{ amount: 200, category: 'gifts' }, { amount: 100, category: 'pets' }] }],
+  ['makro 1200, 300 of it was for work', { amount: 1200, isBusiness: false, parts: [{ amount: 300, isBusiness: true }] }],
+  ['checkers 200 of which 200 gifts', { parts: undefined }],
+
+  // Discounts
+  ['pizza 189 less 20 discount', { amount: 169, merchant: 'Pizza', unsure: undefined }],
+  ['shoes 800 less 10%', { amount: 720, merchant: 'Shoes', unsure: undefined }],
+  ['shoes 800 less 90 at Spar', { amount: 710, unsure: true }],
+
   // Sentences that need a second opinion keep our reading, marked unsure
+  ['petrol is always 900', { amount: 900, unsure: true }],
   ['my name is Thandi and I spent 200 on taxi', { amount: 200, unsure: true }],
   ['went to the mall yesterday and bought shoes for 800 then had lunch for 150 and paid 40 for parking', { unsure: true }],
   ['3 for 100', { amount: 100, unsure: true }],
@@ -357,6 +379,20 @@ const NOT_EXPENSES = [
 for (const message of NOT_EXPENSES) {
   test(`does not log "${message}"`, () => assert.equal(parse(message), null));
 }
+
+test('their own accounts are known by name', () => {
+  const accounts = [{ id: 'a', name: 'FNB Cheque' }, { id: 'b', name: 'Savings' }, { id: 'c', name: 'Credit card' }, { id: 'd', name: 'Capitec' }];
+  const read = (text, own = accounts) => { const [e] = parseQuickAdd(text, { today: TODAY, accounts: own }); return [e.merchant, e.amount, e.accountId]; };
+  assert.deepEqual(read('coffee 45 fnb'), ['Coffee', 45, 'a']);
+  assert.deepEqual(read('lunch 120 from my fnb cheque account'), ['Lunch', 120, 'a']);
+  assert.deepEqual(read('shoes 900 with my capitec card yesterday'), ['Shoes', 900, 'd']);
+  assert.deepEqual(read('airtime 50 out of savings'), ['Airtime', 50, 'b']);
+  assert.deepEqual(read('salary 25000 into capitec'), ['Salary', 25000, 'd']);
+  assert.deepEqual(read('capitec fees 45'), ['Capitec Fees', 45, undefined], 'the bank itself');
+  assert.deepEqual(read('shoes 900 credit card'), ['Shoes', 900, undefined], 'a way of paying leads to its account');
+  assert.deepEqual(read('coffee 45 fnb', []), ['Coffee Fnb', 45, undefined]);
+  assert.deepEqual(read('coffee 45 fnb', [{ id: 'a', name: 'FNB Cheque' }, { id: 'e', name: 'FNB Savings' }])[2], undefined, 'which of the two?');
+});
 
 test('custom categories win over built-in words', () => {
   const custom = [{ name: 'pets' }, { name: 'coffee' }];

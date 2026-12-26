@@ -8,22 +8,25 @@ import { clearSession, getSession, setSession } from '../services/conversationSt
 import { ownEntry } from '../services/expenses.js';
 import { commitImport } from '../services/importer.js';
 import {
-  answerSuggestion, deleteRecurring, ownRecurring, skipRecurring, updateRecurring,
+  answerSuggestion, deleteRecurring, ownRecurring, rhythm, skipRecurring, updateRecurring,
 } from '../services/recurring.js';
+import { claimEntry, dropShares } from '../services/debts.js';
 import { deleteTrip } from '../services/trips.js';
 import { deleteUser } from '../services/userService.js';
+import { handleAccountAction } from './accounts.js';
 import { handleAdminAction } from './admin.js';
 import { payBills, runCommand } from './commands.js';
-import { answerEdit, answerSlip, askWhatFor, handleEntryAction, saveEntries, splitNote } from './entries.js';
 import { isUndo, parseCorrection } from './corrections.js';
+import { answerEdit, answerSlip, askWhatFor, claimFor, handleEntryAction, saveEntries, splitNote } from './entries.js';
+import { plural } from './messages.js';
 import { reverse, undoLast } from './undo.js';
-import { extractAmount, looksLikeQuestion, parseQuickAdd, paymentMethod, readBillDay } from './quickAdd.js';
+import { extractAmount, looksLikeQuestion, matchCategory, parseQuickAdd, paymentMethod, readBillDay } from './quickAdd.js';
 
 // These always mean the command, even while the bot is waiting for an answer.
-const LEAVES_FLOW = /^(?:\/?(?:help|menu|hi|hello|summary|recent|bills?|budgets?|goals?|dashboard|settings|export|review|categories|household|undo|left|owed|debts|trips|today))$/i;
+const LEAVES_FLOW = /^(?:\/?(?:help|menu|hi|hello|summary|recent|bills?|budgets?|goals?|dashboard|settings|export|review|categories|household|undo|left|owed|debts|claims|accounts|balance|trips|today))$/i;
 // While a question is open these only close it. ("stop" by itself otherwise stops the summaries.)
 const CLOSES = /^(?:cancel|no|nope|no thanks|never ?mind|nothing|stop|skip|forget it|i (?:don'?t|do not) know|dunno|idk|no idea|not sure|nee|los dit|los maar|ek weet nie)[.!]*$/i;
-const CLOSED = { import: null, wipe: '👍 Nothing was erased.', edit: '👍 OK, I left it as it is.', slip: '👍 OK, I left it as it is.', split: '👍 OK, not split.', 'bill-day': '👍 OK, the date stays as it is.' };
+const CLOSED = { import: null, wipe: '👍 Nothing was erased.', edit: '👍 OK, I left it as it is.', slip: '👍 OK, I left it as it is.', split: '👍 OK, not split.', claim: '👍 OK, no claim.', 'bill-day': '👍 OK, the date stays as it is.' };
 
 /** "60", "R60" or "it was 60": an amount and nothing else. */
 function onlyAmount(ctx, text) {
@@ -67,6 +70,7 @@ const STEPS = {
       type: pending.type === 'income' ? 'income' : entry.type,
       date: entry.date !== ctx.today ? entry.date : pending.date,
       paymentMethod: entry.paymentMethod || pending.paymentMethod,
+      accountId: entry.accountId ?? pending.accountId,
       tags: [...new Set([...(pending.tags || []), ...entry.tags])],
       isBusiness: entry.isBusiness || pending.isBusiness,
     }]);
@@ -97,6 +101,14 @@ const STEPS = {
     return true;
   },
 
+  /** "Who pays it back?" A name, also with an amount: "Discovery 800". */
+  async claim(ctx, { id, amount }, text) {
+    const said = parseCorrection(/^(?:claim|from)\b/i.test(text) ? text.replace(/^from\b/i, 'claim from') : `claim from ${text}`, { ...ctx, replying: true });
+    if (said?.action !== 'claim' || !said.person || text.split(/\s+/).length > 5) return false;
+    await claimFor(ctx, await ownEntry(ctx.user, id), { person: said.person, amount: said.amount ?? amount });
+    return true;
+  },
+
   async 'bill-day'(ctx, { id }, text) {
     const { today } = ctx;
     const day = readBillDay(text); // "the 25th", "month end"
@@ -105,7 +117,7 @@ const STEPS = {
     const before = await ownRecurring(ctx.user, id);
     const bill = await updateRecurring(ctx.user, id, { nextDue, ...(day && { anchorDay: day }) });
     await ctx.done('bills', { bills: [{ id, before }] });
-    await ctx.reply(`📅 *${bill.merchant}* is next due ${relativeDay(bill.nextDue, today, { inline: true })}, ${bill.frequency}.`);
+    await ctx.reply(`📅 *${bill.merchant}* is next due ${relativeDay(bill.nextDue, today, { inline: true })}, ${rhythm(bill)}.`);
     return true;
   },
 
@@ -122,7 +134,7 @@ const STEPS = {
 };
 
 // What "it was 3500" can change straight after it was set, by sending the same words with the new number.
-const REDO = new Set(['budget', 'goal', 'debt', 'settle', 'saving', 'trip', 'bills']);
+const REDO = new Set(['budget', 'goal', 'debt', 'settle', 'saving', 'trip', 'bills', 'balance', 'transfer']);
 
 /** The words of the last message with its amount replaced, or null when that is not what `text` asks. */
 async function sameWithAmount(ctx, note, text) {
@@ -156,7 +168,15 @@ export async function continueFlow(ctx, text) {
       await undoLast(ctx, session.data, text);
       return true;
     }
-    return (await sameWithAmount(ctx, session.data, text)) || false;
+    const again = await sameWithAmount(ctx, session.data, text);
+    if (again) return again;
+    // "That was yesterday" after moving money must not change the expense before it.
+    if (REDO.has(session.data.kind) && session.data.said && !ctx.replyTo && parseCorrection(text, ctx)?.action === 'patch') {
+      await setSession(ctx.user.phone, 'done', session.data);
+      await ctx.reply(`Do you mean *${session.data.said}*? Send *undo*, and then all of it again the right way.\n_To change an expense, reply to the message about it._`);
+      return true;
+    }
+    return false;
   }
   const step = STEPS[session.step];
   if (!step || LEAVES_FLOW.test(text)) return false;
@@ -183,12 +203,16 @@ export async function offerImport(ctx, preview) {
   await setSession(user.phone, 'import', { rows: chosen.map(({ include, duplicateOf, ...row }) => row) });
   const days = chosen.map(r => r.date).sort();
   const money = n => formatMoney(n, user.currency);
-  const line = r => `• ${formatDay(r.date, { today })} ${r.merchant}: ${r.type === 'income' ? '+' : ''}${money(r.amount)}`;
+  const line = r => (r.moveWith
+    ? `• ${formatDay(r.date, { today })} 🔁 ${r.type === 'income' ? 'from' : 'to'} ${r.moveName}: ${money(r.amount)}`
+    : `• ${formatDay(r.date, { today })} ${r.merchant}: ${r.type === 'income' ? '+' : ''}${money(r.amount)}`);
+  const moves = chosen.filter(r => r.moveWith).length;
   const leftOut = preview.rows.length - chosen.length;
   return ctx.reply([
     `📥 *${chosen.length} transactions*, ${formatDay(days[0], { today })} – ${formatDay(days[days.length - 1], { today })}`,
     `Spent: ${money(preview.spent)}\nReceived: ${money(preview.received)}`,
     chosen.slice(0, 5).map(line).join('\n') + (chosen.length > 5 ? `\n…and ${chosen.length - 5} more` : ''),
+    moves > 0 && `🔁 ${plural(moves, 'of these moves', 'of these move')} between your own accounts, which is not spending.`,
     leftOut > 0 && `${leftOut} left out: already logged, or a transfer between your own accounts.`,
     'Save them? To change something first, use Import on your dashboard.',
   ].filter(Boolean).join('\n\n'), [
@@ -199,8 +223,9 @@ export async function offerImport(ctx, preview) {
 /** Save the rows, or drop them when `rows` is null. */
 async function finishImport(ctx, rows) {
   if (!rows) { await ctx.reply('👍 Nothing was saved.'); return true; }
-  const { batchId, count, bills } = await commitImport(ctx.user, rows);
-  await ctx.reply(`✅ Saved ${count} ${count === 1 ? 'transaction' : 'transactions'}.${bills.length ? `\n🔁 Paid with these: ${bills.join(', ')}.` : ''}`, [
+  const { batchId, count, moved, bills } = await commitImport(ctx.user, rows);
+  const saved = [(count > 0 || !moved) && plural(count, 'transaction'), moved > 0 && `${plural(moved, 'transfer')} between your accounts`].filter(Boolean).join(' and ');
+  await ctx.reply(`✅ Saved ${saved}.${bills.length ? `\n🔁 Paid with these: ${bills.join(', ')}.` : ''}`, [
     { id: `undo:${batchId}`, title: '↩️ Undo all' }, { id: 'cmd:summary', title: '📊 This month' },
   ]);
   await ctx.done('entries', { batchId });
@@ -260,14 +285,31 @@ async function handleSuggestion(ctx, answer, key) {
   const bill = await answerSuggestion(ctx.user, key, answer === 'yes', ctx.today);
   if (!bill) return ctx.reply('That one is already sorted. Send *bills* to see what I track.');
   return ctx.reply(answer === 'yes'
-    ? `🔁 I'm tracking *${bill.merchant}*: ${formatMoney(bill.amount, bill.currency)} ${bill.frequency}, next due ${formatDay(bill.nextDue, { today: ctx.today })}.`
+    ? `🔁 I'm tracking *${bill.merchant}*: ${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)}, next due ${formatDay(bill.nextDue, { today: ctx.today })}.`
     : `👍 I won't ask about ${bill.merchant} again.`);
+}
+
+/** Money that was not logged at the time, or that only moved: count it after all. */
+async function countAnyway(ctx, how, value) {
+  const [amount, ...name] = value.split(':');
+  const merchant = name.join(':') || 'Cash';
+  const income = how === 'in';
+  await saveEntries(ctx, [{
+    type: income ? 'income' : 'expense', amount: Number(amount), merchant, date: ctx.today, category: matchCategory(merchant, ctx.custom, { income }),
+    // It left the account already, except for cash that was taken out to pay with.
+    ...(how === 'cash' ? { paymentMethod: 'Cash' } : { accountId: null }),
+  }]);
 }
 
 /** Handle a tapped button or a row chosen from a menu. */
 export async function handleAction(ctx, id) {
   if (id.startsWith('cmd:')) return runCommand(ctx, id.slice(4));
   if (id.startsWith('adm:')) return handleAdminAction(ctx, id);
+  if (id.startsWith('log:')) { // these words, as an expense
+    const entries = parseQuickAdd(id.slice(4), ctx);
+    if (entries) await saveEntries(ctx, entries);
+    return Boolean(entries);
+  }
   if (await handleEntryAction(ctx, id)) return true;
 
   const [kind, action, ...rest] = id.split(':');
@@ -285,6 +327,20 @@ export async function handleAction(ctx, id) {
           return true;
         }
         return finishImport(ctx, action === 'yes' ? session.data.rows : null);
+      }
+      case 'acct': await handleAccountAction(ctx, action, value); return true;
+      case 'count': await countAnyway(ctx, action, value); return true;
+      case 'claim': { // the undo button: "drop:<entry>", or "back:<entry>:<amount>:<person>" for the claim it replaced
+        const [entryId, amount, ...name] = value.split(':');
+        await clearSession(ctx.user.phone);
+        if (action === 'back') {
+          const claim = await claimEntry(ctx.user, await ownEntry(ctx.user, entryId), { person: name.join(':'), amount: Number(amount) });
+          await ctx.reply(`↩️ Back to what it was: ${claim.person} pays back ${formatMoney(claim.amount, ctx.user.currency)}.`);
+          return true;
+        }
+        const dropped = await dropShares(ctx.user, entryId, { isClaim: true });
+        await ctx.reply(dropped.length ? '↩️ No longer claimed. It counts as your own spending again.' : 'There is no open claim on this one any more.');
+        return true;
       }
       case 'trip': await deleteTrip(ctx.user, value); await ctx.reply('↩️ Trip removed.'); return true;
       case 'wipe': {

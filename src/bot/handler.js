@@ -18,7 +18,7 @@ import { createContext } from './context.js';
 import { isUndo } from './corrections.js';
 import { askWhatFor, replyWithSlip, saveEntries, tryCorrection } from './entries.js';
 import { continueFlow, handleAction, offerImport } from './flows.js';
-import { looksLikeQuestion, looksPrivate, parseQuickAdd } from './quickAdd.js';
+import { looksLikeQuestion, looksPrivate, parseQuickAdd, paymentMethod } from './quickAdd.js';
 
 const HINT = "🤔 I didn't get that. Tell me what you spent (*coffee 45*), send a slip, or ask *how much on groceries this month?*\n\nSend *help* to see everything.";
 const NUMBER_WORDS = /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|honderd|duisend|vyftig|twintig|tien)\b/i;
@@ -123,9 +123,10 @@ async function useInterpretation(ctx, read, source) {
   if (entries.length) {
     await saveEntries(ctx, entries.map(e => ({
       type: e.type, amount: e.amount, currency: e.currency, merchant: e.merchant || e.note, category: e.category,
-      note: e.merchant ? e.note : null, paymentMethod: e.payment_method, date: e.date && e.date <= ctx.today ? e.date : ctx.today,
+      note: e.merchant ? e.note : null, paymentMethod: paymentMethod(e.payment_method) || e.payment_method,
+      ...(e.paid_back_by && { claimFrom: e.paid_back_by }), date: e.date && e.date <= ctx.today ? e.date : ctx.today,
       ...(e.repeats && e.repeats !== 'none' && {
-        recurring: { frequency: e.repeats, ...(e.date > ctx.today && { date: e.date, day: Number(e.date.slice(8)) }) },
+        recurring: { frequency: e.repeats, interval: Math.max(1, Math.round(e.repeats_every) || 1), ...(e.date > ctx.today && { date: e.date, day: Number(e.date.slice(8)) }) },
       }),
     })), { source });
     return true;

@@ -21,7 +21,7 @@ export const EXPENSE_CATEGORIES = [
   { key: 'pets',          label: 'Pets',           emoji: '🐾', color: '#fbbf24', words: ['pet', 'pet food', 'dog food', 'cat food', 'vet', 'dog', 'cat', 'kennel', 'kennels', 'grooming parlour'] },
   { key: 'gifts',         label: 'Gifts & giving', emoji: '🎁', color: '#fda4af', words: ['gift', 'present', 'birthday', 'donation', 'donations', 'charity', 'tithe', 'offering', 'church', 'black tax', 'flowers', 'lobola'] },
   { key: 'savings',       label: 'Savings',        emoji: '🐖', color: '#86efac', words: ['stokvel', 'saving', 'investment', 'invest', 'unit trust', 'tfsa', 'retirement', 'annuity', 'ra contribution', 'notice deposit'] },
-  { key: 'fees',          label: 'Fees & debt',    emoji: '🏦', color: '#cbd5e1', words: ['bank charges', 'bank fees', 'bank charge', 'bank fee', 'interest', 'loan', 'loan repayment', 'credit card payment', 'fine', 'speeding fine', 'penalty', 'tax', 'sars', 'accountant', 'lawyer', 'debt'] },
+  { key: 'fees',          label: 'Fees & debt',    emoji: '🏦', color: '#cbd5e1', words: ['bank charges', 'bank fees', 'bank charge', 'bank fee', 'atm fee', 'atm fees', 'withdrawal fee', 'withdrawal fees', 'interest', 'loan', 'loan repayment', 'credit card payment', 'fine', 'speeding fine', 'penalty', 'tax', 'sars', 'accountant', 'lawyer', 'debt'] },
   { key: 'other',         label: 'Other',          emoji: '📦', color: '#9ca3af', words: ['misc', 'miscellaneous', 'general', 'uncategorised', 'uncategorized'] },
 ];
 

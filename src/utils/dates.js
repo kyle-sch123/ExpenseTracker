@@ -284,7 +284,7 @@ export function extractPeriod(text, today) {
   if ((m = text.match(/\b(?:in\s+|over\s+|for\s+)?(?:the\s+)?(?:last|past)\s+(\d{1,3})\s+(day|week|month)s?\b/i))) {
     const n = Number(m[1]);
     const unit = m[2].toLowerCase();
-    const start = unit === 'month' ? addMonths(today, -n) : addDays(tomorrow, -n * (unit === 'week' ? 7 : 1));
+    const start = unit === 'month' ? addMonths(tomorrow, -n) : addDays(tomorrow, -n * (unit === 'week' ? 7 : 1));
     return make(m, start, tomorrow, `last ${n} ${unit}${n === 1 ? '' : 's'}`, 'custom');
   }
   if ((m = text.match(/\bsince\s+(.+?)(?=$|[?.!])/i))) {

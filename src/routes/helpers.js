@@ -51,6 +51,8 @@ export function readPeriod(query, user) {
     const monday = addDays(weekStart(today), query.week === 'last' ? -7 : 0);
     return { start: fromYmd(monday), end: fromYmd(addDays(monday, 7)), kind: 'week', label: query.week === 'last' ? 'Last week' : 'This week' };
   }
+  // What someone still has to pay back can be from any month.
+  if (query.owedBy && !query.month) return { start: fromYmd(FIRST_DAY), end: fromYmd(addDays(today, 366)), kind: 'all', label: 'All time' };
   const month = /^\d{4}-(?:0[1-9]|1[0-2])$/.test(query.month || '') ? query.month : today.slice(0, 7);
   const [y, m] = month.split('-').map(Number);
   const range = monthRange(y, m);

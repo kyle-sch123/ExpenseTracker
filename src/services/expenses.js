@@ -474,11 +474,11 @@ export async function deleteEntry(user, id) {
 
 /** Delete everything logged by one message or one import. */
 export async function deleteBatch(user, batchId) {
-  if (!batchId) return [];
-  await prisma.transfer.deleteMany({ where: { userId: user.id, batchId: String(batchId) } });
+  if (!batchId) return { entries: [], moved: 0 };
+  const { count: moved } = await prisma.transfer.deleteMany({ where: { userId: user.id, batchId: String(batchId) } });
   const entries = await prisma.receipt.findMany({ where: { userId: user.id, batchId: String(batchId) } });
   if (entries.length) await removeAll(entries);
-  return entries;
+  return { entries, moved };
 }
 
 /** The entry someone most likely means by "undo" or "it was 50". */

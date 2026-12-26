@@ -214,8 +214,31 @@ test('a bank statement: withdrawals and transfers move money, the rest is spent 
   await call('POST', '/import/commit', { rows: second.rows.filter(r => r.include), accountId: savings.id });
   assert.equal((await balances())['Holiday savings'], 412);
 
-  await call('DELETE', `/batches/${batchId}`);
+  assert.deepEqual(await call('DELETE', `/batches/${batchId}`), { removed: 3, moved: 3 });
   assert.deepEqual(await balances(), { Cheque: 9600, Cash: 0, 'Holiday savings': 412, Visa: -3000 });
+});
+
+test('a move on a statement is a move, whatever else cost the same', async () => {
+  await account({ name: 'Cheque', balance: 10000 });
+  await account({ name: 'Savings', kind: 'savings' });
+  await add({ merchant: 'School fees', amount: 2000 });
+  const { rows } = await call('POST', '/import/preview', Buffer.from(`Date,Amount,Description\n${day(0)},-2000.00,TRANSFER TO SAVINGS`));
+  assert.deepEqual(rows.map(r => [r.moveName, r.include, r.duplicateOf]), [['Savings', true, undefined]]);
+});
+
+test('chat: a statement says what only moves, and undo takes that back too', async () => {
+  await account({ name: 'Cheque', balance: 10000 });
+  await account({ name: 'Savings', kind: 'savings' });
+  const send = lines => app.receive(user, { type: 'document', document: { id: app.file(Buffer.from(`Date,Amount,Description\n${lines.join('\n')}\n`), 'text/csv'), filename: 's.csv', mime_type: 'text/csv' } });
+  const [preview] = await send([`${day(0)},-120.00,POS PURCHASE CHECKERS`, `${day(0)},-400.00,TRANSFER TO SAVINGS`]);
+  assert.match(preview.text, /🔁 to Savings: R 400\.00[^]*🔁 1 of these moves between your own accounts/);
+  assert.match((await app.say(user, 'yes'))[0].text, /Saved 1 transaction and 1 transfer between your accounts/);
+  assert.deepEqual(await balances(), { Cheque: 9480, Savings: 400 });
+  assert.match((await app.say(user, 'undo'))[0].text, /Removed 1 entry, R 120\.00 in total, and 1 transfer between your accounts/);
+  assert.deepEqual(await balances(), { Cheque: 10000, Savings: 0 });
+  await send([`${day(0)},-400.00,TRANSFER TO SAVINGS`]);
+  assert.match((await app.say(user, 'yes'))[0].text, /✅ Saved 1 transfer between your accounts/);
+  assert.match((await app.say(user, 'undo'))[0].text, /Removed 1 transfer between your accounts\./);
 });
 
 test('without accounts a statement is read as before', async () => {

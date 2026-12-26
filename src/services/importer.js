@@ -2,6 +2,7 @@
 // tidies the descriptions, and marks what is already logged. Nothing is saved
 // until the person has seen the preview.
 
+import { setImmediate } from 'node:timers/promises';
 import { nanoid } from 'nanoid';
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
@@ -201,11 +202,18 @@ async function buildPreview(user, lines, { unreadable = 0, flipSigns = false, ac
   const lastDay = addDays(todayIn(user.timezone), 1);
   // Without their own rate, amounts in another currency would be read as rand.
   const usable = lines.filter(l => l.date <= lastDay && (!l.currency || l.currency === user.currency));
-  const rows = usable.map(line => toRow(line, custom, rules));
+  const rows = [];
+  for (const line of usable) {
+    rows.push(toRow(line, custom, rules));
+    if (rows.length % 200 === 0) await setImmediate(); // let messages and health checks through
+  }
   await markDuplicates(user, rows);
   for (const row of rows) {
-    const other = !row.duplicateOf && otherAccount(accounts, account, row);
-    if (other) Object.assign(row, { moveWith: other.id, moveName: other.name });
+    // "Transfer to savings 2000" is a move, also when something else cost R 2,000 that day.
+    const other = !row.duplicateOf?.sure && otherAccount(accounts, account, row);
+    if (!other) continue;
+    delete row.duplicateOf;
+    Object.assign(row, { moveWith: other.id, moveName: other.name });
   }
   await markKnownMoves(user, rows);
   for (const row of rows) row.include = !row.duplicateOf && (Boolean(row.moveWith) || !OWN_TRANSFER.test(row.description));

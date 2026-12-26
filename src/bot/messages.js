@@ -1,9 +1,15 @@
 // Everything the bot says. WhatsApp shows *bold* and _italic_.
 
 import { settings, dashboardUrl } from '../config/settings.js';
-import { formatMoney } from '../utils/money.js';
+import { formatMoney, round2 } from '../utils/money.js';
 import { formatDay, relativeDay } from '../utils/dates.js';
 import { categoryEmoji, categoryLabel } from '../config/categories.js';
+import { accountKind } from '../services/accounts.js';
+
+export const clean = text => String(text || '').trim();
+export const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
+/** An amount in the currency of whoever we are talking to. */
+export const money = (ctx, n, decimals = 2) => formatMoney(n, ctx.user.currency, { decimals });
 
 const SOURCE_ICON = { photo: '🧾', pdf: '🧾', voice: '🎙️' };
 
@@ -36,6 +42,13 @@ export function entryLine(entry, user, today, custom = []) {
   return `${emoji} *${entry.merchant}*: ${entryAmount(entry, user)} (${relativeDay(entry.date, today)})`;
 }
 
+/** "🏦 *FNB*: R 12,000.00", "💳 *Credit card*: R 3,500.00 owed" */
+export function accountLine({ kind, name, current }, currency) {
+  const { emoji, owed } = accountKind(kind);
+  const amount = formatMoney(owed ? Math.abs(current) : current, currency);
+  return `${emoji} *${name}*: ${amount}${owed && current < 0 ? ' owed' : ''}${owed && current > 0 ? ' in credit' : ''}`;
+}
+
 /** The confirmation after an entry is saved or changed. */
 export function entryCard(entry, { user, today, custom = [], title } = {}) {
   const icon = title ? '' : (entry.type === 'income' ? '💰 ' : '✅ ');
@@ -51,6 +64,7 @@ export function entryCard(entry, { user, today, custom = [], title } = {}) {
     entry.taxCategory && entry.taxCategory !== 'business' && '🗂️ Kept for tax',
     entry.tags?.length && entry.tags.map(t => `#${t}`).join(' '),
   ].filter(Boolean).join(' · ');
+  const back = round2((entry.paidBack || 0) + (entry.paidBackHome || 0));
   const reasons = (entry.reviewReasons || []).filter(r => r !== 'duplicate').map(r => REVIEW_TEXT[r]).filter(Boolean);
   return [
     title,
@@ -58,6 +72,7 @@ export function entryCard(entry, { user, today, custom = [], title } = {}) {
     details,
     extras && `${SOURCE_ICON[entry.source] || ''} ${extras}`.trim(),
     entry.note && `📝 ${entry.note}`,
+    back > 0 && `🤝 ${back === entry.homeTotal ? 'All of it' : formatMoney(back, user.currency)} is paid back by others`,
     entry.warrantyUntil && `🛠️ Warranty until ${formatDay(entry.warrantyUntil)}`,
     entry.returnBy && `↩️ Return by ${formatDay(entry.returnBy, { today })}`,
     reasons.length && `⚠️ Please check: ${reasons.join('; ')}.`,
@@ -92,9 +107,10 @@ export function strayNote(entry, strays, custom = []) {
 }
 
 /** What went where after a slip was divided. */
-export function dividedCard(entry, parts, custom = []) {
+export function dividedCard(entry, parts, { custom = [], today }) {
+  const day = relativeDay(entry.date, today);
   const line = e => `${categoryEmoji(e.category, custom)} ${categoryLabel(e.category)}${e.isBusiness ? ' (for work)' : ''}: *${formatMoney(e.total, e.currency)}*`;
-  return `➗ *${entry.merchant}*, ${formatMoney([entry, ...parts].reduce((n, e) => n + e.total, 0), entry.currency)} divided:\n${[entry, ...parts].map(line).join('\n')}`;
+  return `➗ *${entry.merchant}*, ${formatMoney([entry, ...parts].reduce((n, e) => n + e.total, 0), entry.currency)}${day === 'Today' ? '' : ` (${day})`} divided:\n${[entry, ...parts].map(line).join('\n')}`;
 }
 
 /** What a payment did to a bill, as planPayment() worked it out. */
@@ -129,11 +145,17 @@ summary · last week · compare · recent · left · search spar · price milk
 budget groceries 3000 · bills · bill netflix 199 monthly · goal holiday 10000 by december · save 500 holiday
 
 *Fix something*
-undo · it was 50 · category fuel · paid cash · #holiday · for work
+undo · it was 50 · category fuel · paid cash · #holiday · for work · 200 of that was gifts
 _Or reply to any of my messages with the change._
 
-*Share and tax*
-split with Sam · owed · household · trip 45km to client · export · report · tax
+*What is in your accounts*
+balance 12000 · balance savings 5000 · moved 500 to savings · withdrew 300 · coffee 45 from fnb
+
+*Others*
+split with Sam · owed · claim from Acme · claims · household
+
+*Work and tax*
+trip 45km to client · export · report · tax
 
 dashboard · review · settings · my data · help`;
 }

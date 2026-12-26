@@ -224,6 +224,7 @@ const messageSchema = (categories, voice) => object({
     date: nullable('string', { description: 'YYYY-MM-DD, null when not mentioned. For a bill: when it is next due' }),
     payment_method: nullable('string'),
     note: nullable('string'),
+    paid_back_by: nullable('string', { description: 'Only when they say an employer, client, insurer or someone else will pay this back: who' }),
     repeats: { type: 'string', enum: [UNKNOWN, 'weekly', 'monthly', 'yearly'], description: 'Only for a bill or income they say comes back regularly' },
     repeats_every: { type: 'integer', description: 'Usually 1. Every two weeks is weekly with 2, quarterly is monthly with 3' },
   })),
@@ -245,6 +246,9 @@ const messageInstruction = ({ today, currency }) => `You turn a message to an ex
 Today is ${today}. Amounts are in ${currency} unless another currency is named. People write in English, Afrikaans, isiZulu, isiXhosa and South African slang ("garage" is petrol, "takeaways" is dining, "data" is airtime).
 
 - intent "log": they tell you about money spent or received. Fill "entries", one per purchase. Never invent an amount: leave out anything without one.
+- "amount" is what was paid in the end: quantity times price ("3 pies at 25 each" is 75), after a discount ("800 less 10%" is 720), with the tip.
+- Money that came in is income: "Thabo paid me 500", "sold the bike for 900". A refund from a shop is an expense with a negative amount.
+- A plan, a wish, a price, a loan between people, a correction of an earlier message, and money moved between own accounts or drawn as cash are not spending: intent "other".
 - intent "question": they ask about their own spending. Fill "query" with what to look up. Do not answer it. Work out the dates from today's date; without a period use the current month so far.
 - intent "other": anything else, including general questions and small talk. Leave "entries" empty and metric "none".
 - For intent "log", metric is "none".`;

@@ -210,6 +210,16 @@ test('everything one person still has to pay back, to look at and to send', asyn
   const zip = unzipSync(new Uint8Array((await download({ format: 'xlsx', owedBy: 'Acme_1' })).buffer));
   assert.equal(Object.keys(zip).filter(n => /sheet\d+\.xml$/.test(n)).length, 1, 'one sheet, without tax or trips');
 
+  // A claim can be older than this month, so without a period it is all of it.
+  await add({ merchant: 'Hotel', amount: 900, claimFrom: 'Acme_1', date: day(-100) });
+  assert.equal((await names('owedBy=Acme_1')).length, 3);
+  const whole = await download({ format: 'csv', owedBy: 'Acme_1' });
+  assert.match(whole.name, /expenses-to-claim-from-acme-1-all-time\.csv/);
+  assert.equal(whole.buffer.toString().trim().split('\r\n').length, 4);
+  const { people, names: known } = await call('GET', '/debts');
+  assert.equal(people.find(p => p.person === 'Acme_1').entries.find(e => e.amount === 900).date, day(-100), 'the day it was spent');
+  assert.deepEqual([...known].sort(), ['AcmeX1', 'Acme_1', 'Pete', 'Zanele'], 'also who paid already');
+
   // The full export has everything, with who pays back what.
   const all = (await download({ format: 'csv', month })).buffer.toString();
   assert.match(all.split('\r\n')[0], /Paid back by,Paid back \(ZAR\)$/);

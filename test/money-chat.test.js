@@ -1,0 +1,274 @@
+// Accounts, claims and divided slips, the way people talk about them.
+
+import { test, beforeEach, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { heard, slip, startApp } from './helpers/app.js';
+
+const app = await startApp();
+
+let user;
+beforeEach(async () => {
+  await app.reset();
+  user = await app.user();
+  app.state.answerAi = () => heard({ intent: 'other' }); // nothing here should need the AI
+});
+after(() => app.stop());
+
+const day = offset => new Date(Date.now() + 2 * 3_600_000 + offset * 86_400_000).toISOString().slice(0, 10);
+const get = async path => (await app.api(user, 'GET', path)).data;
+const balances = async () => Object.fromEntries((await get('/accounts')).accounts.map(a => [a.name, a.current]));
+const entries = async () => (await get('/receipts?limit=50')).entries.map(e => [e.merchant, e.total, e.category]);
+const spent = async () => (await get('/overview')).totals.spent;
+
+/**
+ * A conversation: [what they say, what the answer must contain, ...]. A title in
+ * square brackets taps that button of the answer before.
+ */
+async function talk(...lines) {
+  let last = [];
+  for (const [text, ...expected] of lines) {
+    const title = text.match(/^\[(.+)\]$/)?.[1];
+    const button = title && last.flatMap(m => [...m.buttons, ...m.rows]).find(b => b.title.includes(title));
+    if (title) assert.ok(button, `no button "${title}" in ${JSON.stringify(last)}`);
+    last = await (title ? app.tap(user, button.id) : app.say(user, text));
+    const answer = last.map(m => m.text).join('\n~\n');
+    for (const e of expected) assert.ok(e instanceof RegExp ? e.test(answer) : answer.includes(e), `"${text}" should say ${e}, but said:\n${answer}`);
+  }
+  return last;
+}
+
+// ── Accounts ─────────────────────────────────────────────────────────────────
+
+test('a balance they give once stays up to date', async () => {
+  await talk(
+    ['balance', "I don't know your balance yet", '*balance 12000*'],
+    ['balance 12000', '🏦 *Bank account*: R 12,000.00'],
+    ['coffee 45', '✅ *Coffee*: *R 45.00*', '🏦 *Bank account*: R 11,955.00'],
+    ['salary 25000', '🏦 *Bank account*: R 36,955.00'],
+    ['balance', '🏦 *Bank account*: R 36,955.00'],
+    ['my balance is 36955', '👍 That is exactly what I had.'],
+    ['balance: R36 000', 'R 955.00 less* than I had, so something was not logged'],
+    ['[Count as spent]', '*Forgotten expenses*: *R 955.00*'],
+  );
+  assert.deepEqual(await balances(), { 'Bank account': 36000 }, 'it had left the account already');
+  assert.equal(await spent(), 1000);
+  await talk(['balance 36100', 'R 100.00 more* than I had'], ['[Count as received]', '💰 *Money in*: *R 100.00*']);
+  assert.deepEqual(await balances(), { 'Bank account': 36100 });
+  assert.equal((await get('/overview')).totals.income, 25100);
+});
+
+test('a balance is taken back with undo, and corrected with a new amount', async () => {
+  await talk(['balance 12000'], ['undo', 'Removed the account Bank account']);
+  assert.deepEqual(await balances(), {});
+  await talk(['balance 12000'], ['balance 9000'], ['undo', '🏦 *Bank account*: R 12,000.00'], ['balance savings 500'], ['it was 5000', '🐷 *Savings*: R 5,000.00']);
+  assert.deepEqual(await balances(), { 'Bank account': 12000, Savings: 5000 });
+  await talk(['overdrawn by 500', '-R 500.00'], ['remove account savings', 'Remove the account *Savings*?'], ['[Remove it]', 'What you logged stays']);
+  assert.deepEqual(await balances(), { 'Bank account': -500 });
+});
+
+test('without accounts, moving money is not logged as spending', async () => {
+  for (const text of ['moved 500 to savings', 'transferred 500 from savings to fnb', 'withdrew 500', '500 cash withdrawal', 'drew 500 at the atm', 'atm 500']) {
+    await talk([text, 'is not spending it', 'I logged nothing']);
+  }
+  assert.deepEqual(await entries(), []);
+  await talk(['withdrew 300 for petrol', 'I logged nothing'], ['[Count as spent]', '*Petrol*: *R 300.00*', 'Cash']);
+  assert.deepEqual(await entries(), [['Petrol', 300, 'gas']]);
+});
+
+test('with accounts, moving money changes both sides', async () => {
+  await talk(
+    ['balance 12000'], ['balance savings 5000'],
+    ['moved 500 to savings', '*R 500.00* from Bank account to Savings', 'R 11,500.00', 'R 5,500.00'],
+    ['it was 600', 'R 11,400.00', 'R 5,600.00'],
+    ['that was yesterday', 'Do you mean *moved 600 to savings*?'],
+    ['undo', 'R 600.00 did not move'],
+    ['savings 400', 'from Bank account to Savings'],
+    ['paid 100 into savings', 'from Bank account to Savings'],
+    ['took 200 out of savings', 'from Savings to Bank account'],
+  );
+  assert.deepEqual(await balances(), { 'Bank account': 11700, Savings: 5300 });
+  await talk(['drew 500 yesterday', 'That was before you gave me the balance, so it stays the same']);
+  assert.deepEqual(await balances(), { 'Bank account': 11700, Savings: 5300 });
+  assert.deepEqual(await entries(), []);
+  await talk(['moved 100 to savings'], ['[Count as spent]', '*Savings*: *R 100.00*']);
+  assert.deepEqual(await balances(), { 'Bank account': 11600, Savings: 5400 }, 'counted once');
+});
+
+test('cash is an account of its own', async () => {
+  await talk(
+    ['balance 1000'], ['i have 50 cash', '💵 *Cash*: R 50.00'],
+    ['withdrew 300 at the atm', 'from Bank account to Cash', 'R 700.00', 'R 350.00'],
+    ['taxi 30 cash', '💵 *Cash*: R 320.00'],
+    ['took 20 from my wallet for airtime', '*Airtime*: *R 20.00*', '💵 *Cash*: R 300.00'],
+    ['how much cash do i have?', '💵 *Cash*: R 300.00'],
+    ['balance cash 0', 'R 300.00 less'],
+  );
+  assert.deepEqual(await balances(), { 'Bank account': 700, Cash: 0 });
+});
+
+test('paying off a credit card or a loan is not spending', async () => {
+  await talk(
+    ['balance 10000'], ['balance credit card 3500', '💳 *Credit card*: R 3,500.00 owed'],
+    ['shoes 900 credit card', '💳 *Credit card*: R 4,400.00 owed'],
+    ['paid 2000 on my credit card', 'already counted', 'R 8,000.00', 'R 2,400.00 owed'],
+    ['i owe 90000 on my car loan', '📄 *Car loan*: R 90,000.00 owed'],
+    ['paid car loan 2500', 'You owe that much less now', 'R 87,500.00 owed'],
+    ['accounts', 'Together: *-R 84,400.00*'],
+  );
+  assert.equal(await spent(), 900);
+});
+
+test('a card that is also a bill gets its reminder moved on, a loan that is a bill is spending', async () => {
+  await talk(
+    ['balance 10000'], ['balance credit card 3500'], ['bill credit card 2000 monthly', '*Credit Card*: R 2,000.00 monthly'],
+    ['paid credit card 2000', 'from Bank account to Credit card', 'That settles your Credit Card bill for now'],
+    ['undo', 'R 2,000.00 did not move'], ['bills', 'due today'],
+    ['i owe 90000 on my car loan'], ['bill car loan 2500 monthly'],
+    ['paid car loan', '✅ *Car Loan*: *R 2,500.00*'],
+  );
+  assert.equal(await spent(), 2500);
+});
+
+test('with several accounts they can say which one', async () => {
+  await talk(
+    ['balance capitec 12000'], ['balance fnb cheque 3000', '🏦 *FNB cheque*: R 3,000.00'],
+    ['coffee 45', '*Capitec*: R 11,955.00'],
+    ['coffee 45 fnb', '*FNB cheque*: R 2,955.00'],
+    ['shoes 900 with my fnb card', '*FNB cheque*: R 2,055.00'],
+    ['from capitec', '*Capitec*: R 11,055.00\n🏦 *FNB cheque*: R 2,955.00'],
+    ['undo', 'Changed back'],
+    ['salary 25000 into fnb', '*FNB cheque*: R 27,055.00'],
+  );
+  assert.deepEqual(await balances(), { Capitec: 11955, 'FNB cheque': 27055 });
+  assert.deepEqual((await entries()).map(e => e[0]), ['Salary', 'Shoes', 'Coffee', 'Coffee']);
+  await talk(['lunch 100'], ['[Edit]'], ['[Payment]', 'The name of an account works too'], ['fnb', '*FNB cheque*: R 26,955.00']);
+});
+
+test('a balance or a purchase: it asks when that is not clear', async () => {
+  await talk(['balance bike 900', 'Is *Bike* an account that holds R 900.00, or is that what you paid?'], ['[I paid it]', '*Balance Bike*: *R 900.00*']);
+  await talk(['balance easy equities 5000'], ['[It is an account]', '*Easy equities*: R 5,000.00'], ['moved 500 to easy equities', 'R 5,500.00']);
+});
+
+test('what only sounds like an account is still an expense', async () => {
+  await talk(['balance 1000'], ['balance savings 100']);
+  const spending = ['new balance shoes 1200', 'sent 500 to Thabo', 'transferred 500 to Thabo', 'atm fee 10', 'savings book 80', 'credit card holder 150', 'paid 200 for a cash box'];
+  for (const text of spending) await talk([text, '✅']);
+  assert.equal((await entries()).length, spending.length);
+  assert.equal(await app.prisma.transfer.count(), 0);
+  assert.equal((await balances()).Savings, 100);
+});
+
+test('money that is lent leaves the account, a debt that is only noted does not', async () => {
+  await talk(
+    ['balance 1000'], ['lent Sam 200', 'Sam owes you *R 200.00*', '*Bank account*: R 800.00'],
+    ['Sam paid 50', 'Still open with Sam: R 150.00', '*Bank account*: R 850.00'], ['undo', 'Open again'],
+    ['Alex owes me 300', 'Alex owes you *R 300.00*'], ['i owe 100 to kim', 'You owe Kim *R 100.00*'],
+  );
+  assert.deepEqual(await balances(), { 'Bank account': 800 });
+  await talk(['lent Pat 100'], ['undo', 'Taken off the list']);
+  assert.deepEqual(await balances(), { 'Bank account': 800 });
+});
+
+// ── Claims ───────────────────────────────────────────────────────────────────
+
+test('what someone else pays back does not count as spent', async () => {
+  await talk(
+    ['claims', 'Nothing to claim back'],
+    ['flight 3500 claim from Acme', '✅ *Flight*: *R 3,500.00*', '*Acme* pays back all of it'],
+    ['doctor 800, claim 600 from my medical aid', '*Doctor*: *R 800.00*', '*Medical Aid* pays back *R 600.00* of it. The other R 200.00 counts as spent'],
+    ['summary', 'Spent: *R 200.00*', 'Not counted: R 4,100.00 that others pay back'],
+    ['claims', 'Still to be paid back: R 4,100.00', '*Acme*: R 3,500.00 for 1 expense', '*Medical Aid*: R 600.00'],
+    ['Acme paid', 'All settled with Acme (R 3,500.00)'],
+    ['Medical aid paid 250', 'Still open with Medical Aid: R 350.00'],
+  );
+  assert.equal(await spent(), 200);
+});
+
+test('an expense is claimed, changed and taken back afterwards', async () => {
+  await talk(
+    ['hotel 1200'], ['claim this', 'Who pays *Hotel* back?'], ['Khanya Consulting 800', '*Khanya Consulting* pays back *R 800.00* of it'],
+    ['claim 900 from Discovery', '*Discovery* pays back *R 900.00*'], ['undo', 'Khanya Consulting pays back R 800.00'],
+    ['claim 700 from Discovery'], ['[Undo]', 'Khanya Consulting pays back R 800.00'],
+    ['claim it back', '*Khanya Consulting* pays back all of it'], ['[Undo]', 'pays back R 800.00'],
+    ['not a claim', 'counts as your own spending'], ['undo', 'Khanya Consulting pays back R 800.00'],
+    ['it was 1500', 'Khanya Consulting owes you *R 1,000.00* now'],
+  );
+  assert.equal(await spent(), 500);
+  await talk(['claim 5000 from Acme', '⚠️'], ['claim this'], ['never mind'], ['hello']);
+  assert.equal(await spent(), 0, '"claim this" is all of it, by whoever paid last');
+});
+
+test('a claim is sent on as a report', async () => {
+  await talk(['taxi 250 claim from Acme'], ['hotel 1200 claim from Acme'], ['lunch 90']);
+  const [claims] = await app.say(user, 'claims');
+  const [file] = await app.tap(user, claims.buttons.find(b => b.title === '📄 Acme').id);
+  assert.match(file.document.filename, /^expenses-to-claim-from-acme-all-time\.pdf$/);
+  assert.match(file.text, /For Acme: 2 expenses, R 1,450\.00 open/);
+  const [xlsx] = await app.say(user, 'export claim acme');
+  assert.match(xlsx.document.filename, /^expenses-to-claim-from-acme-all-time\.xlsx$/);
+  await talk(['report claim Thandi', 'Nothing is open with Thandi. I have claims for *Acme*']);
+  for (const name of ['A', 'B', 'C']) await app.say(user, `parking 20 claim from Khanya Consulting Group ${name}`);
+  assert.deepEqual((await app.say(user, 'claims'))[0].buttons.map(b => b.title), ['📄 Acme', '📄 Khanya Consulting'], 'titles must differ');
+});
+
+test('a slip with a caption is claimed or divided at once', async () => {
+  const items = [{ name: 'Milk', quantity: 1, unit_price: 650, total: 650 }, { name: 'BARBIE DOLL', quantity: 1, unit_price: 200, total: 200 }];
+  const send = async (caption, total = 850) => (await app.photo(user, slip({ date: day(0), total, items }), { caption }))[0].text;
+  assert.match(await send('claim from Acme'), /\*Acme\* pays back all of it/);
+  assert.match(await send('the doll was a gift', 851), /Groceries: \*R 651\.00\*\n🎁 Gifts & giving: \*R 200\.00\*/);
+  assert.match(await send('100 of it was for work', 852), /Groceries \(for work\): \*R 100\.00\*/);
+  assert.match(await send('move the wine to gifts', 853), /can't find "wine" on this slip/);
+  assert.match(await send('claim 9999 from Acme', 854), /\*Checkers\*: \*R 854\.00\*[^]*(?:more|than)/);
+  assert.equal(await app.prisma.receipt.count({ where: { userId: user.id } }), 7);
+});
+
+// ── Dividing ─────────────────────────────────────────────────────────────────
+
+test('part of an expense goes to another category', async () => {
+  await talk(
+    ['checkers 850'], ['200 of that was gifts', 'divided:\n🛒 Groceries: *R 650.00*\n🎁 Gifts & giving: *R 200.00*'],
+    ['undo', 'Together again.\n🛒 *Checkers*: R 850.00'],
+    ['move 200 to gifts'], ['100 of it was for work', 'Groceries: *R 550.00*\n🛒 Groceries (for work): *R 100.00*'],
+    ['300 of that was unicorns', `I don't have a category called "unicorns"`],
+  );
+  assert.deepEqual((await entries()).map(e => [e[1], e[2]]).sort(), [[100, 'groceries'], [200, 'gifts'], [550, 'groceries']]);
+  await talk(['spar 400'], ['400 of that was gifts', '✏️ *Updated*', 'Gifts & giving'], ['[Edit]']);
+  await talk(['makro 900'], ['[Category]'], ['150 gifts', 'Groceries: *R 750.00*\n🎁 Gifts & giving: *R 150.00*']);
+});
+
+test('one message says it all', async () => {
+  await talk(['yesterday checkers 900 of which 200 gifts and 100 pets', '*Checkers*, R 900.00 (Yesterday) divided', '*R 600.00*', '*R 200.00*', 'Pets: *R 100.00*']);
+  assert.equal((await entries()).length, 3);
+  await talk(['undo', 'Removed 3 entries, R 900.00 in total']);
+  await talk(['makro 1200, 300 of it was for work', 'Groceries: *R 900.00*\n🛒 Groceries (for work): *R 300.00*']);
+});
+
+test('a line of the slip, by its name', async () => {
+  const items = [{ name: 'Milk 2L', quantity: 1, unit_price: 650, total: 650 }, { name: 'BARBIE DOLL 30CM', quantity: 1, unit_price: 200, total: 200 }];
+  await app.photo(user, slip({ date: day(0), total: 850, items }));
+  await talk(
+    ['the doll was a gift', '🎁 Gifts & giving: *R 200.00*'], ['undo', 'Together again'],
+    ['move the wine to gifts', `I can't find "wine" on that slip`, '*150 of that was gifts & giving*'],
+    ['move the milk and the doll to gifts', '✏️ *Updated*', 'Gifts & giving'],
+    ['lunch 120'], ['the lunch was for work', '💼 Business'],
+  );
+});
+
+test('undo of a split brings back what it cost', async () => {
+  await talk(['pizza 300'], ['split with Sam and Alex'], ['summary', 'Spent: *R 100.00*']);
+  await talk(['split with Alex'], ['undo', 'Nobody owes you for it']);
+  assert.equal(await spent(), 300, 'the pizza is all theirs again');
+  await talk(['split 90 lunch with Sam', 'Sam owes you *R 45.00*'], ['undo', 'Removed: 🍽️ *Lunch*']);
+  assert.equal(await spent(), 300);
+});
+
+// ── Budgets ──────────────────────────────────────────────────────────────────
+
+test('budgets in everyday words', async () => {
+  await talk(
+    ['my budget is 15000', '*Total spending*', 'R 15,000'],
+    ['budget groceries 500 a week', 'of R 2,167', 'Budgets run by the month, so I turned R 500 a week into this'],
+    ['budget 5000 for december', 'R 5,000', 'It holds for every month'],
+    ['budget entertainment 0', 'send *remove budget entertainment*'],
+  );
+});

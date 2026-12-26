@@ -1,0 +1,139 @@
+// Chat about money between people: splitting a bill, lending, and what an
+// employer, client or medical aid pays back.
+
+import prisma from '../db.js';
+import { matchCategory, extractAmount, parseQuickAdd } from './quickAdd.js';
+import { formatDay } from '../utils/dates.js';
+import { round2 } from '../utils/money.js';
+import { moveThroughMain } from '../services/accounts.js';
+import { setSession } from '../services/conversationState.js';
+import { addDebt, openDebts, settleDebt } from '../services/debts.js';
+import { accountNote, saveEntries } from './entries.js';
+import { clean, money, plural } from './messages.js';
+
+// One or two names, or "my brother", "the bank", "my mom's friend".
+export const NAME = "[\\p{L}][\\p{L}'-]*";
+const PERSON = `((?:my|the|our)\\s+${NAME}(?:\\s${NAME})?|${NAME}(?:\\s${NAME})?)`;
+const NOT_A_PERSON = /^(?:me|us|i|we|you|a|an|it|him|her|them|some|money|rent|cash|for|back)\b|^(?:my|the|our)(?:\s+(?:money|rent|cash|bill|rest|car))?$/i;
+const SUM = '(\\S*\\d\\S*(?:\\s\\d{3})*)';
+
+async function owed(ctx) {
+  const people = await openDebts(ctx.user);
+  if (!people.length) return ctx.reply('🤝 Nobody owes anybody. Reply *split with Sam* to an expense, or send *lent Sam 200*.');
+  const line = p => (p.amount > 0 ? `• *${p.person}* owes you ${money(ctx, p.amount)}` : p.amount < 0 ? `• You owe *${p.person}* ${money(ctx, -p.amount)}` : `• You and *${p.person}* are even`);
+  const net = round2(people.reduce((n, p) => n + p.amount, 0));
+  return ctx.reply(`🤝 *Who owes what*\n\n${people.map(line).join('\n')}\n\n${net >= 0 ? `Together you get back ${money(ctx, net)}` : `Together you still owe ${money(ctx, -net)}`}\n_Send *settle ${people[0].person}* once it is paid._`);
+}
+
+/** What an employer, client or medical aid still has to pay back. */
+async function claims(ctx) {
+  const people = (await openDebts(ctx.user))
+    .map(p => ({ ...p, open: p.entries.filter(e => e.isClaim) })).filter(p => p.open.length)
+    .map(p => ({ ...p, sum: round2(p.open.reduce((n, e) => n + e.amount, 0)), since: p.open.map(e => e.day).sort()[0] }))
+    .sort((a, b) => b.sum - a.sum);
+  if (!people.length) return ctx.reply('🧾 Nothing to claim back. When an employer, client or medical aid pays for something, reply *claim from Acme* to it. It then no longer counts as your spending.');
+  return ctx.reply([
+    `🧾 *Still to be paid back: ${money(ctx, people.reduce((n, p) => n + p.sum, 0))}*`,
+    people.map(p => `• *${p.person}*: ${money(ctx, p.sum)} for ${plural(p.open.length, 'expense')}, since ${formatDay(p.since, { today: ctx.today })}`).join('\n'),
+    `_Send *${people[0].person} paid* once the money is in._`,
+  ].join('\n\n'), people.map(p => ({ id: `cmd:report claim ${p.person}`, title: `📄 ${p.person}`.slice(0, 20).trim() }))
+    .filter((button, i, all) => all.findIndex(b => b.title === button.title) === i).slice(0, 3));
+}
+
+/** @param {{ sign: number, moves?: boolean }} how - sign 1: they owe me. `moves`: the money changed hands just now. */
+async function debt(ctx, person, text, { sign, moves = false }) {
+  const amount = extractAmount(text);
+  if (!amount || !person || NOT_A_PERSON.test(person)) return false;
+  const note = clean(amount.rest).replace(/^for\s+/i, '');
+  const created = await addDebt(ctx.user, { person, amount: sign * amount.amount, note });
+  const transfer = moves ? await moveThroughMain(ctx.user, -sign * amount.amount, `${sign > 0 ? 'Lent to' : 'Borrowed from'} ${created.person}`) : null;
+  await ctx.done('debt', { id: created.id, transfer: transfer?.id });
+  const total = (await openDebts(ctx.user)).find(p => p.person.toLowerCase() === created.person.toLowerCase())?.amount || 0;
+  const balances = await accountNote(ctx.user, [transfer?.fromId, transfer?.toId]);
+  return ctx.reply(`🤝 Noted${note ? `: ${note}` : ''}. ${total > 0 ? `${created.person} owes you *${money(ctx, total)}*.` : total < 0 ? `You owe ${created.person} *${money(ctx, -total)}*.` : `You and ${created.person} are even.`}${balances ? `\n\n${balances}` : ''}`);
+}
+
+/**
+ * @param {number} direction - 1: they paid me, so it only settles what they owe me.
+ *   -1: I paid them, so it only settles what I owe them. 0: "settle Sam", either way.
+ */
+async function settle(ctx, person, text = '', direction = 0) {
+  // "paid Sam 300 for the tyres" buys something from Sam, whatever is open with him.
+  if (direction && /\bfor\b/i.test(text)) return false;
+  // "gave Lerato her 300": the last word is not part of the name.
+  const name = clean(person).replace(/\s+(?:his|her|their|the|my|back)$/i, '');
+  const open = (await openDebts(ctx.user)).find(p => p.person.toLowerCase() === name.replace(/^(?:my|the|our)\s+/i, '').toLowerCase() || p.person.toLowerCase() === name.toLowerCase());
+  if (!open || (direction && Math.sign(open.amount) !== direction)) return false;
+  const result = await settleDebt(ctx.user, open.person, extractAmount(text)?.amount);
+  await ctx.done('settle', { person: result.person, ids: result.ids, added: result.added, transfer: result.transfer?.id });
+  const balances = await accountNote(ctx.user, [result.transfer?.fromId, result.transfer?.toId]);
+  return ctx.reply([
+    result.left ? `✅ Noted ${money(ctx, result.settled)}. Still open with ${result.person}: ${money(ctx, result.left)}.` : `✅ All settled with ${result.person} (${money(ctx, result.settled)}).`,
+    balances,
+  ].filter(Boolean).join('\n\n'));
+}
+
+/** "Sam paid for lunch 150" could be read two ways, so it shows how to say it. */
+function paidForMe(ctx, person, text) {
+  if (NOT_A_PERSON.test(person)) return false;
+  const amount = extractAmount(text);
+  const what = clean(amount ? amount.rest : text);
+  const name = person.charAt(0).toUpperCase() + person.slice(1);
+  return ctx.reply(`🤝 If ${name} paid for you, send *I owe ${name} ${amount ? amount.amount : '150'}${what ? ` for ${what}` : ''}*.\nIf it was your own money, just send *${what || 'lunch'} ${amount ? amount.amount : '150'}*.`);
+}
+
+// ── Splitting a new expense ──────────────────────────────────────────────────
+
+/** The one expense in "split 300 pizza with Sam". */
+function sharedExpense(ctx, what) {
+  const parsed = parseQuickAdd(what.replace(/\b(?:the\s+)?bill\b/i, ' '), ctx);
+  if (!parsed || parsed.length !== 1) return null;
+  const [entry] = parsed;
+  entry.merchant ||= 'Shared expense';
+  return entry;
+}
+
+async function splitNew(ctx, what, names) {
+  // "with 2 housemates": a head count, the names come after.
+  const others = names.match(/^(\d{1,2})\s+(?:other\s+)?\p{L}+$/u);
+  if (others) return splitWays(ctx, what, Number(others[1]) + 1);
+  const first = sharedExpense(ctx, what);
+  if (!first) return false;
+  const people = names.replace(/\s+for\s+(.+)$/i, (_, note) => { first.merchant = first.merchant === 'Shared expense' ? note.charAt(0).toUpperCase() + note.slice(1) : first.merchant; return ''; })
+    .split(/\s*(?:,|&|\+|\band\b)\s*/i).map(clean).filter(Boolean);
+  first.category ||= matchCategory(first.merchant, ctx.custom);
+  return saveEntries(ctx, [first], { people });
+}
+
+/** "split 300 3 ways": save it, then ask who the others are. */
+async function splitWays(ctx, what, ways) {
+  const first = ways >= 2 && ways <= 50 ? sharedExpense(ctx, what) : null;
+  if (!first) return false;
+  await saveEntries(ctx, [first]);
+  const saved = await prisma.receipt.findFirst({ where: { userId: ctx.user.id }, orderBy: { createdAt: 'desc' } });
+  await setSession(ctx.user.phone, 'split', { id: saved.id, ways });
+  return ctx.reply(`🤝 Split ${ways} ways, so ${money(ctx, round2(saved.homeTotal / ways))} each. Who with? Send the names, like *Sam and Alex*.`);
+}
+
+// ── The list ─────────────────────────────────────────────────────────────────
+
+const people = (pattern, handler) => [new RegExp(`^${pattern}$`, 'iu'), handler];
+
+export const PEOPLE_COMMANDS = [
+  [/^(?:owed|debts?|ious?|who owes(?: me| what)?|(?:what|how much) do i owe(?: \S+){0,3}|(?:how much |what )?(?:does|do) \S+(?: \S+)? owe (?:me|us)|do i owe(?: \S+){0,3})\??$/i, owed],
+  [/^(?:(?:show\s+)?(?:my\s+|open\s+)*(?:claims?|reimbursements?)|what can i claim(?: back)?|who pays? me back)\??$/i, claims],
+  people(`(?:i\\s+)?(?:lent|loaned|borrowed out)\\s+${PERSON}\\s+(.*\\d.*)`, (ctx, m) => debt(ctx, m[1], m[2], { sign: 1, moves: true })),
+  people(`(?:i\\s+)?(?:lent|loaned)\\s+${SUM}\\s+to\\s+${PERSON}(?:\\s+(for\\s.+))?`, (ctx, m) => debt(ctx, m[2], `${m[1]} ${m[3] || ''}`, { sign: 1, moves: true })),
+  people(`${PERSON}\\s+owes\\s+me\\s+(.+)`, (ctx, m) => debt(ctx, m[1], m[2], { sign: 1 })),
+  people(`(?:i\\s+)?borrowed\\s+${SUM}\\s+from\\s+${PERSON}(?:\\s+(for\\s.+))?`, (ctx, m) => debt(ctx, m[2], `${m[1]} ${m[3] || ''}`, { sign: -1, moves: true })),
+  people(`i\\s+(?:still\\s+)?owe\\s+${SUM}\\s+to\\s+${PERSON}(?:\\s+(for\\s.+))?`, (ctx, m) => debt(ctx, m[2], `${m[1]} ${m[3] || ''}`, { sign: -1 })),
+  people(`i\\s+(?:still\\s+)?owe\\s+${PERSON}\\s+(.+)`, (ctx, m) => debt(ctx, m[1], m[2], { sign: -1 })),
+  people(`(?:settle|settled)(?:\\s+(?:up\\s+)?(?:with\\s+)?)${PERSON}(?:\\s+(.*\\d.*))?`, async (ctx, m) => (await settle(ctx, m[1], m[2])) || ctx.reply(`There is nothing open with ${m[1]}. Send *owed* to see the list.`)),
+  people(`${PERSON}\\s+paid\\s+for\\s+(.*\\d.*)`, (ctx, m) => paidForMe(ctx, m[1], m[2])),
+  people(`${PERSON}\\s+(?:has\\s+)?(?:paid|repaid|returned|gave|sent|refunded|reimbursed)(?:\\s+(?:me|it|this))?(?:\\s+back)?(?:\\s+the)?(?:\\s+(.*\\d.*?))?(?:\\s+back)?`, (ctx, m) => settle(ctx, m[1], m[2], 1)),
+  people(`(?:i\\s+)?got\\s+(?:my\\s+|the\\s+)?(.*\\d.*?)\\s+back\\s+from\\s+${PERSON}`, (ctx, m) => settle(ctx, m[2], m[1], 1)),
+  people(`(?:i\\s+)?(?:paid|repaid|gave)(?:\\s+back)?\\s+${PERSON}(?:\\s+back)?(?:\\s+(?:his|her|their|the))?(?:\\s+(.*\\d.*))?`, (ctx, m) => settle(ctx, m[1].replace(/\s+back$/i, ''), m[2], -1)),
+  [/^(?:we\s+)?(?:split|shared?)\s+(.*\d.*?)\s+(\d{1,2})\s*ways?$/i, (ctx, m) => splitWays(ctx, m[1], Number(m[2]))],
+  [/^(?:we\s+)?(?:split|shared?)\s+(.*\d.*?)\s+(?:with|between me and|between)\s+(.+)$/i, (ctx, m) => (/^\d{1,2}\s*ways?$/i.test(m[1]) ? false : splitNew(ctx, m[1], m[2]))],
+  [/^(.*\d.*?)\s+split\s+with\s+(.+)$/i, (ctx, m) => splitNew(ctx, m[1], m[2])],
+];

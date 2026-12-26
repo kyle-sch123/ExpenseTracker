@@ -19,7 +19,7 @@ import {
 import { buildWhere, byDay, loadEntries, overview, paidBackOf, priceHistory, upcomingJson } from '../services/analytics.js';
 import { budgetStatus, removeBudget, setBudget } from '../services/budgets.js';
 import { addCategory, listCategories, removeCategory } from '../services/categories.js';
-import { addDebt, claimEntry, deleteDebt, dropShares, openDebts, settleDebt, splitEntry } from '../services/debts.js';
+import { addDebt, claimEntry, deleteDebt, dropShares, knownPeople, openDebts, settleDebt, splitEntry } from '../services/debts.js';
 import {
   changeCurrency, checkRoom, createEntry, deleteBatch, deleteEntry, ownEntry, resolveReview, updateEntry, visibleTo,
 } from '../services/expenses.js';
@@ -326,11 +326,14 @@ router.post('/receipts/:id/claim', route(async req => {
 }));
 router.delete('/receipts/:id/claim', route(async req => {
   const { id } = await ownEntry(req.user, req.params.id);
-  if (!await dropShares(req.user, id, { isClaim: true })) throw new UserError('Nobody still has to pay this back.', { status: 404, code: 'NOT_FOUND' });
+  if (!(await dropShares(req.user, id, { isClaim: true })).length) throw new UserError('Nobody still has to pay this back.', { status: 404, code: 'NOT_FOUND' });
   return withDebts(req, id);
 }));
 
-router.delete('/batches/:id', route(async req => ({ removed: (await deleteBatch(req.user, req.params.id)).length })));
+router.delete('/batches/:id', route(async req => {
+  const { entries, moved } = await deleteBatch(req.user, req.params.id);
+  return { removed: entries.length, moved };
+}));
 
 // ── Budgets ──────────────────────────────────────────────────────────────────
 
@@ -428,8 +431,9 @@ router.post('/goals/:id/entries', route(async req => {
 router.get('/debts', route(async req => ({
   people: (await openDebts(req.user)).map(p => ({
     person: p.person, amount: p.amount, claims: p.claims,
-    entries: p.entries.map(({ id, amount, note, receiptId, isClaim, createdAt }) => ({ id, amount, note, receiptId, isClaim, date: toYmd(createdAt) })),
+    entries: p.entries.map(({ id, amount, note, receiptId, isClaim, day }) => ({ id, amount, note, receiptId, isClaim, date: day })),
   })),
+  names: await knownPeople(req.user),
 })));
 router.post('/debts', route(async (req, res) => {
   const { person, amount, note } = req.body || {};

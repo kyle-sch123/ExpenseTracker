@@ -2,6 +2,7 @@
 // them, and how to reply.
 
 import prisma from '../db.js';
+import { ownAccounts } from '../services/accounts.js';
 import { customCategories } from '../services/categories.js';
 import { setSession } from '../services/conversationState.js';
 import { claimNotices, releaseNotices } from '../services/notifications.js';
@@ -16,13 +17,15 @@ const MAX_BODY = 1024; // for messages with buttons
  */
 export async function createContext(user, message = {}) {
   const sentAt = message.timestamp ? new Date(Number(message.timestamp) * 1000) : new Date();
+  const [custom, accounts] = await Promise.all([customCategories(user.id), ownAccounts(user)]);
   const ctx = {
     user,
     messageId: message.id || null,
     replyTo: message.context?.id || null,
     // The day the message was sent. WhatsApp can deliver hours later.
     today: todayIn(user.timezone, sentAt),
-    custom: await customCategories(user.id),
+    custom,
+    accounts, // to know them by name; services/accounts.js has what is in them now
     prefix: null, // e.g. what we heard in a voice note
     said: null, // the typed message being answered
     replied: false,

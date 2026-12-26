@@ -2,6 +2,7 @@
 // client or medical aid pays back.
 
 import prisma from '../db.js';
+import { todayIn, toYmd } from '../utils/dates.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import { moveThroughMain } from './accounts.js';
@@ -93,25 +94,31 @@ export function readClaim(user, { person, amount }, most) {
   return { person: name, amount: value };
 }
 
-/** Someone else pays an expense back: an employer, a client, the medical aid. Claiming again replaces an open claim. */
+/**
+ * Someone else pays an expense back: an employer, a client, the medical aid.
+ * Claiming again replaces an open claim, which comes back as `replaced`.
+ */
 export async function claimEntry(user, entry, claim) {
   if (!entry.homeTotal) throw new UserError(NO_RATE);
-  const replaced = { userId: user.id, receiptId: entry.id, isClaim: true, settledAt: null };
-  const others = await prisma.debt.findMany({ where: { receiptId: entry.id, NOT: { isClaim: true, settledAt: null } } });
-  const { person, amount } = readClaim(user, claim, entry.type === 'expense' ? round2(entry.homeTotal - add(others)) : 0);
+  const all = await prisma.debt.findMany({ where: { receiptId: entry.id } });
+  const isOpenClaim = d => d.isClaim && !d.settledAt;
+  const { person, amount } = readClaim(user, claim, entry.type === 'expense' ? round2(entry.homeTotal - add(all.filter(d => !isOpenClaim(d)))) : 0);
+  const earlier = all.find(isOpenClaim);
   await prisma.$transaction([
-    prisma.debt.deleteMany({ where: replaced }),
+    prisma.debt.deleteMany({ where: { userId: user.id, receiptId: entry.id, isClaim: true, settledAt: null } }),
     prisma.debt.create({ data: { userId: user.id, receiptId: entry.id, isClaim: true, person, amount, note: entry.merchant } }),
   ]);
   await countShares([entry.id]);
-  return { person, amount };
+  return { person, amount, replaced: earlier ? { person: earlier.person, amount: earlier.amount } : null };
 }
 
 /** Take back an open claim, or the open shares of a split. Returns how many there were. */
 export async function dropShares(user, receiptId, { isClaim }) {
-  const { count } = await prisma.debt.deleteMany({ where: { userId: user.id, receiptId: String(receiptId), isClaim, settledAt: null } });
-  if (count) await countShares([String(receiptId)]);
-  return count;
+  const where = { userId: user.id, receiptId: String(receiptId), isClaim, settledAt: null };
+  const dropped = await prisma.debt.findMany({ where });
+  await prisma.debt.deleteMany({ where });
+  if (dropped.length) await countShares([String(receiptId)]);
+  return dropped.map(({ person, amount }) => ({ person, amount }));
 }
 
 /** Who paid something back most recently, for "claim this" without a name. */
@@ -133,15 +140,24 @@ export async function rescaleDebts(user, entry, before) {
 }
 
 /** Open balance per person, largest first. */
+/** Everyone they ever shared something with, the latest first. To suggest names. */
+export async function knownPeople(user) {
+  const rows = await prisma.debt.findMany({ where: { userId: user.id }, orderBy: { createdAt: 'desc' }, select: { person: true }, take: 500 });
+  const names = new Map();
+  for (const { person } of rows) if (!names.has(person.toLowerCase())) names.set(person.toLowerCase(), person);
+  return [...names.values()].slice(0, 30);
+}
+
 export async function openDebts(user) {
-  const rows = await prisma.debt.findMany({ where: { userId: user.id, settledAt: null }, orderBy: { createdAt: 'desc' } });
+  const rows = await prisma.debt.findMany({ where: { userId: user.id, settledAt: null }, orderBy: { createdAt: 'desc' }, include: { receipt: { select: { date: true } } } });
   const people = new Map();
   for (const row of rows) {
     const key = row.person.toLowerCase();
     const person = people.get(key) || { person: row.person, amount: 0, claims: 0, entries: [] };
     person.amount = round2(person.amount + row.amount);
     if (row.isClaim) person.claims++;
-    person.entries.push(row);
+    const { receipt, ...debt } = row;
+    person.entries.push({ ...debt, day: receipt ? toYmd(receipt.date) : todayIn(user.timezone, row.createdAt) });
     people.set(key, person);
   }
   return [...people.values()].sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));

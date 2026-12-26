@@ -104,6 +104,42 @@ test('splits', () => {
   assert.deepEqual(read('split it with sam, thandi & jo'), { action: 'split', people: ['sam', 'thandi', 'jo'] });
 });
 
+test('who pays it back', () => {
+  const claims = {
+    'claim from Acme': { person: 'Acme' }, 'claim this back from my medical aid': { person: 'medical aid' }, 'claim it': { person: null },
+    'claim 800 from Discovery': { person: 'Discovery', amount: 800 }, 'claim R1 200 back from Acme': { person: 'Acme', amount: 1200 },
+    'bill to the client': { person: 'client' }, 'charge this to Khanya Consulting': { person: 'Khanya Consulting' }, 'expense this': { person: null },
+    'Acme pays this back': { person: 'Acme' }, 'work will refund 300 of it': { person: 'work', amount: 300 }, 'Acme will pay me back 500': { person: 'Acme', amount: 500 },
+    'they will reimburse this': { person: null }, billable: { person: null },
+    'not a claim': { drop: true }, 'remove the claim': { drop: true }, "don't claim this": { drop: true },
+  };
+  for (const [text, want] of Object.entries(claims)) assert.deepEqual(read(text), { action: 'claim', ...want }, text);
+  for (const text of ['claims', 'claim expert 500', 'Acme will not pay this back', 'who pays this back', 'nobody will cover this', 'i will pay it back', 'insurance claim 500', 'bill gym 500']) {
+    assert.notEqual(read(text)?.action, 'claim', text);
+  }
+});
+
+test('part of it, or one line of the slip', () => {
+  const parts = {
+    '200 of that was gifts': { amount: 200, category: 'gifts' }, 'R200 of it was for the dogs': { amount: 200, category: 'pets' },
+    '1 200 of this is for work': { amount: 1200, isBusiness: true }, 'move 200 to gifts': { amount: 200, category: 'gifts' },
+    'the doll was a gift': { item: 'doll', category: 'gifts' }, 'move the wine to gifts': { item: 'wine', category: 'gifts' },
+    'the lunch was for work': { item: 'lunch', isBusiness: true },
+  };
+  for (const [text, want] of Object.entries(parts)) assert.deepEqual(read(text), { action: 'divide', ...want }, text);
+  assert.deepEqual(read('200 of that was unicorns'), { action: 'unknown-category', name: 'unicorns' });
+  for (const text of ['the category was groceries', 'the weather was nice', 'move it to gifts', '2 of the 3 were free']) assert.notEqual(read(text)?.action, 'divide', text);
+});
+
+test('which account it came from', () => {
+  const accounts = [{ id: 'a', name: 'FNB' }, { id: 'b', name: 'Savings' }];
+  for (const [text, want] of Object.entries({
+    'from savings': { accountId: 'b' }, 'that was from my fnb account': { accountId: 'a' }, 'paid with fnb': { accountId: 'a' }, 'it was 300 from fnb': { accountId: 'a', total: 300 },
+  })) assert.deepEqual(patchOf(text, { accounts }), want, text);
+  assert.deepEqual(patchOf('from savings'), { merchant: 'Savings' });
+  assert.equal(read('paid savings', { accounts }), null, 'that is where it went');
+});
+
 test('repeats', () => {
   assert.deepEqual(read('monthly'), { action: 'repeat', recurring: { frequency: 'monthly', day: null } });
   assert.deepEqual(read('every month on the 5th').recurring, { frequency: 'monthly', day: 5 });

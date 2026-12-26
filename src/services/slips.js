@@ -8,6 +8,7 @@ import { fileTypeOf } from '../utils/fileType.js';
 import { round2 } from '../utils/money.js';
 import { VAT_RATE } from '../config/tax.js';
 import { parseCorrection } from '../bot/corrections.js';
+import { ownAccounts } from './accounts.js';
 import { customCategories } from './categories.js';
 import { createEntry } from './expenses.js';
 import { extractReceipt, extractStatement } from './gemini.js';
@@ -58,11 +59,14 @@ function findProblems(data, total) {
   return problems;
 }
 
-/** A caption may say more: "for work", "#durban", "split with Sam", "lunch with client". */
+/**
+ * A caption may say more: "for work", "#durban", "lunch with client". What it asks to
+ * be done, such as "split with Sam" or "claim from Acme", is for the chat (`ask`).
+ */
 function readCaption(caption, context) {
   if (!caption) return {};
   const read = parseCorrection(caption, { ...context, replying: true });
-  if (read?.action === 'split') return { split: read };
+  if (['split', 'claim', 'divide'].includes(read?.action)) return { ask: read };
   if (read?.action === 'patch') {
     const { total, addTags, ...rest } = read.patch;
     return { fields: { ...rest, ...(addTags && { tags: addTags }) } };
@@ -85,7 +89,7 @@ export async function processSlip(user, { buffer, caption, source = 'photo', tod
   const same = await prisma.receipt.findFirst({ where: { userId: user.id, fileHash }, include: { items: true }, orderBy: { createdAt: 'desc' } });
   if (same) return { kind: 'same-file', entry: same };
 
-  const custom = await customCategories(user.id);
+  const [custom, accounts] = await Promise.all([customCategories(user.id), ownAccounts(user)]);
   const base64 = buffer.toString('base64');
   const uploading = saveFile(buffer, mimeType).catch(err => {
     console.warn('[Slips] The file was not stored:', err.message);
@@ -116,7 +120,7 @@ export async function processSlip(user, { buffer, caption, source = 'photo', tod
   const total = Math.abs(Number(data.total) || 0) * (data.is_refund ? -1 : 1);
   const checked = checkDate(data.date, today);
   const vatNumber = String(data.vat_number || '').replace(/\D/g, '');
-  const said = readCaption(caption, { today, custom });
+  const said = readCaption(caption, { today, custom, accounts });
   const returnBy = data.return_days > 0 && data.return_days <= 365 ? addDays(checked.date, data.return_days) : null;
 
   const result = await createEntry(user, {
@@ -147,5 +151,5 @@ export async function processSlip(user, { buffer, caption, source = 'photo', tod
     ...(said.fields?.category && { categoryIsExplicit: true }),
   }, { source, today, findDuplicates: hasTotal });
   if (!hasTotal) return { kind: 'unread', entry: result.entry, reason: 'no-total' };
-  return { kind: 'entry', ...result, split: said.split };
+  return { kind: 'entry', ...result, ask: said.ask };
 }

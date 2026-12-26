@@ -2,35 +2,39 @@
 // leaves a note on how to reverse it (ctx.done). Without a note we ask first,
 // because guessing could delete something that was right.
 
-import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney } from '../utils/money.js';
 import { toYmd } from '../utils/dates.js';
 import { removeBudget, setBudget } from '../services/budgets.js';
-import { deleteDebt, reopenDebts } from '../services/debts.js';
-import { deleteBatch, deleteEntry, latestEntry, updateEntry } from '../services/expenses.js';
+import { deleteAccount, deleteTransfer, restoreBalance } from '../services/accounts.js';
+import { claimEntry, deleteDebt, dropShares, reopenDebts } from '../services/debts.js';
+import { deleteBatch, deleteEntry, latestEntry, ownEntry, updateEntry } from '../services/expenses.js';
 import { contribute, deleteGoal } from '../services/goals.js';
+import { joinParts } from '../services/parts.js';
 import { deleteRecurring, restoreRecurring } from '../services/recurring.js';
 import { deleteRule, learnRule } from '../services/rules.js';
 import { deleteTrip } from '../services/trips.js';
-import { entryCard, entryLine } from './messages.js';
+import { accountLine, entryCard, entryLine, plural } from './messages.js';
 
 /** The earlier values of whatever changed, in the form updateEntry() takes. */
 export function restorePatch(before, after) {
   const day = date => (date ? toYmd(date) : null);
   const read = e => ({
     type: e.type, merchant: e.merchant, total: e.total, currency: e.currency, date: day(e.date), category: e.category,
-    paymentMethod: e.paymentMethod, note: e.note, tags: e.tags, tip: e.tip, isBusiness: e.isBusiness, taxCategory: e.taxCategory,
+    paymentMethod: e.paymentMethod, accountId: e.accountId, note: e.note, tags: e.tags, tip: e.tip, isBusiness: e.isBusiness, taxCategory: e.taxCategory,
     warrantyUntil: day(e.warrantyUntil), returnBy: day(e.returnBy), isPrivate: !e.householdId,
   });
   const now = read(after);
   return Object.fromEntries(Object.entries(read(before)).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(now[key])));
 }
 
-export function removedText(ctx, entries) {
-  return entries.length === 1
+/** @param {{ entries: Object[], moved?: number }} removed - as deleteBatch() gives it. Null when there was nothing. */
+export function removedText(ctx, { entries, moved = 0 }) {
+  const moves = moved > 0 && `${moved} ${moved === 1 ? 'transfer' : 'transfers'} between your accounts`;
+  if (!entries.length) return moves ? `🗑️ Removed ${moves}.` : null;
+  return entries.length === 1 && !moves
     ? `🗑️ Removed: ${entryLine(entries[0], ctx.user, ctx.today, ctx.custom)}`
-    : `🗑️ Removed ${entries.length} entries, ${formatMoney(entries.reduce((n, e) => n + e.homeTotal, 0), ctx.user.currency)} in total.`;
+    : `🗑️ Removed ${plural(entries.length, 'entry', 'entries')}, ${formatMoney(entries.reduce((n, e) => n + e.homeTotal, 0), ctx.user.currency)} in total${moves ? `, and ${moves}` : ''}.`;
 }
 
 /** Bills are noted as { id }, plus the earlier row in `before` when the bill already existed. */
@@ -44,11 +48,16 @@ async function reverseBills(user, bills) {
   return lines.join('\n');
 }
 
+/** The money that moved along with an action. Someone may have removed it on the dashboard. */
+async function dropTransfer(user, id) {
+  if (id) await deleteTransfer(user, id).catch(err => { if (err.code !== 'NOT_FOUND') throw err; });
+}
+
 // How to reverse each kind of action. Returns the reply.
 const REVERSE = {
   async entries(ctx, { batchId, bills = [] }) {
     const removed = await deleteBatch(ctx.user, batchId);
-    return [removed.length && removedText(ctx, removed), bills.length && await reverseBills(ctx.user, bills)].filter(Boolean).join('\n') || null;
+    return [removedText(ctx, removed), bills.length && await reverseBills(ctx.user, bills)].filter(Boolean).join('\n') || null;
   },
   async change(ctx, { id, before, rule }) {
     const { user, today, custom } = ctx;
@@ -59,13 +68,36 @@ const REVERSE = {
   },
   bills: (ctx, { bills }) => reverseBills(ctx.user, bills),
   async split(ctx, { id }) {
-    const { count } = await prisma.debt.deleteMany({ where: { userId: ctx.user.id, receiptId: id, settledAt: null } });
-    return count ? '↩️ No longer split. Nobody owes you for it.' : null;
+    return (await dropShares(ctx.user, id, { isClaim: false })).length ? '↩️ No longer split. Nobody owes you for it.' : null;
   },
-  async debt(ctx, { id }) { await deleteDebt(ctx.user, id); return '↩️ Taken off the list.'; },
-  async settle(ctx, { person, ids, added }) {
+  async claim(ctx, { id, before }) {
+    if (before) {
+      const { person, amount } = await claimEntry(ctx.user, await ownEntry(ctx.user, id), before);
+      return `↩️ Back to what it was: ${person} pays back ${formatMoney(amount, ctx.user.currency)}.`;
+    }
+    return (await dropShares(ctx.user, id, { isClaim: true })).length ? '↩️ No longer claimed. It counts as your own spending again.' : null;
+  },
+  async parts(ctx, { id, parts }) {
+    return `↩️ Together again.\n${entryLine(await joinParts(ctx.user, id, parts), ctx.user, ctx.today, ctx.custom)}`;
+  },
+  async balance(ctx, { id, before }) {
+    if (!before) return `↩️ Removed the account ${(await deleteAccount(ctx.user, id)).name}.`;
+    return `↩️ Back as it was.\n${accountLine(await restoreBalance(ctx.user, before), ctx.user.currency)}`;
+  },
+  async transfer(ctx, { id, bills = [] }) {
+    const { amount } = await deleteTransfer(ctx.user, id);
+    await reverseBills(ctx.user, bills);
+    return `↩️ Taken back: ${formatMoney(amount, ctx.user.currency)} did not move.`;
+  },
+  async debt(ctx, { id, transfer }) {
+    await deleteDebt(ctx.user, id);
+    await dropTransfer(ctx.user, transfer);
+    return '↩️ Taken off the list.';
+  },
+  async settle(ctx, { person, ids, added, transfer }) {
     await reopenDebts(ctx.user, ids);
     if (added) await deleteDebt(ctx.user, added);
+    await dropTransfer(ctx.user, transfer);
     return `↩️ Open again with ${person}. Send *owed* to see the list.`;
   },
   async goal(ctx, { id }) { return `↩️ Removed the goal ${(await deleteGoal(ctx.user, id)).name}.`; },
@@ -103,7 +135,7 @@ export async function reverse(ctx, { kind, ...data }, { quiet = false } = {}) {
 export async function undoLast(ctx, note, text) {
   // "Delete that" after a change means the expense, not the change.
   if (note.kind === 'change' && !/^undo/i.test(text)) {
-    await ctx.reply(removedText(ctx, [await deleteEntry(ctx.user, note.id)]));
+    await ctx.reply(removedText(ctx, { entries: [await deleteEntry(ctx.user, note.id)] }));
     return ctx.done('final');
   }
   return reverse(ctx, note);
