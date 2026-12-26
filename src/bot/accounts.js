@@ -9,6 +9,7 @@ import {
   withCards,
 } from '../services/accounts.js';
 import { isBillFor, listRecurring } from '../services/recurring.js';
+import { readPlace } from './corrections.js';
 import { accountNote } from './entries.js';
 import { accountLine, billNote, cardLines, clean, money } from './messages.js';
 import { extractAmount } from './quickAdd.js';
@@ -28,6 +29,23 @@ const named = text => text.replace(/\b(?:fnb|tfsa|rmb)\b/gi, w => w.toUpperCase(
 // "Paid the car loan" mentions a loan, but it is not what one is called.
 const NOT_A_NAME = /^(?:paid|pay|spent|bought|got|gave|sent|took|outstanding|remaining)\b|\d|^(?:\S+\s+){3}\S/i;
 
+/** Whether two short words differ by one letter that is wrong, missing, extra or swapped with the one next to it. */
+function isTypoOf(said, word) {
+  if (said === word || word.length < 5 || Math.abs(said.length - word.length) > 1) return false;
+  let i = 0;
+  while (i < said.length && said[i] === word[i]) i++;
+  const same = (a, b) => said.slice(a) === word.slice(b);
+  return same(i + 1, i + 1) || same(i + 1, i) || same(i, i + 1) || (said[i] === word[i + 1] && said[i + 1] === word[i] && same(i + 2, i + 2));
+}
+
+/** "Savngs": the account or the kind of account that was meant by a word nobody knows. */
+function misspelt(accounts, name) {
+  const key = normalizeMerchant(name);
+  const found = accounts.find(a => isTypoOf(key, normalizeMerchant(a.name)));
+  if (found || !isTypoOf(key, 'savings')) return found || null;
+  return findAccount(accounts, 'savings') || { kind: 'savings', name: 'Savings' };
+}
+
 /**
  * The account someone means. One they do not keep here comes without an `id`.
  * @returns {Object|null} null when it is no account at all, such as "Sam" or "gifts"
@@ -40,7 +58,7 @@ function meant(accounts, text) {
   const found = /^(?:bank|main)$/i.test(name) ? accounts.find(a => a.kind === 'bank') : findAccount(accounts, name);
   if (found) return found;
   const kind = NOT_A_NAME.test(name) ? null : kindNamed(name); // one they do not keep yet
-  return kind ? { kind, name: /^bank$/i.test(name) ? 'Bank account' : named(name) } : null;
+  return kind ? { kind, name: /^bank$/i.test(name) ? 'Bank account' : named(name) } : misspelt(accounts, name);
 }
 
 const isOwed = account => Boolean(accountKind(account.kind).owed);
@@ -60,7 +78,11 @@ export async function showAccounts(ctx, name = '') {
   const accounts = await listAccounts(ctx.user);
   const one = tidy(name) && meant(accounts, name);
   if (tidy(name) ? !one : !accounts.length) return false;
-  if (one && !one.id) return ctx.reply(`I don't know what is there yet. Send *balance ${one.name.toLowerCase()} 5000* with the right amount, and I keep track of it.`);
+  if (one && !one.id) {
+    return ctx.reply(one.kind === 'cash'
+      ? '💵 I have not been counting your cash yet. Send *balance cash 350* with what is in your wallet now, and from there I keep count: cash you pay with comes off, and *withdrew 200* adds to it.'
+      : `I don't know what is there yet. Send *balance ${one.name.toLowerCase()} 5000* with the right amount, and I keep track of it.`);
+  }
   const shown = await withCards(one ? [one] : accounts, ctx.today);
   const about = a => {
     const paid = payOff(a, ctx.today);
@@ -155,10 +177,10 @@ const WHY = {
 
 /**
  * Note that money moved. The side that is not named is the main account.
- * @param {{ amount: number, date?: string|null, from?: Object|null, to?: Object|null, purpose?: string }} move
- *   accounts as meant() gives them
+ * @param {{ amount: number, date?: string|null, from?: Object|null, to?: Object|null, purpose?: string, note?: string }} move
+ *   accounts as meant() gives them; `note`: how the amount was chosen
  */
-async function record(ctx, accounts, { amount, date, from, to, purpose }) {
+async function record(ctx, accounts, { amount, date, from, to, purpose, note }) {
   const main = accounts.find(a => a.isMain) || null;
   const isCash = to?.kind === 'cash';
   if (!from && main?.id !== to?.id) from = main;
@@ -181,6 +203,7 @@ async function record(ctx, accounts, { amount, date, from, to, purpose }) {
   const route = [from && `from ${from.name}`, to && `to ${isCash && !to.id ? 'cash' : to.name}`].filter(Boolean).join(' ');
   return ctx.reply([
     `🔁 *${money(ctx, amount)}* ${route}${date && date !== ctx.today ? ` (${formatDay(date, { today: ctx.today })})` : ''}\n${WHY[to?.kind] || WHY.bank}`,
+    note,
     await accountNote(ctx.user, [from?.id, to?.id], date || ctx.today, { inFull: true }),
     billNote(transfer.bill, ctx.today),
     missing && !isCash && `_To follow ${missing.name} too, send *balance ${missing.name.toLowerCase()} 5000* with the right amount._`,
@@ -193,8 +216,20 @@ function take(text, words) {
   return m ? { said: m[1], rest: ` ${text} `.replace(m[0], ' ').trim() } : { said: null, rest: text };
 }
 
-/** "500 to savings", "500 from savings to fnb". False when that is not about accounts: "moved 500 to gifts". */
-export async function moved(ctx, text, { isDeposit = false, onlyKept = false } = {}) {
+/** A place that money was moved to or from, and that is no account, category or kind of account: ask, and save nothing. */
+function askWhere(ctx, place, amount) {
+  const name = named(tidy(place)).slice(0, 40);
+  return ctx.reply(`🤔 I don't know *${name}* as one of your accounts, so I saved nothing.\nIs it an account of yours? Send *balance ${name.toLowerCase()} 5000* with what is in it, and then this again. If you paid somebody, tap below.`, [
+    { id: `log:${name} ${amount}`, title: '💸 I paid it' },
+  ]);
+}
+
+/**
+ * "500 to savings", "500 from savings to fnb". False when that is not about accounts: "moved 500 to gifts".
+ * @param {{ isDeposit?: boolean, onlyKept?: boolean, asks?: boolean }} [options] - asks: the words say that money moved
+ *   between accounts, so a place that is not known is asked about
+ */
+export async function moved(ctx, text, { isDeposit = false, onlyKept = false, asks = false } = {}) {
   const { date, rest } = extractDate(text, ctx.today);
   const amount = readAmount(ctx, rest);
   if (!amount?.amount) return false;
@@ -203,7 +238,9 @@ export async function moved(ctx, text, { isDeposit = false, onlyKept = false } =
   const cash = isDeposit && !source ? accounts.find(a => a.kind === 'cash') : null;
   if (!source && !target && !cash) return false;
   const [from, to] = [source ? meant(accounts, source) : cash, target && meant(accounts, target)];
-  if ((source && !from) || (target && !to) || (onlyKept && !to.id)) return false;
+  const unknown = source && !from ? source : target && !to ? target : null;
+  if (unknown) return asks && tidy(unknown) && !readPlace(unknown, ctx.custom) ? askWhere(ctx, unknown, amount.amount) : false;
+  if (onlyKept && !to.id) return false;
   return record(ctx, accounts, { amount: amount.amount, date, from, to });
 }
 
@@ -273,7 +310,11 @@ export async function payCard(ctx, id, most = Infinity) {
   if (!card.statement && most === Infinity) return ctx.reply(`How much did you pay? Send it like *paid 2000 on ${card.name.toLowerCase()}*.`);
   const amount = Math.min(most, card.statement ? card.statement.left : Math.max(0, -card.current));
   if (!amount) return ctx.reply([`👍 There is nothing to pay on it now.\n${line(ctx, card)}`, ...cardLines(card, ctx)].join('\n   '));
-  return record(ctx, accounts, { amount, to: card });
+  // "In full" can also mean all that is owed, and that is not for me to guess.
+  const more = Math.round((-card.current - amount) * 100) / 100;
+  const note = most !== Infinity || !card.statement ? null
+    : `_I took the ${money(ctx, amount)} that was left on your last statement.${more > 0 ? ` If you paid all you owe on the card, send *paid ${more} on ${card.name.toLowerCase()}* for the other ${money(ctx, more)}.` : ' That is all you owe on it.'}_`;
+  return record(ctx, accounts, { amount, to: card, note });
 }
 
 // ── Buttons ──────────────────────────────────────────────────────────────────
@@ -320,7 +361,7 @@ export const ACCOUNT_COMMANDS = [
   [/^(?:remove|delete|close)\s+(?:the\s+|my\s+)?account\s+(.+)$/i, (ctx, m) => dropAccount(ctx, m[1])],
   [/^(?:remove|delete|close)\s+(?:the\s+|my\s+)?(.+?)\s+account$/i, (ctx, m) => dropAccount(ctx, m[1])],
 
-  [/^(?:i\s+)?(?:just\s+)?(?:moved?|transfer(?:red)?|shift(?:ed)?|sen[dt]|(deposit(?:ed)?))\s+(.*\d.*)$/i, (ctx, m) => moved(ctx, m[2], { isDeposit: Boolean(m[1]) })],
+  [/^(?:i\s+)?(?:just\s+)?(?:moved?|transfer(?:red)?|shift(?:ed)?|sen[dt]|(deposit(?:ed)?))\s+(.*\d.*)$/i, (ctx, m) => moved(ctx, m[2], { isDeposit: Boolean(m[1]), asks: /^(?:i\s+)?(?:just\s+)?(?:mov|shift)/i.test(m[0]) })],
   [/^(?:i\s+)?(?:just\s+)?(?:withdrew|withdraw|drew|took\s+out|(?:cash\s+)?withdrawal(?:\s+of)?|atm)\s+(.*\d.*)$/i, (ctx, m) => withdrew(ctx, m[1])],
   [/^(\S*\d\S*(?:\s\d{3})*)\s+(?:cash\s+)?(?:withdrawal|withdrawn|from\s+(?:the\s+)?atm)(?:\s+(.+))?$/i, (ctx, m) => withdrew(ctx, `${m[1]} ${m[2] || ''}`)],
   [/^(?:i\s+)?(?:take|took)\s+(.*\d.*?\s+(?:out\s+)?(?:of|from)\s+.+)$/i, (ctx, m) => tookOut(ctx, m[1])],

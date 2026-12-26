@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { matchCategory } from '../src/config/categories.js';
 import {
-  parseQuickAdd, extractAmount, extractFrequency, looksLikeQuestion, looksPrivate, firstDueDate, readBillDay,
+  parseQuickAdd, extractAmount, extractFrequency, looksLikeQuestion, looksPrivate, firstDueDate, readBillDay, takeSource,
 } from '../src/bot/quickAdd.js';
 
 const TODAY = '2026-12-26'; // a Saturday
@@ -433,6 +433,128 @@ for (const [message, expected] of PHRASES) {
     });
   });
 }
+
+// [the message, who pays it back, how much of it when not all]
+const PAID_BACK = [
+  ['uber 240 claim from acme', 'Acme'],
+  ['uber 240 acme will pay me back', 'Acme'],
+  ['uber 240, acme pays me back', 'Acme'],
+  ['uber 240 but acme pays me back', 'Acme'],
+  ['uber 240 acme pays', 'Acme'],
+  ['uber 240 the client is paying', 'Client'],
+  ['taxi 90 my work covers it', 'Work'],
+  ['lunch 300 my boss is paying me back', 'Boss'],
+  ['Uber R240 - Acme will refund me', 'Acme'],
+  ['doctor 800 medical aid pays 600 back', 'Medical Aid', 600],
+];
+for (const [message, who, part] of PAID_BACK) {
+  test(`somebody pays it back: "${message}"`, () => {
+    const [entry, ...more] = parse(message);
+    assert.deepEqual([more.length, entry.type, entry.claimFrom, entry.claimAmount], [0, 'expense', who, part]);
+    assert.ok(!/pay|cover|refund|back/i.test(entry.merchant), entry.merchant);
+  });
+}
+
+test('words that look like somebody paying it back are still what was bought', () => {
+  assert.deepEqual(parse('car 450 seat covers').map(e => [e.merchant, e.claimFrom]), [['Car Seat Covers', undefined]]);
+  assert.deepEqual(parse('lunch 120 paid by capitec pay').map(e => [e.paymentMethod, e.claimFrom]), [['Capitec Pay', undefined]]);
+});
+
+// [the message, one payment, every how many months, how many payments when it ends]
+const A_YEAR_IN_PARTS = [
+  ['school fees 18000 a year in 4 parts', 4500, 3],
+  ['school fees 18000 a year in 2 parts', 9000, 6],
+  ['school fees 18000 a year in 3 parts', 6000, 4],
+  ['school fees 18000 per year in 6 payments', 3000, 2],
+  ['school fees 18000 a year in 12 parts', 1500, 1],
+  ['school fees 18000 a year in 10 parts', 1800, 1, 10],
+  ['skoolgeld 18000 a year in 11 instalments', 1636.36, 1, 11],
+];
+for (const [message, amount, interval, remaining] of A_YEAR_IN_PARTS) {
+  test(`a year in parts: "${message}"`, () => {
+    const [entry] = parse(message);
+    assert.deepEqual([entry.amount, entry.recurring.frequency, entry.recurring.interval || 1, entry.recurring.remaining, Boolean(entry.unsure)], [amount, 'monthly', interval, remaining, false]);
+  });
+}
+
+test('a year in a number of parts that fits no rhythm gets a second opinion', () => {
+  assert.equal(parse('school fees 18000 a year in 5 parts')[0].unsure, true);
+});
+
+const ON_TERMS = ['tv 6000 on lay-by 6 months', 'tv 6000 on lay-bye 6 months', 'tv 6000 layby 6 months', 'tv 6000 6 months lay-by', 'tv 6000 on terms 6 months', 'tv 6000 on account over 6 months', 'tv 6000 on credit 6 months', 'tv 6000 over 6 months'];
+for (const message of ON_TERMS) {
+  test(`bought on terms: "${message}"`, () => {
+    const [entry] = parse(message);
+    assert.deepEqual([entry.merchant, entry.amount, entry.recurring.frequency, entry.recurring.remaining, entry.recurring.total], ['Tv', 1000, 'monthly', 6, 6000]);
+  });
+}
+
+test('an amount and a number of months alone is still not a plan for certain', () => {
+  const [entry] = parse('tv 6000 6 months');
+  assert.ok(!entry.recurring || entry.unsure, JSON.stringify(entry));
+});
+
+// [the message, the day of the month]
+const DEBIT_ORDERS = [
+  ['bond 8500 debit order on the 1st', 1], ['bond 8500 comes off on the 1st', 1], ['bond 8500 goes off every 25th', 25],
+  ['insurance 900 debit order 1st of the month', 1], ['gym 450 debietorder op die 3de', 3], ['bond 8500 by debit order on the 31st', 31],
+];
+for (const [message, day] of DEBIT_ORDERS) {
+  test(`a debit order on a day is a monthly bill: "${message}"`, () => {
+    const [entry] = parse(message);
+    assert.deepEqual([entry.recurring.frequency, entry.recurring.day, entry.paymentMethod], ['monthly', day, 'Debit order']);
+    assert.ok(!/debit|off|order/i.test(entry.merchant), entry.merchant);
+  });
+}
+
+test('a debit order without a day, or one that went off already, is an expense', () => {
+  for (const message of ['bond 8500 debit order', 'bond 8500 went off yesterday', 'gym 450 came off on the 1st']) {
+    const [entry] = parse(message);
+    assert.deepEqual([entry.recurring, entry.paymentMethod, /off/i.test(entry.merchant)], [undefined, 'Debit order', false], message);
+  }
+  assert.equal(parse('gym 450 came off on the 1st')[0].date, '2026-12-01');
+});
+
+test('the end of a month is a day to pay by, and no part of the name', () => {
+  const due = message => { const [e] = parseQuickAdd(message, { today: TODAY, asBill: true, once: true }); return [e.merchant, e.recurring.date]; };
+  assert.deepEqual(due('sars 12000 by end of feb'), ['SARS', '2027-02-28']);
+  assert.deepEqual(due('sars 12000 end feb'), ['SARS', '2027-02-28']);
+  assert.deepEqual(due('sars 12000 by the end of the month'), ['SARS', '2026-12-31']);
+  assert.deepEqual(due('sars 12000 by month end'), ['SARS', '2026-12-31']);
+  assert.deepEqual(due('sars 12000 end of next month'), ['SARS', '2027-01-31']);
+  assert.deepEqual(due('sars 12000 einde van die maand'), ['SARS', '2026-12-31']);
+});
+
+test('money from an account they do not keep here leaves the bank alone', () => {
+  const bank = [{ id: 'a', name: 'Bank account', kind: 'bank' }];
+  const savings = [...bank, { id: 'b', name: 'Savings', kind: 'savings' }];
+  const from = (text, accounts) => { const { rest, ...found } = takeSource(text, accounts); return found; };
+  assert.deepEqual(from(' sars 12000 from savings', bank), { accountId: null, unkept: 'savings' });
+  assert.deepEqual(from(' sars 12000 from savings', savings), { accountId: 'b' });
+  assert.deepEqual(from(' sars 12000 from my credit card', bank), { paymentMethod: 'Credit card', unkept: 'credit card' });
+  assert.deepEqual(from(' sars 12000 out of my cash', bank), { paymentMethod: 'Cash', unkept: 'cash' });
+  assert.deepEqual(from(' sars 12000', bank), {});
+  assert.deepEqual(parseQuickAdd('coffee 45 from savings', { today: TODAY, accounts: bank }).map(e => [e.merchant, e.accountId]), [['Coffee', null]]);
+});
+
+test('an invoice that came in is an expense named after who sent it', () => {
+  for (const message of ['invoice 1500 from the plumber', 'paid invoice 1500 plumber']) assert.deepEqual(parse(message).map(e => [e.type, e.merchant, e.amount]), [['expense', 'Plumber', 1500]], message);
+});
+
+const QUESTIONS = [
+  'can we afford a holiday for 15000', 'should we buy a tv for 6000', 'could i get a loan of 5000', 'will i have 2000 left', 'would it cost 500 more',
+  'do we have 300 for petrol', 'is there 500 left', 'are we over 2000 on food', 'have i paid the 450 for gym', 'must i pay 1200 now', 'kan ek 500 spandeer',
+  'what happens if i spend 300', 'when did i pay 450',
+];
+for (const message of QUESTIONS) {
+  test(`a question is no expense: "${message}"`, () => assert.equal(parse(message), null));
+}
+
+test('things that only start like a question are expenses', () => {
+  assert.deepEqual(parse('can of coke 15').map(e => [e.merchant, e.amount]), [['Can of Coke', 15]]);
+  assert.deepEqual(parse('will 500').map(e => [e.merchant, e.amount]), [['Will', 500]]);
+  assert.deepEqual(parse('may rent 8500').map(e => e.amount), [8500]);
+});
 
 const NOT_EXPENSES = [
   'hello', 'thanks!', 'help', 'summary', 'how much did I spend in december?', 'what did I spend on 12 december',

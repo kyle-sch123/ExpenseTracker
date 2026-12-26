@@ -69,8 +69,11 @@ function nextStep({ name, dueDay, statementDay, creditLimit }) {
   return creditLimit ? null : `_Send *${card} limit 20000* to see how much of it is left to use._`;
 }
 
-/** @param {string[]} ids - of the cards to show */
-async function showCards(ctx, ids, { isNew = false } = {}) {
+/**
+ * @param {string[]} ids - of the cards to show
+ * @param {{ isNew?: boolean, undo?: boolean }} [options] - undo: the card was added just now, so it can be taken away again
+ */
+async function showCards(ctx, ids, { isNew = false, undo = false } = {}) {
   const { user, today } = ctx;
   const cards = await withCards((await listAccounts(user)).filter(a => ids.includes(a.id)), today);
   const left = cards.length === 1 ? cards[0].statement?.left : 0;
@@ -79,6 +82,7 @@ async function showCards(ctx, ids, { isNew = false } = {}) {
     isNew && cards[0].dueDay && (user.reminders ? '🔔 I will remind you three days before it is due, and again the day before.' : '_Your reminders are off: send *start reminders* to hear from me before it is due._'),
     cards.length === 1 && nextStep(cards[0]),
   ].filter(Boolean).join('\n\n'), [
+    undo && { id: `acct:del:${cards[0].id}`, title: '↩️ Undo' },
     left > 0 && { id: `acct:pay:${cards[0].id}:${left}`, title: '✅ I paid that' }, { id: 'cmd:balance', title: '🏦 All accounts' },
   ].filter(Boolean));
 }
@@ -122,7 +126,7 @@ export async function answerCard(ctx, { settings }, text) {
   const owed = /^(?:r\s?)?0+(?:[.,]0+)?$|^(?:nothing|nil|zero|none)$/i.test(text) ? 0 : said && !bare(said.rest) ? said.amount : null;
   if (owed === null) return setCard(ctx, text, settings);
   const account = await startAccount(ctx, { kind: 'card', name: 'Credit card', ...settings }, -owed, { quiet: true });
-  await showCards(ctx, [account.id], { isNew: true });
+  await showCards(ctx, [account.id], { isNew: true, undo: true });
   return true;
 }
 

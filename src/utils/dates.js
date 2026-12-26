@@ -169,8 +169,19 @@ const PART_OF_DAY = '(?:\\s+(?:night|morning|afternoon|evening))?';
 // "1/4 chicken" is a quarter, not the first of April.
 const FRACTION = /^(?:1\/2|1\/3|2\/3|1\/4|3\/4)$/;
 
-// What only makes sense for something still to come: "in 3 days", "next month".
+const lastDayOf = (year, month) => makeYmd(year, month, daysInMonth(year, month));
+const END_OF = '(?:\\b(?:by|at|on|before|until|till|teen|voor)\\s+)?(?:the\\s+|die\\s+)?\\b(?:end|einde?)';
+
+// What only makes sense for something still to come: "in 3 days", "next month", "by the end of feb".
 const FUTURE_RULES = [
+  [new RegExp(`${END_OF}\\s+(?:of\\s+|van\\s+)?(${MONTH_WORDS})\\b\\.?${YEAR}`, 'i'), (m, today) => {
+    const month = MONTH_LOOKUP[m[1].toLowerCase()];
+    if (m[2]) return lastDayOf(Number(m[2]), month);
+    const year = Number(today.slice(0, 4));
+    return lastDayOf(year, month) >= today ? lastDayOf(year, month) : lastDayOf(year + 1, month);
+  }],
+  [new RegExp(`${END_OF}\\s+(?:of\\s+|van\\s+)(?:next\\s+month|volgende\\s+maand)\\b`, 'i'), (_m, today) => addMonths(today, 1, 31)],
+  [new RegExp(`${END_OF}\\s+(?:of\\s+|van\\s+)(?:the\\s+|this\\s+|die\\s+|hierdie\\s+)?(?:month|maand)\\b|(?:\\b(?:by|at|on|before|until|till)\\s+)?\\b(?:month[- ]?end|maandeinde)\\b`, 'i'), (_m, today) => addMonths(today, 0, 31)],
   [/\b(?:the\s+)?day after tomorrow\b|\boorm[oô]re\b/i, (_m, today) => addDays(today, 2)],
   [/\b(?:with)?in\s+(\d{1,3}|an?|one|two|three|four|five|six)\s+(day|week|month)s?(?:'?\s+time)?\b/i, (m, today) => {
     const n = wordNumber(m[1]);

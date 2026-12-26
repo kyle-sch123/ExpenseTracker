@@ -81,8 +81,8 @@ const GOT_MONEY = /^(?:i\s+)?(?:just\s+)?got\s+(?:back\s+)?(?:r\s?)?\d[\d.,]*k?\
 const SOMEONE_PAID = /^(?!(?:i|we|ive|i've|just)\s)[\p{L}'-]+(?:\s[\p{L}'-]+)?\s+(?:paid|returned|gave|sent|transferred)\s+(?:back\s+)?r?\s?\d[\d\s.,]*k?$/iu;
 const REFUND_CUES = /\b(?:refund(?:ed)?|money back|returned)\b/i;
 // "takealot paid me back 250", "checkers gave 60 back"
-const PAYS_BACK = /^(.+?)\s+(?:has\s+)?(?:(?:paid|gave|sent)\s(?:.*\s)?back\b|(?:repaid|reimbursed)\b)/i;
-const QUESTION = /^(?:what|whats|what's|how|hows|how's|when|where|which|who|whose|why|can i|could i|should i|did i|did we|do i|do we|does|am i|are we|are you|have i|have we|is my|is there|is this|is it|was it|can you|could you|will you|would you|show me|show my|show all|list|compare|tell me|give me|hoeveel|wat|wanneer|waar)\b|\?\s*$/i;
+const SHOP_PAYS_BACK = /^(.+?)\s+(?:has\s+)?(?:(?:paid|gave|sent)\s(?:.*\s)?back\b|(?:repaid|reimbursed)\b)/i;
+const QUESTION = /^(?:what|whats|what's|how|hows|how's|when|where|which|who|whose|why|(?:can|could|should|shall|will|would|may|must|do|does|did|is|are|was|were|have|has)\s+(?:i|we|you|he|she|they|it|my|our|the|there|this)|does|am i|(?:kan|moet|sal|mag)\s+(?:ek|ons|jy|julle)|show me|show my|show all|list|compare|tell me|give me|hoeveel|wat|wanneer|waar)\b|\?\s*$/i;
 
 const SECRET = /\b(?:pin|otp|password|passcode)\b|\bcode\s+is\b|^(?:the\s+)?code\b/i;
 const PHONE = /(?:^|\D)0\d{2}[ -]?\d{3}[ -]?\d{4}(?!\d)|\+27\s?\d/;
@@ -144,7 +144,8 @@ const BASE = { week: 'weekly', month: 'monthly', year: 'yearly' };
 // [pattern, match => { frequency, interval?, day?, weekday? }]. `interval` is "every N", left out when 1.
 const FREQUENCY_RULES = [
   [new RegExp(`\\b(?:every|each)(?=\\s+(?:\\d{1,2}(?:st|nd|rd|th)?\\s+)?${MONTH}\\b)`, 'i'), () => ({ frequency: 'yearly', keep: 'on' })],
-  [/\b(?:(?:on|at)\s+)?(?:the\s+)?(?:last\s+day|end)\s+of\s+(?:the\s+|every\s+|each\s+)?month\b|\b(?:(?:at|on)\s+)?month[- ]?end\b/i, () => ({ frequency: 'monthly', day: 31 })],
+  // "By month end" is a deadline for one payment, which dates.js reads.
+  [/(?<!\b(?:by|before|until|till)\s+(?:the\s+)?)(?:\b(?:(?:on|at)\s+)?(?:the\s+)?(?:last\s+day|end)\s+of\s+(?:the\s+|every\s+|each\s+)?month\b|\b(?:(?:at|on)\s+)?month[- ]?end\b)/i, () => ({ frequency: 'monthly', day: 31 })],
   [new RegExp(`\\b(?:every|each)\\s+${COUNT}\\s+${WEEKDAY}\\b`, 'i'), m => every('weekly', count(m[1]), { weekday: m[2].toLowerCase() })],
   [new RegExp(`\\b(?:every|each)\\s+${COUNT}\\s+(week|month|year)s?\\b`, 'i'), m => every(BASE[m[2].toLowerCase()], count(m[1]))],
   [/\b(?:fortnightly|bi-?weekly|every\s+fortnight|twice\s+(?:a|per)\s+month|twice\s+monthly)\b/i, () => every('weekly', 2)],
@@ -210,6 +211,9 @@ export function readBillDay(input) {
 // "4800 in 10x", "24000 over 10 months", "900 in 4 payments over 6 weeks": a price that is paid in parts.
 const PLAIN_PARTS = '(?:(?:equal|monthly|weekly|easy|interest[- ]free)\\s+)*';
 const SPREAD = new RegExp(`\\s(?:(?:paid|paying|payable|spread|split)\\s+)?(?:in\\s+(\\d{1,2})\\s*(?:[x×](?![\\p{L}\\d])|${PLAIN_PARTS}(?:payments|instal+ments|parts|terms)\\b)|over\\s+(\\d{1,2})\\s*${PLAIN_PARTS}(months|weeks|payments|instal+ments|terms)\\b)(?:\\s+over\\s+(\\d{1,2})\\s+(months|weeks)\\b)?`, 'iu');
+// "6000 on lay-by 6 months", "6 months on terms": bought now, paid off month by month.
+const TERMS = "(?:(?:(?:on|op)\\s+)?(?:a\\s+)?(?:lay[- ]?bye?|b[êe]rekoop)|on\\s+(?:terms|account|credit))";
+const ON_TERMS = new RegExp(`\\s(?:${TERMS}\\s+(?:(?:for|over)\\s+)?(\\d{1,2})\\s*(months|weeks)|(?:(?:for|over)\\s+)?(\\d{1,2})\\s*(months|weeks)\\s+${TERMS})(?=[\\s,.!]|$)`, 'i');
 // "480 a month over 10 months": then the amount is one payment, not the whole price.
 const ONE_PAYMENT = /\d\s*(?:rand\s+)?(?:(?:a|per|each|every)\s+(?:month|week)|monthly|weekly|p\/?[mw]\b|\/\s?(?:month|week)|each\b)|^\s*(?:i\s+)?spent\b/i;
 const PAYMENTS_OF = new RegExp(`\\b(\\d{1,2})\\s*${PLAIN_PARTS}(?:payments|instal+ments)\\s+of\\s+(?=r?\\s?\\d)`, 'i');
@@ -217,20 +221,44 @@ const MAX_PARTS = 84;
 
 /**
  * @param {boolean} asBill - "bill car 4500 over 24 months" names what is paid each month, "fridge 6000 over 12 months" the price
- * @returns {{ times: number, isTotal: boolean, rhythm: Object, rest: string }|null} `isTotal`: the amount is for all payments together
+ * @returns {{ times: number, isTotal: boolean, isPlain?: boolean, rhythm: Object, rest: string }|null} `isTotal`: the amount is for all
+ *   payments together; `isPlain`: it says in how many parts, and not how far apart
  */
 function takeSpread(text, asBill) {
   const each = text.match(PAYMENTS_OF);
   if (each && Number(each[1]) > 1) return { times: Number(each[1]), isTotal: false, rhythm: { frequency: 'monthly' }, rest: text.replace(each[0], ' ') };
-  const m = text.match(SPREAD);
-  const times = m && Number(m[1] || (!asBill && m[2]));
+  const terms = asBill ? null : text.match(ON_TERMS);
+  const m = terms || text.match(SPREAD);
+  const times = m && Number(terms ? terms[1] || terms[3] : m[1] || (!asBill && m[2]));
   if (!(times > 1 && times <= MAX_PARTS)) return null;
   const rest = `${text.slice(0, m.index)} ${text.slice(m.index + m[0].length)}`;
   if (ONE_PAYMENT.test(rest)) return null;
   // The first of "4 payments over 6 weeks" is now, so the others are two weeks apart.
-  const [span, unit] = m[4] ? [Math.max(1, Math.round(m[4] / (times - 1))), m[5]] : [1, m[3]];
+  const [span, unit] = terms ? [1, terms[2] || terms[4]] : m[4] ? [Math.max(1, Math.round(m[4] / (times - 1))), m[5]] : [1, m[3]];
   const rhythm = /^week/i.test(unit || '') ? { frequency: 'weekly', interval: span } : { frequency: 'monthly', interval: span };
-  return { times, isTotal: true, rhythm, rest };
+  return { times, isTotal: true, isPlain: !unit, rhythm, rest };
+}
+
+const PER_YEAR = /(?<!\b(?:for|over)\s+)\b(?:(?:a|per|each|every)\s+year|yearly|annually|per\s+annum)\b/i;
+
+/**
+ * "18000 a year in 4 parts", "18000 a year, paid quarterly": the amount is for the whole year.
+ * @param {Object} spoken - from extractFrequency()
+ * @param {Object|null} spread - from takeSpread()
+ * @returns {null | { times: number, rhythm: Object, remaining: number|null, isOdd: boolean, rest: string }}
+ *   `times`: what the amount is divided by; `remaining`: null when the parts fill the year, and so come back every year;
+ *   `isOdd`: a number of parts that says little about when they are paid
+ */
+function partsOfYear(spoken, spread) {
+  if (spread) {
+    const { times } = spread;
+    if (!spread.isPlain || spoken.frequency !== 'yearly' || spoken.interval || times > 12) return null;
+    const fills = 12 % times === 0;
+    return { times, rhythm: every('monthly', fills ? 12 / times : 1), remaining: fills ? null : times, isOdd: !fills && times < 10, rest: spoken.rest };
+  }
+  const { frequency, interval = 1, rest } = spoken;
+  const m = frequency === 'monthly' && 12 % interval === 0 ? rest.match(PER_YEAR) : null;
+  return m ? { times: 12 / interval, rhythm: every('monthly', interval), remaining: null, isOdd: false, rest: squeeze(rest.replace(m[0], ' ')) } : null;
 }
 
 const MONTHS_IN = { week: 12 / 52, month: 1, year: 12 };
@@ -544,6 +572,59 @@ const FROM_WALLET = /\s(?:out\s+of|from)\s+(?:my|the)\s+(?:wallet|purse|pocket)(
 // Somebody else pays it back: "claim from Acme", "claim 800 back from Discovery", "bill to the client".
 const CLAIM = /[\s,;:-]+(?:(?:i(?:'ll|\s+will|\s+can)\s+|to\s+)?(?:re)?claim(?:\s+(?:it|this|that))?(?:\s+back)?(?:\s+(r?\s?\d[\d.,]*)(?:\s+of\s+(?:it|this|that))?)?(?:\s+back)?\s+from|(?:bill|charge)(?:\s+(?:it|this|that))?\s+to|(?:to\s+be\s+|will\s+be\s+|gets?\s+)?(?:re-?imbursed|paid\s+back|refunded)\s+by)\s+(?:my\s+|the\s+)?(\p{L}[\p{L}\p{M}&'. -]{0,38}?)\s*[.!]*\s*$/iu;
 
+// The same, told as it is: "uber 240 acme will pay me back", "doctor 800, medical aid pays 600 back", "taxi 90 my work covers it".
+// "Covers" and "refunds" are also things people buy, so those need "it" or "me" after them. "Capitec Pay" is no "pays".
+const PAYS = '(?:(?:will\\s+pay|pays|(?:is|are)\\s+paying|will\\s+reimburse|reimburses?|(?:is|are)\\s+reimbursing)|(?:will\\s+(?:refund|cover)|refunds?|covers?|(?:is|are)\\s+(?:refunding|covering))(?=\\s+(?:me|us|it|this|that|for)\\b))';
+const SUM_BACK = '(r?\\s?\\d[\\d.,]*)';
+const PAYS_BACK = new RegExp(`(?:(?<=\\d)(?:\\s+(?:rand|bucks))?(?:\\s*[,;:-])?|[,;:-])(?:\\s+(?:but|and))?\\s+(?:my\\s+|the\\s+|our\\s+)?(\\p{L}[\\p{L}\\p{M}&'.-]*(?:\\s[\\p{L}\\p{M}&'.-]+){0,2}?)\\s+${PAYS}(?:\\s+(?:me|us))?(?:\\s+${SUM_BACK}(?:\\s+of\\s+(?:it|this|that))?)?(?:\\s+(?:for\\s+)?(?:it|this|that))?(?:\\s+back)?(?:\\s+${SUM_BACK})?\\s*[.!]*\\s*$`, 'iu');
+const NOT_A_PAYER = /^(?:i|we|you|he|she|they|it|who|nobody|no\s+one|someone|somebody|this|that|which|and|but)\b/i;
+
+/** Who pays an expense back, and the text without those words. Null when nobody does, or there is no expense in front of it. */
+function takeClaim(text) {
+  const asked = text.match(CLAIM);
+  const told = asked ? null : text.match(PAYS_BACK);
+  const m = asked || told;
+  if (!m || (told && NOT_A_PAYER.test(told[1]))) return null;
+  const rest = text.slice(0, m.index);
+  if (!extractAmount(rest) || (told && !/\p{L}{2}/u.test(extractAmount(rest).rest))) return null;
+  const amount = asked ? asked[1] : told[2] || told[3];
+  return { person: titleCase(asked ? asked[2] : told[1]), ...(amount && { amount: extractAmount(amount)?.amount }), rest: `${rest} ` };
+}
+
+// What people pay from without keeping it here as an account: [savings, credit card, cash].
+const FROM_ELSEWHERE = /\s(?:paid\s+)?(?:(?:from|out\s+of|uit)\s+(?:my\s+|the\s+|our\s+)?(?:(savings?(?:\s+account)?|spaar(?:geld|rekening)|investments?|emergency\s+fund)|(credit\s?card|kredietkaart)|(cash|kontant))|(?:with|using)\s+(?:my\s+|the\s+|our\s+)?(savings?))(?=[\s,.!]|$)/i;
+
+/**
+ * Where the money for an expense came from: one of their accounts, or savings, a credit card or cash that they do not keep here.
+ * @returns {{ accountId?: string|null, paymentMethod?: string, unkept?: string, rest: string }}
+ *   `accountId` null: not out of any account; `unkept`: what they could start to follow
+ */
+export function takeSource(text, accounts = []) {
+  const kept = takeAccount(text, accounts);
+  const m = kept.accountId ? null : text.match(FROM_ELSEWHERE);
+  if (!m) return kept;
+  const rest = `${text.slice(0, m.index)} ${text.slice(m.index + m[0].length)}`;
+  const ofKind = kind => accounts.filter(a => a.kind === kind);
+  if (m[1] || m[4]) {
+    const savings = ofKind('savings');
+    return savings.length === 1 ? { accountId: savings[0].id, rest } : { accountId: null, ...(!savings.length && { unkept: 'savings' }), rest };
+  }
+  const [kind, paymentMethod, unkept] = m[2] ? ['card', 'Credit card', 'credit card'] : ['cash', 'Cash', 'cash'];
+  return { paymentMethod, ...(!ofKind(kind).length && { unkept }), rest };
+}
+
+// "bond 8500 debit order on the 1st", "comes off on the 25th": it leaves the bank by itself, every month on that day.
+// The day needs "on" or "1st", so that the 8500 in "bond debit order 8500" stays the amount.
+const DEBIT_DAY = new RegExp(`\\b(?:(?:(?:by|per|via|on|with)\\s+)?debit\\s+order|debietorder|(?:comes|goes|gaan)\\s+(?:off|out|through|af))(?:\\s+(?:my|the)\\s+(?:account|bank))?\\s+(?:(?:on|every|each|op)\\s+(?:the\\s+|die\\s+)?(\\d{1,2})(?:st|nd|rd|th|ste|de)?|(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th|ste|de))\\b(?:\\s+of\\s+(?:the|every|each)\\s+month)?(?!\\s+(?:of\\s+)?${MONTH}\\b)`, 'i');
+// "Went off yesterday" has happened: one payment by debit order, and no bill.
+const WENT_OFF = /\b(?:came|went)\s+off\b(?:\s+(?:my|the)\s+(?:account|bank))?/i;
+const asDebitOrder = text => text
+  .replace(DEBIT_DAY, (said, a, b) => (Number(a || b) >= 1 && Number(a || b) <= 31 ? ` debit order every month on the ${a || b}th ` : said))
+  .replace(WENT_OFF, ' debit order ');
+
+// "invoice 1500 from the plumber", "paid invoice 1500": a bill that came in, and not work they invoiced.
+const INVOICE_IN = /\binvoice\b.*\bfrom\b|^(?:(?:i|we)\s+)?(?:just\s+)?(?:paid|pay|settled)\b.*\binvoice\b/i;
+
 // "Dentist 800 tomorrow" is a plan, "booked a flight 2500 for next friday" is not.
 const HAPPENED = /\b(?:paid|spent|bought|got|gave|sent|took|booked|ordered|betaal|gekoop)\b/i;
 const BEGINS = /\s(?:starting|starts|beginning|begins|from)\s+(?:on\s+)?$/i;
@@ -575,13 +656,17 @@ function parseSegment(segment, context) {
 
   const business = /\b(?:for (?:work|business|the business)|work expense|business expense)\b|\bbusiness\s*$/i;
   entry.isBusiness = business.test(text) || entry.tags.some(t => t === 'business' || t === 'work');
-  text = text.replace(business, ' ').replace(TIME, ' ').replace(FROM_WALLET, ' cash ').replace(AT_PERCENT, ' ');
+  text = asDebitOrder(text.replace(business, ' ').replace(TIME, ' ').replace(FROM_WALLET, ' cash ').replace(AT_PERCENT, ' '));
 
   const spread = takeSpread(text, asBill);
   if (spread) text = spread.rest;
   const isOnce = asBill && ONCE.test(text);
   if (isOnce) text = text.replace(ONCE, ' ');
-  const spoken = extractFrequency(text) || (spread && { ...spread.rhythm, rest: text });
+  const rhythm = extractFrequency(text);
+  // In a reminder "end of the month" is the day to pay it, unless it says every month.
+  const isDeadline = once && rhythm?.day === 31 && !FREQUENCY_WORDS.test(text) && !/\b(?:every|each)\b/i.test(text);
+  const spoken = (isDeadline ? null : rhythm) || (spread && { ...spread.rhythm, rest: text });
+  const year = spoken ? partsOfYear(spoken, spread) : null;
   // A bill has no rhythm word of its own: "bill rent 6500 on the 1st" is monthly.
   const frequency = spoken || (asBill ? { frequency: 'monthly', day: null, rest: text } : null);
   const plan = frequency ? null : takePlan(text, today);
@@ -589,8 +674,8 @@ function parseSegment(segment, context) {
     entry.recurring = plan.recurring;
     text = plan.rest;
   } else if (frequency) {
-    const { rest, ...spec } = frequency;
-    const instalments = spread ? { remaining: spread.times, rest } : takeInstalments(rest, spec);
+    const { rest, ...spec } = year ? { ...year.rhythm, rest: year.rest } : frequency;
+    const instalments = year ? { remaining: year.remaining, rest } : spread ? { remaining: spread.times, rest } : takeInstalments(rest, spec);
     const due = spec.frequency === 'monthly' && !spec.day ? takeBillDay(instalments.rest) : { day: null, rest: instalments.rest };
     if (due.day) spec.day = due.day;
     const first = extractFirstDue(due.rest, today);
@@ -612,16 +697,21 @@ function parseSegment(segment, context) {
   }
 
   // "flight 3500, claim from Acme"
-  const claim = asBill ? null : text.match(CLAIM);
-  if (claim && extractAmount(text.slice(0, claim.index))) {
-    entry.claimFrom = titleCase(claim[2]);
-    if (claim[1]) entry.claimAmount = extractAmount(claim[1])?.amount;
-    text = `${text.slice(0, claim.index)} `;
+  const claim = asBill ? null : takeClaim(text);
+  if (claim) {
+    entry.claimFrom = claim.person;
+    if (claim.amount) entry.claimAmount = claim.amount;
+    text = claim.rest;
   }
 
+  let paidFrom = null;
   if (!entry.recurring) {
-    const { accountId, rest } = takeAccount(text, accounts);
-    if (accountId && extractAmount(rest)) { entry.accountId = accountId; text = rest; }
+    const { rest, paymentMethod, ...source } = takeSource(text, accounts);
+    if (rest !== text && extractAmount(rest)) {
+      Object.assign(entry, source);
+      paidFrom = paymentMethod;
+      text = rest;
+    }
   }
 
   let payment = extractPayment(squeeze(text));
@@ -631,10 +721,11 @@ function parseSegment(segment, context) {
   // If removing the payment words also lost the amount, keep the original text.
   const money = readMoney(payment.rest) || readMoney(squeeze(text));
   if (!money) return null;
-  entry.paymentMethod = readMoney(payment.rest) ? payment.method : null;
+  entry.paymentMethod = paidFrom || (readMoney(payment.rest) ? payment.method : null);
 
-  entry.amount = spread?.isTotal ? round2(money.amount / spread.times) : money.amount;
-  if (spread?.isTotal) entry.recurring.total = money.amount;
+  const parts = year ? year.times : spread?.isTotal ? spread.times : 1;
+  entry.amount = parts > 1 ? round2(money.amount / parts) : money.amount;
+  if (year ? year.remaining : spread?.isTotal) entry.recurring.total = money.amount;
   entry.currency = money.currency;
   if (money.tip) entry.tip = money.tip;
   const rest = money.rest.replace(PUNCTUATION, ' ');
@@ -643,9 +734,11 @@ function parseSegment(segment, context) {
   const someone = SOMEONE_PAID.test(said);
   // "tax refund" is money in; a refund from a shop is spending that came back.
   const taxBack = TAX_REFUND.test(said);
+  // "Acme will refund me" is about who pays it back, and not about a refund.
+  const told = claim ? rest : said;
   const isShop = name => Boolean(name && findMerchant(name, { isName: true }));
-  const refund = !taxBack && (isShop(said.match(PAYS_BACK)?.[1])
-    || (!someone && (REFUND_CUES.test(said) || (/\bback from\b/i.test(said) && Boolean(findMerchant(said))))));
+  const refund = !taxBack && ((!claim && isShop(said.match(SHOP_PAYS_BACK)?.[1]))
+    || (!someone && (REFUND_CUES.test(told) || (/\bback from\b/i.test(told) && Boolean(findMerchant(told))))));
   if (refund) entry.amount = -entry.amount;
   else if (someone || taxBack || money.sign === '+' || (INCOME_CUES.test(rest) && !WAGES_PAID.test(rest)) || GOT_MONEY.test(said)) entry.type = 'income';
   if (money.sign === '-' && entry.amount > 0) entry.type = 'expense';
@@ -672,7 +765,7 @@ function parseSegment(segment, context) {
     merchant = known.name;
     description = removeAlias(tidy, known.alias);
   }
-  description = cleanName(description);
+  description = cleanName(!income && INVOICE_IN.test(tidy) ? description.replace(/\binvoice\b/i, ' ') : description);
 
   const isWage = WAGES_PAID.test(tidy);
   const described = matchCategory(isWage ? description.replace(/\s+(?:wages?|salary|pay|bonus)\b/i, '') : description, custom, { income });
@@ -704,7 +797,7 @@ function parseSegment(segment, context) {
   // "Tell me about the 7 dwarfs" has a number too. Worth a second opinion.
   const words = description.split(' ').length;
   const vague = words > 6 || (!money.marked && !entry.category && !entry.recurring && words > 4);
-  if (money.unsure || someone || vague || said.split(/\s+/).length > 12 || UNSURE_CUES.some(cue => cue.test(said.replace(WORKED_OUT, ' ')))) entry.unsure = true;
+  if (money.unsure || someone || vague || year?.isOdd || said.split(/\s+/).length > 12 || UNSURE_CUES.some(cue => cue.test(said.replace(WORKED_OUT, ' ')))) entry.unsure = true;
   return entry;
 }
 
@@ -749,7 +842,7 @@ function splitRun(line, custom) {
 }
 
 function splitSegments(line, { today, custom }) {
-  if (CLAIM.test(line)) return [line]; // "doctor 800, claim 600 from the medical aid" is one expense
+  if (takeClaim(line)) return [line]; // "doctor 800, claim 600 from the medical aid" is one expense
   const parts = line.split(/\s*[,;]\s+|\s+(?:and|&|plus|en)\s+|\s+\+\s+/i).map(s => s.trim()).filter(Boolean);
   if (parts.length < 2) return splitRun(line, custom) || [line];
   const complete = parts.every(p => {
@@ -846,7 +939,9 @@ function oneVisit(shop, entries, total, custom) {
 export function parseQuickAdd(text, { today, custom = [], accounts = [], asBill = false, once = false }) {
   const input = String(text || '').trim();
   if (!input || looksLikeQuestion(input)) return null;
-  if (!asBill && NOT_SPENDING.some(cue => cue.test(input))) return null;
+  // "Acme will pay me back" after an expense asks for nothing.
+  const told = asBill ? input : takeClaim(input)?.rest.trim() || input;
+  if (!asBill && NOT_SPENDING.some(cue => cue.test(told))) return null;
 
   const lines = input.split(/\n+/).map(l => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim()).filter(Boolean);
   if (lines.some(l => l.length > 600)) return null;

@@ -19,7 +19,7 @@ import { handleAccountAction } from './accounts.js';
 import { handleAdminAction } from './admin.js';
 import { isWhen, moveBill, newBill, payBills, skipOne } from './bills.js';
 import { PAID_CARD, answerCard } from './cards.js';
-import { runCommand } from './commands.js';
+import { ownBudget, runCommand } from './commands.js';
 import { isUndo, parseCorrection } from './corrections.js';
 import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, splitNote } from './entries.js';
 import { plural } from './messages.js';
@@ -42,6 +42,19 @@ function onlyAmount(ctx, text) {
   const keys = fix?.action === 'patch' ? Object.keys(fix.patch) : [];
   return keys.includes('total') && keys.every(k => k === 'total' || k === 'currency') ? { amount: fix.patch.total, currency: fix.patch.currency || null } : null;
 }
+
+/** "45", "R45", "45 rand", "about 45 cash yesterday": an amount with at most how and when it was paid. */
+function amountAnswer(ctx, text) {
+  const parsed = parseQuickAdd(text, ctx);
+  const money = parsed?.length === 1 && !parsed[0].merchant ? extractAmount(text.replace(/^(?:about|around|only|just|roughly|maybe)\s+/i, '')) : null;
+  if (!money || money.before.trim()) return null;
+  const words = extractDate(money.after, ctx.today).rest.trim().replace(/^(?:paid\s+)?(?:(?:with|by|on|in|via)\s+)?(?:my\s+)?/i, '').trim();
+  return !words || paymentMethod(words) ? parsed[0] : null;
+}
+
+// "It's not a payment", "no amount", "free", "just a reminder": the answer to what something costs, when it costs nothing.
+const NO_PAYMENT = /^(?:(?:it'?s|its|it\s+is|that'?s|this\s+is|there\s+is|there'?s)\s+)?(?:(?:not|no|isn'?t)\s+(?:a\s+|an\s+|any\s+)?(?:payment|bill|amount|money|cost|price|charge)|nothing\s+to\s+pay|(?:for\s+)?free|(?:just|only)\s+(?:a\s+)?reminder|(?:it\s+)?(?:costs?|is)\s+nothing|r?\s?0+|gratis|mahala|niks)[.!]*$/i;
+const NOT_FOR_MONEY = '👍 No problem, I left it. I can only remind you of things to pay, like *remind me to pay the plumber 850 on friday*.';
 
 // ── Answers ──────────────────────────────────────────────────────────────────
 
@@ -85,9 +98,8 @@ const STEPS = {
 
   /** "coffee" was looked up; "45" right after it is what the coffee cost. */
   async 'how-much'(ctx, { what, asked }, text) {
-    // "45", "45 cash yesterday", and after being asked also "it was 45".
-    const parsed = parseQuickAdd(text, ctx);
-    const answer = parsed?.length === 1 && !parsed[0].merchant ? parsed[0] : null;
+    // "45", "45 cash yesterday", and after being asked also "it was 45". Anything else is a new message.
+    const answer = amountAnswer(ctx, text);
     const money = answer || (asked && onlyAmount(ctx, text));
     if (!money || (!asked && parseCorrection(text, ctx))) return false; // "it was 50" is about the last expense
     const entries = parseQuickAdd(`${what} ${money.amount}`, ctx);
@@ -120,6 +132,7 @@ const STEPS = {
   /** What a new bill costs, or when it is due. "8000 every month" answers both. */
   async bill(ctx, { text: about, once, asks }, text) {
     if (looksLikeQuestion(text)) return false;
+    if (asks === 'amount' && NO_PAYMENT.test(text)) { await ctx.reply(NOT_FOR_MONEY); return true; }
     if (asks === 'day') return isWhen(text, ctx.today) ? newBill(ctx, `${about} ${/^\d+$/.test(text) ? `on the ${text}th` : text}`, { once }) : false;
     const money = onlyAmount(ctx, text) || extractAmount(text);
     if (!money || (money.rest && !isWhen(money.rest, ctx.today))) return false;
@@ -178,6 +191,11 @@ export async function continueFlow(ctx, text) {
     }
     const again = await sameWithAmount(ctx, session.data, text);
     if (again) return again;
+    // "Make it private" after a budget is about that budget.
+    if (session.data.kind === 'budget' && !ctx.replyTo && parseCorrection(text, ctx)?.patch?.isPrivate) {
+      await ownBudget(ctx, session.data);
+      return true;
+    }
     // "That was yesterday" after moving money must not change the expense before it.
     if (REDO.has(session.data.kind) && session.data.said && !ctx.replyTo && !PAID_CARD.test(text) && parseCorrection(text, ctx)?.action === 'patch') {
       await setSession(ctx.user.phone, 'done', session.data);
@@ -293,6 +311,7 @@ async function handleSeveralBills(ctx, ids) {
 async function handleSuggestion(ctx, answer, key) {
   const bill = await answerSuggestion(ctx.user, key, answer === 'yes', ctx.today);
   if (!bill) return ctx.reply('That one is already sorted. Send *bills* to see what I track.');
+  if (answer === 'yes') await ctx.done('bills', { bills: [{ id: bill.id }] });
   return ctx.reply(answer === 'yes'
     ? `🔁 I'm tracking *${bill.merchant}*: ${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)}, next due ${formatDay(bill.nextDue, { today: ctx.today })}.`
     : `👍 I won't ask about ${bill.merchant} again.`);
