@@ -1,0 +1,116 @@
+// "Undo" takes back what the last message did, whatever that was. Each action
+// leaves a note on how to reverse it (ctx.done). Without a note we ask first,
+// because guessing could delete something that was right.
+
+import prisma from '../db.js';
+import { UserError } from '../utils/errors.js';
+import { formatMoney } from '../utils/money.js';
+import { fromYmd, toYmd } from '../utils/dates.js';
+import { removeBudget, setBudget } from '../services/budgets.js';
+import { deleteDebt, reopenDebts } from '../services/debts.js';
+import { deleteBatch, deleteEntry, latestEntry, updateEntry } from '../services/expenses.js';
+import { contribute, deleteGoal } from '../services/goals.js';
+import { deleteRecurring, ownRecurring } from '../services/recurring.js';
+import { deleteRule, learnRule } from '../services/rules.js';
+import { deleteTrip } from '../services/trips.js';
+import { entryCard, entryLine } from './messages.js';
+
+/** The earlier values of whatever changed, in the form updateEntry() takes. */
+export function restorePatch(before, after) {
+  const day = date => (date ? toYmd(date) : null);
+  const read = e => ({
+    type: e.type, merchant: e.merchant, total: e.total, currency: e.currency, date: day(e.date), category: e.category,
+    paymentMethod: e.paymentMethod, note: e.note, tags: e.tags, tip: e.tip, isBusiness: e.isBusiness, taxCategory: e.taxCategory,
+    warrantyUntil: day(e.warrantyUntil), returnBy: day(e.returnBy), isPrivate: !e.householdId,
+  });
+  const now = read(after);
+  return Object.fromEntries(Object.entries(read(before)).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(now[key])));
+}
+
+export function removedText(ctx, entries) {
+  return entries.length === 1
+    ? `🗑️ Removed: ${entryLine(entries[0], ctx.user, ctx.today, ctx.custom)}`
+    : `🗑️ Removed ${entries.length} entries, ${formatMoney(entries.reduce((n, e) => n + e.homeTotal, 0), ctx.user.currency)} in total.`;
+}
+
+const dropBills = async (user, ids) => {
+  const bills = [];
+  for (const id of ids) bills.push(await deleteRecurring(user, id));
+  return `↩️ ${bills.map(b => b.merchant).join(' and ')} ${bills.length === 1 ? 'is' : 'are'} no longer tracked.`;
+};
+
+// How to reverse each kind of action. Returns the reply.
+const REVERSE = {
+  async entries(ctx, { batchId, bills = [] }) {
+    const removed = await deleteBatch(ctx.user, batchId);
+    return [removed.length && removedText(ctx, removed), bills.length && await dropBills(ctx.user, bills)].filter(Boolean).join('\n') || null;
+  },
+  async change(ctx, { id, before, rule }) {
+    const { user, today, custom } = ctx;
+    const { entry } = await updateEntry(user, id, before, { learn: false, today });
+    if (rule?.previous) await learnRule(user.id, entry.merchant, rule.previous);
+    else if (rule) await deleteRule(user.id, rule.id);
+    return entryCard(entry, { user, today, custom, title: '↩️ *Changed back*' });
+  },
+  bill: (ctx, { ids }) => dropBills(ctx.user, ids),
+  async 'bill-change'(ctx, { id, before }) {
+    const bill = await ownRecurring(ctx.user, id);
+    const { nextDue, ...rest } = before;
+    await prisma.recurring.update({ where: { id: bill.id }, data: { ...rest, ...(nextDue && { nextDue: fromYmd(nextDue) }) } });
+    return `↩️ ${bill.merchant} is back as it was.`;
+  },
+  async split(ctx, { id }) {
+    const { count } = await prisma.debt.deleteMany({ where: { userId: ctx.user.id, receiptId: id, settledAt: null } });
+    return count ? '↩️ No longer split. Nobody owes you for it.' : null;
+  },
+  async debt(ctx, { id }) { await deleteDebt(ctx.user, id); return '↩️ Taken off the list.'; },
+  async settle(ctx, { person, ids, added }) {
+    await reopenDebts(ctx.user, ids);
+    if (added) await deleteDebt(ctx.user, added);
+    return `↩️ Open again with ${person}. Send *owed* to see the list.`;
+  },
+  async goal(ctx, { id }) { return `↩️ Removed the goal ${(await deleteGoal(ctx.user, id)).name}.`; },
+  async saving(ctx, { id, amount }) {
+    const goal = await contribute(ctx.user, id, -amount);
+    return `↩️ Taken back. ${goal.name} stands at ${formatMoney(goal.saved, ctx.user.currency, { decimals: 0 })}.`;
+  },
+  async budget(ctx, { id, before }) {
+    if (before) await setBudget(ctx.user, before);
+    else await removeBudget(ctx.user, id);
+    return before ? `↩️ The budget is back at ${formatMoney(before.amount, ctx.user.currency, { decimals: 0 })}.` : '↩️ Budget removed.';
+  },
+  async trip(ctx, { id }) { await deleteTrip(ctx.user, id); return '↩️ Trip removed.'; },
+  // Things that cannot be brought back, so "undo" does not touch something else.
+  final: (_ctx, { text }) => text || "I can't bring that back. Please add it again.",
+};
+
+/** Reverse a noted action. */
+export async function reverse(ctx, { kind, ...data }) {
+  let text = null;
+  try {
+    text = await REVERSE[kind]?.(ctx, data);
+  } catch (err) {
+    if (!(err instanceof UserError && err.code === 'NOT_FOUND')) throw err;
+  }
+  await ctx.reply(text || 'That is no longer there.');
+  return true;
+}
+
+/** Someone said "undo" (or "delete that") straight after an action. */
+export async function undoLast(ctx, note, text) {
+  // "Delete that" after a change means the expense, not the change.
+  if (note.kind === 'change' && !/^undo/i.test(text)) {
+    await ctx.reply(removedText(ctx, [await deleteEntry(ctx.user, note.id)]));
+    return ctx.done('final');
+  }
+  return reverse(ctx, note);
+}
+
+/** No idea what "undo" is about: show the newest expense and ask. */
+export async function askWhatToUndo(ctx) {
+  const entry = await latestEntry(ctx.user);
+  if (!entry) return ctx.reply('There is nothing recent to undo. Reply *undo* to one of my messages to remove an older expense.');
+  return ctx.reply(`Remove this one?\n${entryLine(entry, ctx.user, ctx.today, ctx.custom)}`, [
+    { id: `ed:${entry.id}:delete`, title: '🗑️ Remove' }, { id: `edit:${entry.id}`, title: '✏️ Edit instead' },
+  ]);
+}

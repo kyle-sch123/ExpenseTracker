@@ -6,7 +6,7 @@ import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { round2 } from '../utils/money.js';
 import { addDays, fromYmd, isYmd, toYmd, todayIn } from '../utils/dates.js';
-import { isIncomeCategory } from '../config/categories.js';
+import { EXPENSE_CATEGORIES, isIncomeCategory } from '../config/categories.js';
 import { TAX_CATEGORIES } from '../config/tax.js';
 import { findMerchant, merchantKey } from '../config/merchants.js';
 import { isValidCategory } from './categories.js';
@@ -18,6 +18,8 @@ import { budgetAlerts } from './budgets.js';
 
 const MAX_AMOUNT = 100_000_000;
 const GENERIC_MERCHANTS = new Set(['manual expense', 'unknown merchant', 'income', 'expense']);
+// "Groceries 500" names a category, not a shop, so there is nothing to learn from it.
+const CATEGORY_NAMES = new Set(EXPENSE_CATEGORIES.flatMap(c => [merchantKey(c.label), merchantKey(c.key)]));
 
 // ── Cleaning input ───────────────────────────────────────────────────────────
 
@@ -234,7 +236,7 @@ export async function createEntry(user, input, { source = 'manual', batchId = nu
 /**
  * Change an entry. Only the fields present in `patch` are touched. A new
  * category is remembered for the shop unless `learn` is false.
- * @returns {Promise<{ entry, learned: Object|null, alerts: string[] }>}
+ * @returns {Promise<{ entry, before, learned: Object|null, alerts: string[] }>}
  */
 export async function updateEntry(user, id, patch, { learn = true, today } = {}) {
   const before = await ownEntry(user, id);
@@ -312,12 +314,14 @@ export async function updateEntry(user, id, patch, { learn = true, today } = {})
 
   let learned = null;
   if (learn && has('category') && entry.type === 'expense' && entry.category !== before.category
-    && !GENERIC_MERCHANTS.has(merchantKey(entry.merchant))) {
+    && !GENERIC_MERCHANTS.has(merchantKey(entry.merchant)) && !CATEGORY_NAMES.has(merchantKey(entry.merchant))) {
+    const known = await findRule(user.id, entry.merchant);
     learned = await learnRule(user.id, entry.merchant, entry.category);
+    if (learned) learned.previous = known?.category || null;
   }
   const moved = data.total !== undefined || data.category || data.date;
   const alerts = moved && entry.type === 'expense' ? await budgetAlerts(user, entry, today || todayIn(user.timezone)) : [];
-  return { entry, learned, alerts };
+  return { entry, before, learned, alerts };
 }
 
 /** Settle a flagged entry: "ok" and "keep" clear the flag, "delete" removes it. */
@@ -336,11 +340,20 @@ export async function resolveReview(user, id, action) {
 
 // ── Delete ───────────────────────────────────────────────────────────────────
 
+async function removeAll(entries) {
+  const ids = entries.map(e => e.id);
+  await prisma.$transaction([
+    // Nobody owes a share of something that did not happen.
+    prisma.debt.deleteMany({ where: { receiptId: { in: ids }, settledAt: null } }),
+    prisma.receipt.deleteMany({ where: { id: { in: ids } } }),
+  ]);
+  for (const entry of entries) if (entry.recurring) await undoPayment(entry.recurring, entry);
+  await deleteFiles(entries.map(e => e.imageUrl).filter(Boolean));
+}
+
 export async function deleteEntry(user, id) {
   const entry = await ownEntry(user, id);
-  await prisma.receipt.delete({ where: { id: entry.id } });
-  if (entry.recurring) await undoPayment(entry.recurring, entry);
-  if (entry.imageUrl) await deleteFiles([entry.imageUrl]);
+  await removeAll([entry]);
   return entry;
 }
 
@@ -350,10 +363,7 @@ export async function deleteBatch(user, batchId) {
   const entries = await prisma.receipt.findMany({
     where: { userId: user.id, batchId: String(batchId) }, include: { recurring: true },
   });
-  if (!entries.length) return [];
-  await prisma.receipt.deleteMany({ where: { id: { in: entries.map(e => e.id) } } });
-  for (const entry of entries) if (entry.recurring) await undoPayment(entry.recurring, entry);
-  await deleteFiles(entries.map(e => e.imageUrl).filter(Boolean));
+  if (entries.length) await removeAll(entries);
   return entries;
 }
 

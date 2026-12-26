@@ -3,6 +3,7 @@
 
 import prisma from '../db.js';
 import { customCategories } from '../services/categories.js';
+import { setSession } from '../services/conversationState.js';
 import { claimNotices, releaseNotices } from '../services/notifications.js';
 import { sendButtons, sendDocument, sendLink, sendList, sendText, showTyping } from '../services/whatsapp.js';
 import { todayIn } from '../utils/dates.js';
@@ -72,6 +73,9 @@ export async function createContext(user, message = {}) {
       });
     }
   };
+
+  /** Note what this message did, so a following "undo" takes back exactly that (undo.js). */
+  ctx.done = (kind, data = {}) => setSession(user.phone, 'done', { kind, ...data });
 
   /** Remember which entries a message was about, so a reply to it can change them. */
   ctx.remember = async (messageIds, entries) => {

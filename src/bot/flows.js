@@ -16,7 +16,8 @@ import { deleteUser } from '../services/userService.js';
 import { handleAdminAction } from './admin.js';
 import { payBills, runCommand } from './commands.js';
 import { answerEdit, answerSlip, handleEntryAction, saveEntries, splitNote } from './entries.js';
-import { parseCorrection } from './corrections.js';
+import { isUndo, parseCorrection } from './corrections.js';
+import { undoLast } from './undo.js';
 import { extractAmount, parseQuickAdd } from './quickAdd.js';
 
 // These always mean the command, even while the bot is waiting for an answer.
@@ -65,7 +66,9 @@ const STEPS = {
     const day = text.match(/^(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:\s+(?:of\s+)?(?:every|each)\s+month)?$/i);
     const nextDue = day ? nearestMonthDay(Number(day[1]), today, true) : extractDate(text, today, { future: true }).date;
     if (!nextDue) return false;
+    const before = await ownRecurring(ctx.user, id);
     const bill = await updateRecurring(ctx.user, id, { nextDue, ...(day && { anchorDay: Number(day[1]) }) });
+    await ctx.done('bill-change', { id, before: { nextDue: toYmd(before.nextDue), anchorDay: before.anchorDay } });
     await ctx.reply(`📅 *${bill.merchant}* is next due ${relativeDay(bill.nextDue, today, { inline: true })}, ${bill.frequency}.`);
     return true;
   },
@@ -89,9 +92,15 @@ const STEPS = {
 export async function continueFlow(ctx, text) {
   const session = await getSession(ctx.user.phone);
   if (!session) return false;
-  const step = STEPS[session.step];
   // Cleared first: a step that wants another try opens the session again.
   await clearSession(ctx.user.phone);
+  if (session.step === 'done') {
+    const { messageId } = session.data;
+    if (!isUndo(text) || (ctx.replyTo && ctx.replyTo !== messageId)) return false;
+    await undoLast(ctx, session.data, text);
+    return true;
+  }
+  const step = STEPS[session.step];
   if (!step || LEAVES_FLOW.test(text)) return false;
   return step(ctx, session.data || {}, text);
 }
@@ -130,6 +139,7 @@ async function finishImport(ctx, rows) {
   await ctx.reply(`✅ Saved ${count} transactions.`, [
     { id: `undo:${batchId}`, title: '↩️ Undo all' }, { id: 'cmd:summary', title: '📊 This month' },
   ]);
+  await ctx.done('entries', { batchId });
   return true;
 }
 
@@ -164,6 +174,7 @@ async function handleBill(ctx, action, id) {
       return ctx.reply(`${bill.merchant} is next due ${formatDay(bill.nextDue, { today })}. Send *skip ${bill.merchant.toLowerCase()}* to skip that one.`);
     }
     const next = await skipRecurring(user, id);
+    await ctx.done('bill-change', { id, before: { nextDue: toYmd(bill.nextDue) } });
     return ctx.reply(`⏭️ Skipped. ${bill.merchant} is next due ${formatDay(next.nextDue, { today })}.`);
   }
   if (action !== 'paid') return null;

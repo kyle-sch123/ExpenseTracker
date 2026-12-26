@@ -56,13 +56,17 @@ export async function settleDebt(user, person, amount) {
   const paid = amount === undefined || amount === null ? null : Math.abs(round2(Number(amount)));
   if (paid !== null && !(paid > 0)) throw new UserError('Please enter an amount.');
   if (paid === null || paid >= Math.abs(balance.amount)) {
-    await prisma.debt.updateMany({
-      where: { userId: user.id, settledAt: null, id: { in: balance.entries.map(e => e.id) } }, data: { settledAt: new Date() },
-    });
-    return { person: balance.person, settled: Math.abs(balance.amount), left: 0 };
+    const ids = balance.entries.map(e => e.id);
+    await prisma.debt.updateMany({ where: { userId: user.id, settledAt: null, id: { in: ids } }, data: { settledAt: new Date() } });
+    return { person: balance.person, settled: Math.abs(balance.amount), left: 0, ids };
   }
-  await addDebt(user, { person: balance.person, amount: balance.amount > 0 ? -paid : paid, note: 'Part payment' });
-  return { person: balance.person, settled: paid, left: round2(Math.abs(balance.amount) - paid) };
+  const added = await addDebt(user, { person: balance.person, amount: balance.amount > 0 ? -paid : paid, note: 'Part payment' });
+  return { person: balance.person, settled: paid, left: round2(Math.abs(balance.amount) - paid), ids: [], added: added.id };
+}
+
+/** Undo a settlement. */
+export function reopenDebts(user, ids) {
+  return prisma.debt.updateMany({ where: { userId: user.id, id: { in: ids } }, data: { settledAt: null } });
 }
 
 export async function deleteDebt(user, id) {

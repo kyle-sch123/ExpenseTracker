@@ -11,6 +11,16 @@ import { byCategory, byMerchant, loadEntries, monthlyTrend, previousPeriod, tota
 
 const FILLER = /\b(?:how much|how many|how often|what|whats|what's|did|do|does|have|has|had|i|we|me|my|our|spend|spent|spending|cost|costs|paid|pay|the|a|an|on|at|for|in|to|of|was|is|are|total|altogether|money|go|went|gone|show|all|list|times|time|so far|please|buy|bought|expenses?|purchases?|transactions?|slips?|receipts?|average|on average|per|usually|biggest|largest|highest|most|expensive|top|this|get|got|many|much|been|and)\b/gi;
 
+// Words people use for more than one category.
+const GROUPS = { food: ['groceries', 'dining'], 'food and drink': ['groceries', 'dining'], kos: ['groceries', 'dining'], car: ['gas', 'transport'] };
+
+/** The category or categories a word stands for, or null. */
+export function findCategories(text, custom = []) {
+  const word = String(text || '').trim().toLowerCase();
+  const own = custom.some(c => c.name === word);
+  return (!own && GROUPS[word]) || matchCategory(word, custom, { exact: true });
+}
+
 /**
  * Read common questions without AI: "how much did I spend on fuel last month?"
  * Returns null when the sentence has words left over that we do not understand.
@@ -34,7 +44,7 @@ export function parseQuestion(text, { today, custom = [] }) {
   const query = { metric, ...(period || defaultPeriod(today)) };
   delete query.rest;
   if (subject) {
-    const category = matchCategory(subject, custom, { exact: true });
+    const category = findCategories(subject, custom);
     const merchant = findMerchant(subject, { isName: true });
     if (merchant && merchant.alias === subject.replace(/[^a-z0-9 ]/g, '').trim()) query.merchant = merchant.name;
     else if (category) query.category = category;
@@ -86,7 +96,7 @@ export async function answerQuestion(user, query, { today, custom = [] }) {
     search: query.search, paymentMethod: query.paymentMethod, business: query.business,
   };
   const subject = [
-    query.category && `${categoryEmoji(query.category, custom)} ${categoryLabel(query.category)}`,
+    query.category && [query.category].flat().map(c => `${categoryEmoji(c, custom)} ${categoryLabel(c)}`).join(' and '),
     query.merchant && `at ${query.merchant}`,
     query.item && `with “${query.item}” on the slip`,
     query.search && `matching “${query.search}”`,

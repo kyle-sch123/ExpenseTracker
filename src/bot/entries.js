@@ -10,6 +10,8 @@ import {
   EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryEmoji, categoryLabel,
 } from '../config/categories.js';
 import { ownEntry, createEntry, deleteBatch, deleteEntry, latestEntry, resolveReview, updateEntry } from '../services/expenses.js';
+import { getSession } from '../services/conversationState.js';
+import { askWhatToUndo, removedText, restorePatch, reverse } from './undo.js';
 import { splitEntry } from '../services/debts.js';
 import { createRecurring, shiftDue } from '../services/recurring.js';
 import { applyRuleToPast } from '../services/rules.js';
@@ -41,14 +43,19 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
   const bills = entries.filter(e => e.recurring);
   const single = entries.filter(e => !e.recurring);
   const billNotes = [];
+  const billIds = [];
   let billButtons;
   for (const e of bills) {
     const { bill, note, buttons } = await saveBill(ctx, e);
     billNotes.push(note);
     if (bills.length === 1 && !single.length) billButtons = buttons;
-    ctx.lastBill = bill;
+    billIds.push(bill.id);
   }
-  if (!single.length) return ctx.reply(billNotes.join('\n\n'), billButtons);
+  if (!single.length) {
+    const id = await ctx.reply(billNotes.join('\n\n'), billButtons);
+    await ctx.done('bill', { ids: billIds, messageId: id });
+    return id;
+  }
 
   const batchId = nanoid(12);
   const results = [];
@@ -63,6 +70,7 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
       { id: `undo:${batchId}`, title: '↩️ Undo all' }, { id: 'cmd:summary', title: '📊 This month' },
     ]);
   await ctx.remember([id, ctx.messageId], saved);
+  await ctx.done('entries', { batchId, bills: billIds, messageId: id });
   return id;
 }
 
@@ -78,7 +86,9 @@ export async function saveBill(ctx, entry) {
     frequency: recurring.frequency, nextDue, ...(recurring.day && { anchorDay: recurring.day }),
   });
   const income = bill.type === 'income';
-  const note = `🔁 *${bill.merchant}*: ${formatMoney(bill.amount, bill.currency)} ${bill.frequency}\n${income ? 'Next expected' : 'Next due'}: ${relativeDay(bill.nextDue, today)}${income ? '' : '. I will remind you the day before.'}`;
+  const due = relativeDay(bill.nextDue, today, { inline: true });
+  const reminder = !income && user.reminders && (due === 'today' ? ' After that I will remind you the day before.' : ' I will remind you the day before.');
+  const note = `🔁 *${bill.merchant}*: ${formatMoney(bill.amount, bill.currency)} ${bill.frequency}\n${income ? 'Next expected' : 'Next due'}: ${due}.${reminder || ''}`;
   const buttons = [
     { id: `bill:paid:${bill.id}`, title: income ? '✅ Received today' : '✅ Paid today' },
     { id: `bill:day:${bill.id}`, title: '📅 Change day' },
@@ -111,6 +121,7 @@ export async function replyWithSlip(ctx, result, extraIds = []) {
   }
   const id = await ctx.reply(paragraphs(entryCard(entry, { user, today, custom }), warning, notes), buttons);
   await ctx.remember([id, ctx.messageId, ...extraIds], [entry]);
+  await ctx.done('entries', { batchId: entry.batchId, messageId: id });
   return id;
 }
 
@@ -140,6 +151,7 @@ export async function answerSlip(ctx, { id }, text) {
 
 export async function splitNote(ctx, entry, people, ways) {
   const { share, names } = await splitEntry(ctx.user, entry, people, ways);
+  await ctx.done('split', { id: entry.id });
   return `🤝 Split: ${names.join(' and ')} ${names.length === 1 ? 'owes' : 'each owe'} you *${formatMoney(share, ctx.user.currency)}*. Send *owed* to see who owes what.`;
 }
 
@@ -155,6 +167,7 @@ async function repliedEntries(ctx) {
 }
 
 const goneText = 'That expense is no longer there.';
+const unknownMessage = "I can't tell which expense that message was about. Send *recent* to see the latest ones, or change it on your dashboard.";
 
 // ── Corrections ──────────────────────────────────────────────────────────────
 
@@ -176,15 +189,15 @@ export async function tryCorrection(ctx, text) {
     await ctx.reply('That message was about several expenses. Reply to a message about just one, or open the dashboard to change them.');
     return true;
   }
-  const entry = replied ? replied[0] : await latestEntry(user);
-  if (!entry) {
-    await ctx.reply('There is no recent expense to change. Reply to one of my messages to pick an older one.');
+  if (change.action === 'undo') {
+    if (replied) await replyRemoved(ctx, replied.length === 1 ? [await deleteEntry(user, replied[0].id)] : await deleteBatch(user, replied[0].batchId));
+    else if (ctx.replyTo) await ctx.reply(unknownMessage);
+    else await askWhatToUndo(ctx);
     return true;
   }
-
-  if (change.action === 'undo') {
-    const removed = replied?.length === 1 ? [await deleteEntry(user, entry.id)] : await deleteBatch(user, entry.batchId || '');
-    await replyRemoved(ctx, removed.length ? removed : [await deleteEntry(user, entry.id)]);
+  const entry = replied ? replied[0] : (ctx.replyTo ? null : await latestEntry(user));
+  if (!entry) {
+    await ctx.reply(ctx.replyTo ? unknownMessage : 'There is no recent expense to change. Reply to one of my messages to pick an older one.');
     return true;
   }
   if (change.action === 'split') {
@@ -197,8 +210,7 @@ export async function tryCorrection(ctx, text) {
     return true;
   }
   if (change.action === 'repeat') {
-    const { note, buttons } = await repeatEntry(ctx, entry, change.recurring);
-    await ctx.reply(note, buttons);
+    await repeatEntry(ctx, entry, change.recurring);
     return true;
   }
 
@@ -212,7 +224,7 @@ export async function tryCorrection(ctx, text) {
 /** Change an entry and show the result. */
 async function applyPatch(ctx, id, patch, { learn } = {}) {
   const { user, today, custom } = ctx;
-  const { entry, learned, alerts } = await updateEntry(user, id, patch, { today, learn });
+  const { entry, before, learned, alerts } = await updateEntry(user, id, patch, { today, learn });
   const lesson = learned && `🧠 From now on I file ${learned.merchant} under ${categoryLabel(learned.category)}.`;
   const sentId = await ctx.reply(
     paragraphs(entryCard(entry, { user, today, custom, title: '✏️ *Updated*' }), lesson, alerts),
@@ -220,16 +232,17 @@ async function applyPatch(ctx, id, patch, { learn } = {}) {
       { id: `past:${learned.id}`, title: 'Fix older ones too' },
       { id: `norule:${learned.id}`, title: 'Only this one' },
       { id: `edit:${entry.id}`, title: '✏️ Edit' },
-    ] : entryButtons(entry),
+    ] : [{ id: `revert:${entry.id}`, title: '↩️ Undo' }, ...entryButtons(entry).slice(1)],
   );
   await ctx.remember(sentId, [entry]);
+  // A slip without an amount cannot go back to having none.
+  if (before.total === 0) await ctx.done('entries', { batchId: entry.batchId, messageId: sentId });
+  else await ctx.done('change', { id, before: restorePatch(before, entry), rule: learned && { id: learned.id, previous: learned.previous }, messageId: sentId });
 }
 
 async function replyRemoved(ctx, entries) {
-  const { user, today, custom } = ctx;
-  await ctx.reply(entries.length === 1
-    ? `🗑️ Removed: ${entryLine(entries[0], user, today, custom)}`
-    : `🗑️ Removed ${entries.length} entries, ${formatMoney(entries.reduce((n, e) => n + e.homeTotal, 0), user.currency)} in total.`);
+  await ctx.reply(removedText(ctx, entries));
+  await ctx.done('final');
 }
 
 /** Turn an entry into a bill; the entry counts as its latest payment. */
@@ -245,10 +258,11 @@ async function repeatEntry(ctx, entry, recurring) {
     prisma.receipt.update({ where: { id: entry.id }, data: { recurringId: bill.id } }),
     prisma.recurring.update({ where: { id: bill.id }, data: { lastPaidAt: entry.date } }),
   ]);
-  return {
-    note: `🔁 *${bill.merchant}* is now a ${bill.frequency} bill of ${formatMoney(bill.amount, bill.currency)}. Next one: ${formatDay(bill.nextDue, { today: ctx.today })}. I will remind you the day before.`,
-    buttons: [{ id: `bill:day:${bill.id}`, title: '📅 Change day' }, { id: `bill:del:${bill.id}`, title: '↩️ Undo' }],
-  };
+  await ctx.reply(
+    `🔁 *${bill.merchant}* is now a ${bill.frequency} bill of ${formatMoney(bill.amount, bill.currency)}. Next one: ${formatDay(bill.nextDue, { today: ctx.today })}. I will remind you the day before.`,
+    [{ id: `bill:day:${bill.id}`, title: '📅 Change day' }, { id: `bill:del:${bill.id}`, title: '↩️ Undo' }],
+  );
+  await ctx.done('bill', { ids: [bill.id] });
 }
 
 // ── Buttons ──────────────────────────────────────────────────────────────────
@@ -306,10 +320,7 @@ async function chooseEdit(ctx, id, field) {
   if (field === 'delete') return replyRemoved(ctx, [await deleteEntry(user, id)]);
   if (field === 'business') return applyPatch(ctx, id, { isBusiness: !entry.isBusiness });
   if (field === 'private') return applyPatch(ctx, id, { isPrivate: Boolean(entry.householdId) });
-  if (field === 'repeat') {
-    const { note, buttons } = await repeatEntry(ctx, entry, { frequency: 'monthly' });
-    return ctx.reply(note, buttons);
-  }
+  if (field === 'repeat') return repeatEntry(ctx, entry, { frequency: 'monthly' });
   if (!EDIT_FIELDS[field]) return null;
   await setSession(user.phone, 'edit', { id, field });
   return ctx.reply(EDIT_FIELDS[field].ask);
@@ -385,6 +396,15 @@ export async function handleEntryAction(ctx, id) {
         await (removed.length ? replyRemoved(ctx, removed) : ctx.reply(goneText));
         return true;
       }
+      case 'revert': {
+        const session = await getSession(user.phone);
+        if (session?.step === 'done' && session.data.kind === 'change' && session.data.id === a) {
+          await clearSession(user.phone);
+          return reverse(ctx, session.data);
+        }
+        await ctx.reply("I can't undo that change any more. Tap *Edit* to change it.");
+        return true;
+      }
       case 'cat': await askCategory(ctx, a, Number(b) || 0); return true;
       case 'setcat': await clearSession(user.phone); await applyPatch(ctx, a, { category: b }); return true;
       case 'edit': await showEditMenu(ctx, a); return true;
@@ -404,6 +424,7 @@ export async function handleEntryAction(ctx, id) {
       case 'norule':
         await prisma.merchantRule.deleteMany({ where: { id: a, userId: user.id } });
         await ctx.reply('👍 Only this one, then.');
+        await clearSession(user.phone);
         return true;
       default: return false;
     }
