@@ -123,7 +123,7 @@ export function billNote(bill, today) {
   if (bill.isExtra) return `🔁 Your ${name} was already logged for this time, so this one is extra. ${next}`;
   const { priceChange, missed } = bill;
   return [
-    bill.finished ? `🎉 That was the last payment for ${bill.merchant}.` : `🔁 Counts as your ${name}${missed ? ` of ${formatDay(bill.paidFor, { today })}` : ''}. ${next}`,
+    bill.wasOnce ? `✅ ${bill.merchant} is off your list.` : bill.finished ? `🎉 That was the last payment for ${bill.merchant}.` : `🔁 Counts as your ${name}${missed ? ` of ${formatDay(bill.paidFor, { today })}` : ''}. ${next}`,
     missed > 0 && `⚠️ ${missed === 1 ? 'The one before that was' : `The ${missed} before that were`} never logged.`,
     priceChange && `${priceChange.to > priceChange.from ? '📈' : '📉'} It went from ${money(priceChange.from)} to ${money(priceChange.to)}.`,
     bill.keepsPrice && !bill.finished && `I keep expecting ${money(bill.amount)} the next time.`,

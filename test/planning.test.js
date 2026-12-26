@@ -111,7 +111,7 @@ test('the paid button works once per due date', async () => {
 test('changing the day through the button', async () => {
   const [saved] = await app.say(user, 'gym 500 monthly');
   await app.tap(user, button(saved, 'Change day'));
-  assert.match(await say('the 25th'), /Gym.*next due/);
+  assert.match(await say('the 25th'), /Gym[^]*Next due/);
   const bill = await app.prisma.recurring.findFirst();
   assert.deepEqual([bill.anchorDay, bill.nextDue.getUTCDate()], [25, 25]);
 });

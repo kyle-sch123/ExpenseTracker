@@ -16,7 +16,7 @@ const MAX_INTERVAL = 60;
 
 // How many days before the due date a payment still counts as that bill.
 const EARLY_DAYS = { weekly: 3, monthly: 10, yearly: 30 };
-const earlyDays = ({ frequency, interval = 1 }) => Math.min(30, EARLY_DAYS[frequency] * interval);
+const earlyDays = ({ frequency, interval = 1, ...bill }) => (isOnce(bill) ? 30 : Math.min(30, EARLY_DAYS[frequency] * interval));
 // Bills that differ from month to month, such as electricity.
 const AMOUNT_TOLERANCE = 0.35;
 // Part payments that come this close add up to the whole bill.
@@ -28,11 +28,14 @@ export function shiftDue({ frequency, interval = 1, anchorDay }, ymd, step = 1) 
   return addMonths(ymd, (frequency === 'yearly' ? 12 : 1) * interval * step, anchorDay);
 }
 
-/** "monthly", or "every 3 months" */
-export const rhythm = ({ frequency, interval = 1 }) => (interval > 1 ? `every ${interval} ${UNITS[frequency]}s` : frequency);
+/** A single payment, such as the plumber on Friday: one is left, and none came before it. */
+export const isOnce = ({ remaining, lastPaidAt }) => remaining === 1 && !lastPaidAt;
 
-/** What a bill from listRecurring costs a month, in the person's own currency. */
-export const monthlyCost = ({ homeAmount, frequency, interval = 1 }) => round2(homeAmount * TIMES_A_YEAR[frequency] / interval / 12);
+/** "monthly", "every 3 months" or "once" */
+export const rhythm = ({ frequency, interval = 1, ...bill }) => (isOnce(bill) ? 'once' : interval > 1 ? `every ${interval} ${UNITS[frequency]}s` : frequency);
+
+/** What a bill from listRecurring costs a month, in the person's own currency. A single payment is not a monthly cost. */
+export const monthlyCost = ({ homeAmount, frequency, interval = 1, ...bill }) => (isOnce(bill) ? 0 : round2(homeAmount * TIMES_A_YEAR[frequency] / interval / 12));
 
 /** What is still to be paid for the next due date. */
 export const toPay = bill => round2(bill.amount - (bill.paidSoFar || 0));
@@ -256,7 +259,7 @@ function judgePayment(bill, { total, currency, ymd }, isPart) {
     return { remaining, ...(remaining === 0 && { active: false }) };
   };
 
-  let period = total > 0 ? periodOf(bill, ymd) : 'older';
+  let period = total > 0 ? (isOnce(bill) ? 'next' : periodOf(bill, ymd)) : 'older';
   if (period === 'before') {
     const wasPaid = last && diffDays(shiftDue(bill, due, -1), last) <= earlyDays(bill);
     // Instalments may be paid ahead, even on the same day.
@@ -284,6 +287,7 @@ function judgePayment(bill, { total, currency, ymd }, isPart) {
   return {
     data, paidFor, missed,
     finished: data.remaining === 0,
+    wasOnce: isOnce(bill),
     priceChange: isNewPrice && Math.abs(total - bill.amount) >= Math.max(1, bill.amount * 0.01) ? { from: bill.amount, to: total } : null,
     keepsPrice: isSameMoney && !soFar && !isWhole,
   };
@@ -379,12 +383,11 @@ export async function undoPayments(entries) {
   });
 }
 
-/** Skip one due date without logging anything. */
+/** Skip one due date without logging anything. A single payment has no next one: it is off the list. */
 export async function skipRecurring(user, id) {
   const bill = await ownRecurring(user, id);
-  return prisma.recurring.update({
-    where: { id: bill.id }, data: { nextDue: fromYmd(shiftDue(bill, toYmd(bill.nextDue))), paidSoFar: 0 },
-  });
+  const data = isOnce(bill) ? { active: false, remaining: 0 } : { nextDue: fromYmd(shiftDue(bill, toYmd(bill.nextDue))), paidSoFar: 0 };
+  return prisma.recurring.update({ where: { id: bill.id }, data });
 }
 
 /**

@@ -79,6 +79,15 @@ test('dates in a sentence', () => {
   };
   for (const [text, [date, rest]] of Object.entries(cases)) assert.deepEqual(extractDate(text, TODAY), { date, rest }, text);
   assert.equal(extractDate('due 3 march', TODAY, { future: true }).date, '2027-03-03');
+  assert.deepEqual(extractDate('brood 20 vrydag', TODAY), { date: '2026-12-25', rest: 'brood 20' });
+  assert.equal(extractDate('coffee 45 in 3 days', TODAY).date, null, 'only what is still to come can be in 3 days');
+  // TODAY is a Saturday.
+  const coming = {
+    tomorrow: '2026-12-27', 'tomorrow morning': '2026-12-27', môre: '2026-12-27', 'day after tomorrow': '2026-12-28', 'in 3 days': '2026-12-29',
+    'in two weeks': '2027-01-09', 'in a month': '2027-01-26', 'next week': '2027-01-02', 'next month': '2027-01-26', friday: '2027-01-01',
+    'coming friday': '2027-01-01', vrydag: '2027-01-01', 'on the 5th': '2027-01-05', '3 jan': '2027-01-03', 'this weekend': '2026-12-26',
+  };
+  for (const [text, date] of Object.entries(coming)) assert.deepEqual(extractDate(text, TODAY, { future: true }), { date, rest: '' }, text);
   assert.equal(nearestMonthDay(31, '2026-02-10', true), '2026-02-28');
 });
 

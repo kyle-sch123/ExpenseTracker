@@ -8,25 +8,28 @@ import { clearSession, getSession, setSession } from '../services/conversationSt
 import { ownEntry } from '../services/expenses.js';
 import { commitImport } from '../services/importer.js';
 import {
-  answerSuggestion, deleteRecurring, ownRecurring, rhythm, skipRecurring, updateRecurring,
+  answerSuggestion, deleteRecurring, ownRecurring, rhythm, updateRecurring,
 } from '../services/recurring.js';
 import { claimEntry, dropShares } from '../services/debts.js';
 import { deleteTrip } from '../services/trips.js';
 import { deleteUser } from '../services/userService.js';
 import { handleAccountAction } from './accounts.js';
 import { handleAdminAction } from './admin.js';
-import { payBills, runCommand } from './commands.js';
+import { isWhen, newBill, payBills, skipOne } from './bills.js';
+import { runCommand } from './commands.js';
 import { isUndo, parseCorrection } from './corrections.js';
-import { answerEdit, answerSlip, askWhatFor, claimFor, handleEntryAction, saveEntries, splitNote } from './entries.js';
+import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, splitNote } from './entries.js';
 import { plural } from './messages.js';
 import { reverse, undoLast } from './undo.js';
 import { extractAmount, looksLikeQuestion, matchCategory, parseQuickAdd, paymentMethod, readBillDay } from './quickAdd.js';
 
 // These always mean the command, even while the bot is waiting for an answer.
 const LEAVES_FLOW = /^(?:\/?(?:help|menu|hi|hello|summary|recent|bills?|budgets?|goals?|dashboard|settings|export|review|categories|household|undo|left|owed|debts|claims|accounts|balance|trips|today))$/i;
+// So do these, with more words after them.
+const IS_COMMAND = /^(?:(?:please\s+)?remind\s+(?:me|us)|don'?t\s+forget|reminders?|(?:show|export|search|delete)\s+\S|(?:bill|budget|balance|goal)\s+\S.*\d)/i;
 // While a question is open these only close it. ("stop" by itself otherwise stops the summaries.)
 const CLOSES = /^(?:cancel|no|nope|no thanks|never ?mind|nothing|stop|skip|forget it|i (?:don'?t|do not) know|dunno|idk|no idea|not sure|nee|los dit|los maar|ek weet nie)[.!]*$/i;
-const CLOSED = { import: null, wipe: '👍 Nothing was erased.', edit: '👍 OK, I left it as it is.', slip: '👍 OK, I left it as it is.', split: '👍 OK, not split.', claim: '👍 OK, no claim.', 'bill-day': '👍 OK, the date stays as it is.' };
+const CLOSED = { import: null, wipe: '👍 Nothing was erased.', edit: '👍 OK, I left it as it is.', slip: '👍 OK, I left it as it is.', split: '👍 OK, not split.', claim: '👍 OK, no claim.', 'bill-day': '👍 OK, the date stays as it is.', bill: '👍 OK, I left it.' };
 
 /** "60", "R60" or "it was 60": an amount and nothing else. */
 function onlyAmount(ctx, text) {
@@ -117,8 +120,17 @@ const STEPS = {
     const before = await ownRecurring(ctx.user, id);
     const bill = await updateRecurring(ctx.user, id, { nextDue, ...(day && { anchorDay: day }) });
     await ctx.done('bills', { bills: [{ id, before }] });
-    await ctx.reply(`📅 *${bill.merchant}* is next due ${relativeDay(bill.nextDue, today, { inline: true })}, ${rhythm(bill)}.`);
+    await ctx.reply(`📅 *${bill.merchant}*: ${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)}\n${dueNote(ctx, bill)}`);
     return true;
+  },
+
+  /** What a new bill costs, or when it is due. "8000 every month" answers both. */
+  async bill(ctx, { text: about, once, asks }, text) {
+    if (looksLikeQuestion(text)) return false;
+    if (asks === 'day') return isWhen(text, ctx.today) ? newBill(ctx, `${about} ${/^\d+$/.test(text) ? `on the ${text}th` : text}`, { once }) : false;
+    const money = onlyAmount(ctx, text) || extractAmount(text);
+    if (!money || (money.rest && !isWhen(money.rest, ctx.today))) return false;
+    return newBill(ctx, `${money.currency || ''} ${money.amount} ${about} ${money.rest || ''}`.trim(), { once });
   },
 
   async import(ctx, { rows }, text) {
@@ -179,7 +191,7 @@ export async function continueFlow(ctx, text) {
     return false;
   }
   const step = STEPS[session.step];
-  if (!step || LEAVES_FLOW.test(text)) return false;
+  if (!step || LEAVES_FLOW.test(text) || IS_COMMAND.test(text)) return false;
   const data = session.data || {};
   const open = session.step !== 'how-much' || data.asked; // a lookup is not a question
   if (open && CLOSED[session.step] !== null && CLOSES.test(text)) {
@@ -258,11 +270,15 @@ async function handleBill(ctx, action, id) {
     if (toYmd(bill.nextDue) > today && diffDays(toYmd(bill.nextDue), today) > 10) {
       return ctx.reply(`${bill.merchant} is next due ${formatDay(bill.nextDue, { today })}. Send *skip ${bill.merchant.toLowerCase()}* to skip that one.`);
     }
-    const next = await skipRecurring(user, id);
+    return bill.active ? skipOne(ctx, bill) : ctx.reply(`👍 ${bill.merchant} is off your list already.`);
+  }
+  if (action === 'once' || action === 'repeat') {
+    const changed = await updateRecurring(user, id, { remaining: action === 'once' ? 1 : null });
     await ctx.done('bills', { bills: [{ id, before: bill }] });
-    return ctx.reply(`⏭️ Skipped. ${bill.merchant} is next due ${formatDay(next.nextDue, { today })}.`);
+    return ctx.reply(`${action === 'once' ? '🔔' : '🔁'} *${changed.merchant}*: ${formatMoney(changed.amount, changed.currency)} ${rhythm(changed)}\n${dueNote(ctx, changed)}`);
   }
   if (action !== 'paid') return null;
+  if (!bill.active && bill.remaining === 0) return ctx.reply(`👍 ${bill.merchant} is already paid.`);
   // The button stays on the screen, so it can be pressed after "paid netflix".
   if (bill.lastPaidAt && diffDays(today, toYmd(bill.lastPaidAt)) <= 3 && toYmd(bill.nextDue) > today) {
     return ctx.reply(`👍 You already logged ${bill.merchant} (${relativeDay(bill.lastPaidAt, today, { inline: true })}). Next one: ${formatDay(bill.nextDue, { today })}.`);

@@ -8,7 +8,7 @@ import { categoryEmoji, categoryLabel, isIncomeCategory } from '../config/catego
 import { findMerchant, merchantKey } from '../config/merchants.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import {
-  addDays, extractDate, extractPeriod, formatDay, fromYmd, monthRange, relativeDay,
+  extractDate, extractPeriod, formatDay, fromYmd, monthRange, relativeDay,
   taxYearOf, toYmd,
 } from '../utils/dates.js';
 import {
@@ -24,18 +24,17 @@ import { contribute, createGoal, deleteGoal, findGoal, listGoals } from '../serv
 import {
   createHousehold, getHousehold, joinHousehold, leaveHousehold, memberName,
 } from '../services/household.js';
-import {
-  dueBetween, findRecurring, listRecurring, monthlyCost, rhythm, skipRecurring, toPay, updateRecurring,
-} from '../services/recurring.js';
+import { listRecurring } from '../services/recurring.js';
 import { applyRuleToPast, deleteRule, learnRule, listRules } from '../services/rules.js';
 import { taxYearOverview } from '../services/tax.js';
 import { addTrip, currentTaxYear, logbook, recordOdometer } from '../services/trips.js';
 import { resetToken } from '../services/userService.js';
 import { answerQuestion, findCategories } from '../services/questions.js';
 import { goalDeadline } from './corrections.js';
-import { extractAmount, looksLikeQuestion, matchCategory, parseQuickAdd } from './quickAdd.js';
-import { ACCOUNT_COMMANDS, PAY_OFF_COMMANDS, moved, showAccounts } from './accounts.js';
-import { saveBill, saveEntries, showReview } from './entries.js';
+import { extractAmount, matchCategory } from './quickAdd.js';
+import { ACCOUNT_COMMANDS, moved, showAccounts } from './accounts.js';
+import { BILL_COMMANDS, stopBill } from './bills.js';
+import { showReview } from './entries.js';
 import { HELP_MENU, clean, entryLine, helpText, money, plural } from './messages.js';
 import { NAME, PEOPLE_COMMANDS } from './people.js';
 
@@ -253,100 +252,7 @@ async function dropBudget(ctx, text) {
   return ctx.reply(`🗑️ Removed the budget for ${match.label}.`);
 }
 
-// ── Bills ────────────────────────────────────────────────────────────────────
-
-async function showBills(ctx) {
-  const { today } = ctx;
-  const bills = await listRecurring(ctx.user);
-  if (!bills.length) return ctx.reply('🔁 No bills yet. Add one like this: *bill netflix 199 monthly on the 5th*. I will remind you the day before.');
-  const line = b => [
-    `${categoryEmoji(b.category, ctx.custom)} *${b.merchant}*: ${formatMoney(b.amount, b.currency)} ${rhythm(b)}`,
-    `${toYmd(b.nextDue) < today ? 'was due' : 'due'} ${relativeDay(b.nextDue, today, { inline: true })}`,
-    b.paidSoFar > 0 && `${formatMoney(toPay(b), b.currency)} still to pay`,
-    b.remaining && `${plural(b.remaining, 'payment')} left`,
-  ].filter(Boolean).join(', ');
-  const out = bills.filter(b => b.type === 'expense');
-  const income = bills.filter(b => b.type === 'income');
-  const month = out.reduce((n, b) => n + monthlyCost(b), 0);
-  const week = dueBetween(out, today, addDays(today, 7));
-  return ctx.reply([
-    `🔁 *Bills: ${money(ctx, month, 0)} a month*`,
-    out.map(line).join('\n'),
-    income.length && `💰 *Regular income*\n${income.map(line).join('\n')}`,
-    week.length && `Due in the next 7 days: *${money(ctx, week.reduce((n, d) => n + d.homeAmount, 0), 0)}*`,
-    '_Send *paid netflix*, *skip netflix* or *stop netflix*._',
-  ].filter(Boolean).join('\n\n'));
-}
-
-async function addBill(ctx, text) {
-  if (/^(?:(?:this|that|it)\s+)?to\b/i.test(text)) return false; // "bill this to Acme" is a claim
-  const parsed = parseQuickAdd(text, { today: ctx.today, custom: ctx.custom, asBill: true });
-  if (!parsed || parsed.length !== 1 || !parsed[0].merchant) return ctx.reply('Tell me the name, the amount and when. For example: *bill netflix 199 monthly on the 5th*');
-  const { bill, note, buttons } = await saveBill(ctx, parsed[0]);
-  await ctx.done('bills', { bills: [{ id: bill.id, before: bill.earlier }] });
-  return ctx.reply(note, buttons);
-}
-
-/** Log a payment for each of these bills. Also used by the buttons. */
-export async function payBills(ctx, bills, { amount, currency, date = ctx.today } = {}) {
-  await saveEntries(ctx, bills.map(bill => ({
-    type: bill.type, amount: amount ?? toPay(bill), currency: currency || bill.currency, merchant: bill.merchant,
-    category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date, bill,
-  })));
-}
-
-async function paid(ctx, text) {
-  if (looksLikeQuestion(text)) return false;
-  const { date, rest } = extractDate(text, ctx.today);
-  const amount = extractAmount(rest);
-  const name = clean(amount ? amount.rest : rest).replace(/^(?:the|my|for)\s+|\s+(?:bill|debit order|subscription|for|of)$/gi, '');
-  const bill = name && await findRecurring(ctx.user, name).catch(err => {
-    // Several with that name: the amount may tell which.
-    const fitting = err.bills?.filter(b => [b.amount, toPay(b)].includes(amount?.amount));
-    if (fitting?.length === 1) return fitting[0];
-    throw err;
-  });
-  // "paid gym 500" may be for "Gym membership", but "paid gym shoes 500" is not for "Gym".
-  if (!bill || !`${merchantKey(bill.merchant)} `.startsWith(`${merchantKey(name)} `)) return false;
-  if (!amount && bill.lastPaidAt && toYmd(bill.lastPaidAt) === (date || ctx.today)) {
-    return ctx.reply(`👍 You already logged ${bill.merchant} for ${relativeDay(bill.lastPaidAt, ctx.today, { inline: true })}. Send *paid ${bill.merchant.toLowerCase()} ${bill.amount}* to log it again.`);
-  }
-  return payBills(ctx, [bill], { amount: amount?.amount, currency: amount?.currency, date: date || ctx.today });
-}
-
-/** "gym is now 650", "change netflix to 229": a tracked bill gets a new amount. */
-async function changeBill(ctx, name, text) {
-  const amount = extractAmount(text);
-  const bill = amount && !amount.rest && await findRecurring(ctx.user, clean(name).replace(/^(?:the|my)\s+|\s+(?:bill|subscription|debit order)$/gi, ''));
-  if (!bill) return false;
-  const updated = await updateRecurring(ctx.user, bill.id, { amount: amount.amount });
-  await ctx.done('bills', { bills: [{ id: bill.id, before: bill }] });
-  return ctx.reply(`🔁 *${updated.merchant}* is now ${formatMoney(updated.amount, updated.currency)} ${rhythm(updated)} (was ${formatMoney(bill.amount, bill.currency)}).`);
-}
-
-async function skipBill(ctx, name) {
-  const bill = await findRecurring(ctx.user, name);
-  if (!bill) return false;
-  const next = await skipRecurring(ctx.user, bill.id);
-  await ctx.done('bills', { bills: [{ id: bill.id, before: bill }] });
-  return ctx.reply(`⏭️ Skipped ${bill.merchant}. Next one: ${formatDay(next.nextDue, { today: ctx.today })}.`);
-}
-
-async function stopBill(ctx, name) {
-  const amount = extractAmount(name);
-  const bill = await findRecurring(ctx.user, clean(amount ? amount.rest : name).replace(/^(?:the|my)\s+|\s+(?:bill|subscription|debit order|membership|contract)$/gi, ''));
-  if (!bill) return false;
-  // "cancel gym membership 300" may also be a fee that was paid, so it asks first.
-  if (amount) {
-    return ctx.reply(`Stop tracking *${bill.merchant}* (${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)})?\nIf the ${money(ctx, amount.amount)} is something you paid, send it like *${bill.merchant.toLowerCase()} fee ${amount.amount}*.`, [
-      { id: `cmd:stop ${bill.merchant}`.slice(0, 200), title: '🛑 Stop it' }, { id: 'cmd:bills', title: 'Keep it' },
-    ]);
-  }
-  await updateRecurring(ctx.user, bill.id, { active: false });
-  await ctx.done('bills', { bills: [{ id: bill.id, before: bill }] });
-  const saving = bill.category === 'subscriptions' ? ` If you cancelled it, that saves ${money(ctx, monthlyCost(bill) * 12, 0)} a year.` : '';
-  return ctx.reply(`🛑 Stopped tracking ${bill.merchant}.${saving} Past payments stay.`);
-}
+// ── Deleting by name ─────────────────────────────────────────────────────────
 
 /** "delete coffee", "remove 45": show the latest one and ask, because names and amounts are easily mixed up. */
 async function deleteByName(ctx, name) {
@@ -364,15 +270,6 @@ async function deleteByName(ctx, name) {
   ]);
 }
 
-async function autoBill(ctx, name) {
-  const bill = await findRecurring(ctx.user, name);
-  if (!bill) return false;
-  const updated = await updateRecurring(ctx.user, bill.id, { autoLog: !bill.autoLog });
-  await ctx.done('bills', { bills: [{ id: bill.id, before: bill }] });
-  return ctx.reply(updated.autoLog
-    ? `🤖 I will log ${bill.merchant} by myself on the day it is due.`
-    : `👍 I will remind you about ${bill.merchant} instead of logging it.`);
-}
 
 // ── Goals ────────────────────────────────────────────────────────────────────
 
@@ -669,6 +566,9 @@ async function topShops(ctx) {
 
 // ── The list ─────────────────────────────────────────────────────────────────
 
+/** "stop reminders", "turn off reminders", "no more reminders", "reminders off". Group 1 or 2 is there when it goes off. */
+const onOrOff = what => new RegExp(`^(?:(stop|no(?:\\s+more)?|(?:turn|switch)\\s+off)|start|resume|(?:turn|switch)\\s+on)\\s+(?:the\\s+|my\\s+|all\\s+)?${what}$|^(?:(?:turn|switch)\\s+)?(?:the\\s+|my\\s+)?${what}\\s+(?:(off)|on)$`, 'i');
+
 const COMMANDS = [
   [/^(?:hi|hello|hey|hallo|start|menu|sawubona|molo|howzit)$/i, ctx => ctx.list(`👋 Hi${ctx.user.name ? ` ${ctx.user.name}` : ''}! Tell me what you spent (*coffee 45*), send a slip, or pick something here.`, 'Menu', HELP_MENU)],
   [/^(?:help|commands|\?|hulp)$/i, ctx => ctx.reply(helpText())],
@@ -693,16 +593,7 @@ const COMMANDS = [
   [/^(?:set\s+)?(?:a\s+)?(?:(my|personal)\s+)?budget\s+(.+)$/i, (ctx, m) => budget(ctx, `${m[1] || ''} ${m[2]}`.trim())],
   [/^(?:set\s+)?((?:my\s+)?[\p{L} &-]+?)\s+budget\s+(?:to\s+|of\s+|is\s+)?(\S.*)$/iu, (ctx, m) => (extractAmount(m[2]) ? budget(ctx, `${m[1]} ${m[2]}`) : false)],
 
-  [/^(?:bills?|subscriptions?|subs|recurring|debit orders?)$/i, showBills],
-  [/^(?:add\s+)?(?:a\s+)?(?:bill|subscription|debit order|recurring)\s*:?\s+(.+)$/i, (ctx, m) => addBill(ctx, m[1])],
-  [/^remind me to pay\s+(.+)$/i, (ctx, m) => addBill(ctx, m[1])],
-  ...PAY_OFF_COMMANDS,
-  [/^(?:i\s+)?paid\s+(?:the\s+|my\s+)?(.+)$/i, (ctx, m) => paid(ctx, m[1])],
-  [/^(?:the\s+|my\s+)?([\p{L} '&-]{2,40}?)\s+(?:is\s+)?paid$/iu, (ctx, m) => paid(ctx, m[1])],
-  [/^(?:change|update|set)\s+(?:the\s+|my\s+)?(.+?)\s+to\s+(\S*\d.*)$/i, (ctx, m) => changeBill(ctx, m[1], m[2])],
-  [/^(?:the\s+|my\s+)?(.+?)\s+(?:is\s+now|now\s+costs|went\s+up\s+to|goes\s+up\s+to|increased\s+to|went\s+down\s+to)\s+(\S*\d.*)$/i, (ctx, m) => changeBill(ctx, m[1], m[2])],
-  [/^skip\s+(?:the\s+)?(.+)$/i, (ctx, m) => skipBill(ctx, m[1])],
-  [/^auto(?:[ -]?log)?\s+(.+)$/i, (ctx, m) => autoBill(ctx, m[1])],
+  ...BILL_COMMANDS,
 
   [/^(?:goals?|how much have i saved(?: so far| up)?)\??$/i, showGoals],
   [/^(?:remove|delete|cancel|stop)\s+(?:goal\s+(.+)|(.+?)\s+goal)$/i, (ctx, m) => dropGoal(ctx, m[1] || m[2])],
@@ -775,13 +666,13 @@ const COMMANDS = [
     await update(ctx, { timezone: m[1] });
     return ctx.reply(`🕐 Time zone set to *${m[1]}*.`);
   }],
-  [/^(stop|start)\s+(?:the\s+)?(?:weekly\s+|monthly\s+)?summar(?:y|ies)$/i, async (ctx, m) => {
-    const on = m[1].toLowerCase() === 'start';
+  [onOrOff('(?:weekly\\s+|monthly\\s+)?summar(?:y|ies)'), async (ctx, m) => {
+    const on = !m[1] && !m[2];
     await update(ctx, { summaries: on });
     return ctx.reply(on ? '📊 Summaries are on: every Monday and on the 1st.' : '🔕 No more summaries. Send *start summary* to get them back.');
   }],
-  [/^(stop|start)\s+reminders?$/i, async (ctx, m) => {
-    const on = m[1].toLowerCase() === 'start';
+  [onOrOff('reminders?'), async (ctx, m) => {
+    const on = !m[1] && !m[2];
     await update(ctx, { reminders: on });
     return ctx.reply(on ? '🔔 Reminders are on.' : '🔕 No more reminders. Send *start reminders* to get them back.');
   }],

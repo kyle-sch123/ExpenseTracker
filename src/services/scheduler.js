@@ -12,7 +12,7 @@ import { budgetStatus, describeBudget } from './budgets.js';
 import { customCategories } from './categories.js';
 import { createEntry, repairExchangeRates } from './expenses.js';
 import { deliverNotices, queueNotice } from './notifications.js';
-import { dueBetween, listRecurring, ownRecurring, rhythm, suggestRecurring, toPay } from './recurring.js';
+import { dueBetween, isOnce, listRecurring, ownRecurring, rhythm, suggestRecurring, toPay } from './recurring.js';
 import { sentThisMonth } from './whatsapp.js';
 
 const MORNING = 7;
@@ -56,7 +56,8 @@ async function remindBills(user, today) {
   }
 
   if (!user.reminders) return;
-  const due = dueBetween(bills.filter(b => !b.autoLog && b.type === 'expense'), today, addDays(today, 2));
+  // "Remind me on Friday" is for that Friday. Other bills are announced the day before.
+  const due = dueBetween(bills.filter(b => !b.autoLog && b.type === 'expense'), today, addDays(today, 2)).filter(d => d.date <= today || !isOnce(d.bill));
   const fresh = [];
   for (const d of due) {
     if (fresh.some(f => f.bill.id === d.bill.id)) continue; // the next date gets its own reminder
@@ -73,7 +74,11 @@ async function remindBills(user, today) {
       ? `🔔 *${single.bill.merchant} ${single.overdue ? 'was' : 'is'} due on ${formatDay(single.date, { today, weekday: true })}*\n${formatMoney(single.amount, single.bill.currency)}${single.amount < single.bill.amount ? ' still to pay' : ''}`
       : `🔔 *Bills due*\n${fresh.map(d => billLine(d, today)).join('\n')}`,
     buttons: single
-      ? [{ id: `bill:paid:${single.bill.id}`, title: '✅ Paid' }, { id: `bill:skip:${single.bill.id}`, title: 'Skip this one' }]
+      ? [
+        { id: `bill:paid:${single.bill.id}`, title: '✅ Paid' },
+        isOnce(single.bill) && { id: `bill:day:${single.bill.id}`, title: '📅 Another day' },
+        { id: `bill:skip:${single.bill.id}`, title: isOnce(single.bill) ? 'Not needed' : 'Skip this one' },
+      ].filter(Boolean)
       : [{ id: `bills:paid:${fresh.map(d => d.bill.id).join(',')}`.slice(0, 256), title: '✅ All paid' }, { id: 'cmd:bills', title: 'Show bills' }],
     expiresAt: fromYmd(addDays([today, fresh[fresh.length - 1].date].sort().pop(), 4)),
   });

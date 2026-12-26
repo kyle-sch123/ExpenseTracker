@@ -16,7 +16,7 @@ import { askWhatToUndo, removedText, restorePatch, reverse } from './undo.js';
 import { listAccounts } from '../services/accounts.js';
 import { claimEntry, dropShares, lastClaimant, splitEntry } from '../services/debts.js';
 import { divideEntry, joinParts, suggestParts } from '../services/parts.js';
-import { createRecurring, rhythm, shiftDue } from '../services/recurring.js';
+import { createRecurring, isOnce, rhythm, shiftDue } from '../services/recurring.js';
 import { applyRuleToPast } from '../services/rules.js';
 import { clearSession, getSession, setSession } from '../services/conversationState.js';
 import { normalizeMerchant } from '../config/merchants.js';
@@ -97,15 +97,29 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
   return id;
 }
 
-const billButtonsFor = bill => [
-  { id: `bill:paid:${bill.id}`, title: bill.type === 'income' ? '✅ Received today' : '✅ Paid today' },
+const billButtonsFor = (bill, { isGuess, today }) => [
+  // How often was not said, so the other reading is one tap away.
+  isGuess && isOnce(bill) ? { id: `bill:repeat:${bill.id}`, title: '🔁 Every month' }
+    : isGuess && toYmd(bill.nextDue) > today ? { id: `bill:once:${bill.id}`, title: '☝️ Just once' }
+      : { id: `bill:paid:${bill.id}`, title: bill.type === 'income' ? '✅ Received today' : '✅ Paid today' },
   { id: `bill:day:${bill.id}`, title: '📅 Change day' },
   // This button deletes, so it is only for a bill that is new.
   !bill.earlier && { id: `bill:del:${bill.id}`, title: '↩️ Undo' },
 ].filter(Boolean);
 
+/** When a bill is due, and when they hear about it: a single payment on the day itself, others the day before. */
+export function dueNote({ user, today }, bill) {
+  const due = relativeDay(bill.nextDue, today, { inline: true });
+  const once = isOnce(bill);
+  if (bill.type === 'income') return `${once ? 'Expected' : 'Next expected'}: ${due}.`;
+  const line = `${once ? 'Due' : 'Next due'}: ${due}.`;
+  if (!user.reminders) return once ? `${line} Your reminders are off: send *start reminders* to get this one.` : line;
+  if (once) return due === 'today' ? line : `${line} I will remind you that morning.`;
+  return `${line}${due === 'today' ? ' After that I' : ' I'} will remind you the day before.`;
+}
+
 /** "Vodacom" with the note "contract" is the bill "Vodacom contract", so "Vodacom fibre" can be another one. */
-const billName = ({ merchant, note }) => (
+export const billName = ({ merchant, note }) => (
   /^(?!(?:for|with|on|at|from|to|by|as|via|and|every)\b)[\p{L}\d]+(?: [\p{L}\d]+){0,2}$/iu.test(note || '') ? `${merchant} ${note}` : merchant);
 
 /** Create a bill from "netflix 199 monthly on the 5th". */
@@ -114,23 +128,22 @@ export async function saveBill(ctx, entry) {
   if (!entry.merchant) throw new UserError('What is the bill called? For example: *bill netflix 199 monthly*');
   const recurring = entry.recurring || { frequency: 'monthly' };
   const nextDue = firstDueDate(recurring, today);
+  const single = recurring.remaining === 1;
   const bill = await createRecurring(user, {
     type: entry.type || 'expense', merchant: billName(entry), amount: Math.abs(entry.amount), currency: entry.currency || user.currency,
     ...(entry.category && { category: entry.category }), paymentMethod: entry.paymentMethod,
     frequency: recurring.frequency, interval: recurring.interval || 1, remaining: recurring.remaining ?? null,
     ...(nextDue && { nextDue }), ...(recurring.day && { anchorDay: recurring.day }),
-  });
-  const income = bill.type === 'income';
-  const due = relativeDay(bill.nextDue, today, { inline: true });
-  const reminder = !income && user.reminders && (due === 'today' ? ' After that I will remind you the day before.' : ' I will remind you the day before.');
+  }, { isNew: single });
   const price = b => `${formatMoney(b.amount, b.currency)} ${rhythm(b)}`;
   const was = bill.earlier?.active && price(bill.earlier) !== price(bill) ? ` (was ${price(bill.earlier)})` : '';
+  const last = bill.remaining > 1 && Array.from({ length: bill.remaining - 1 }).reduce(ymd => shiftDue(bill, ymd), toYmd(bill.nextDue));
   const note = [
-    `🔁 *${bill.merchant}*: ${price(bill)}${was}`,
-    `${income ? 'Next expected' : 'Next due'}: ${due}.${reminder || ''}`,
-    bill.remaining && `It stops after ${bill.remaining} ${bill.remaining === 1 ? 'payment' : 'payments'}.`,
+    `${single ? '🔔' : '🔁'} *${bill.merchant}*: ${price(bill)}${was}`,
+    dueNote(ctx, bill),
+    last && `${recurring.total ? `That is ${formatMoney(recurring.total, bill.currency)} in` : 'It stops after'} ${bill.remaining} payments, the last one on ${formatDay(last, { today })}.`,
   ].filter(Boolean).join('\n');
-  return { bill, note, buttons: billButtonsFor(bill) };
+  return { bill, note, buttons: billButtonsFor(bill, { isGuess: recurring.isGuess, today }) };
 }
 
 /** Reply for a slip that was read from a photo or PDF. */

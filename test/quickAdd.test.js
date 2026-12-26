@@ -317,10 +317,52 @@ for (const [message, recurring] of BILLS) {
   test(`reads the bill "${message}"`, () => {
     const [entry, ...more] = parseQuickAdd(message, { today: TODAY, asBill: true });
     assert.equal(more.length, 0);
-    assert.deepEqual(entry.recurring, recurring);
+    const { isGuess, ...found } = entry.recurring;
+    assert.deepEqual(found, recurring);
     assert.ok(entry.amount > 0 && entry.merchant);
   });
 }
+
+// [the message, the amount of one payment, how many, the price or none, how often]
+const IN_PARTS = [
+  ['laptop 4800 over 10 months', 480, 10, 4800, 'monthly'],
+  ['Bought a laptop for R4,800 in 10x on my credit card', 480, 10, 4800, 'monthly'],
+  ['fridge 6000 over 12 months from 1 feb', 500, 12, 6000, 'monthly'],
+  ['dress 900 in 3 interest-free payments', 300, 3, 900, 'monthly'],
+  ['shoes 900 in 4 instalments every 2 weeks', 225, 4, 900, 'weekly', 2],
+  ['shoes 900 in 4 payments over 6 weeks', 225, 4, 900, 'weekly', 2],
+  ['jacket 4 payments of 250', 250, 4, undefined, 'monthly'],
+  ['laptop 480 a month for 10 months', 480, 10, undefined, 'monthly'],
+  ['laptop 480 monthly over 10 months', 480, 10, undefined, 'monthly'],
+  ['loan 5000 over 3 months at 10%', 1666.67, 3, 5000, 'monthly'],
+];
+for (const [message, amount, times, price, frequency, interval = 1] of IN_PARTS) {
+  test(`reads what is paid in parts: "${message}"`, () => {
+    const [entry, ...more] = parse(message);
+    const { recurring } = entry;
+    assert.deepEqual([more.length, entry.amount, recurring.remaining, recurring.total, recurring.frequency, recurring.interval || 1], [0, amount, times, price, frequency, interval]);
+  });
+}
+
+test('a price is not paid in parts because it has a number in it', () => {
+  for (const message of ['2x coffee 45', 'milk 2 x 20', 'spent 4800 over 3 months on petrol', 'holiday 5000 in 3 months', 'uber 53.90']) {
+    assert.ok(parse(message).every(e => !e.recurring), message);
+  }
+});
+
+test('wages someone pays are not income', () => {
+  assert.deepEqual(['domestic wages 1200', "gardener's wages 400", 'nanny salary 6000', 'salary 25000', 'my wages 5000'].map(m => parse(m)[0].type), ['expense', 'expense', 'expense', 'income', 'income']);
+});
+
+test('everyday words find their category', () => {
+  const cases = {
+    groceries: ['cheese', 'toilet paper', 'dishwasher tablets', 'coffee beans'], dining: ['sandwich', 'fish and chips', 'bier'], transport: ['car licence', 'mechanic', 'bus ticket'],
+    home: ['fridge', 'couch', 'inverter', 'armed response', 'loodgieter', 'batteries', 'home loan'], shopping: ['tv', 'skoene', 'baby clothes'], personal: ['dry cleaning', 'laundry'],
+    fees: ['personal loan', 'speeding ticket', 'courier'], health: ['gym membership', 'yoga'], entertainment: ['padel', 'movie tickets'], travel: ['flight tickets', 'bed and breakfast'],
+    subscriptions: ['tv licence'], airtime: ['cell contract'], education: ['swimming lessons', 'nanny'], pharmacy: ['shampoo'], gifts: ['baby shower', 'pocket money'],
+  };
+  for (const [category, words] of Object.entries(cases)) for (const word of words) assert.equal(parse(`${word} 100`)[0].category, category, word);
+});
 
 test('how often: the rhythm, every how many, and the day', () => {
   const read = text => { const { rest, ...found } = extractFrequency(text) || {}; return found; };

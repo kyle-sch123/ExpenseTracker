@@ -44,6 +44,19 @@ test('a bill reminder goes out once, the morning before, with a paid button', as
   assert.deepEqual([entry.merchant, entry.total], ['Netflix', 199]);
 });
 
+test('what must be paid once is announced on the day itself', async () => {
+  await quiet();
+  await bill({ merchant: 'Plumber', amount: 850, remaining: 1 });
+  assert.equal((await runAt(at('08:00'))).length, 0, 'not the day before');
+  const [sent, ...rest] = await runAt(at('07:30', '2027-01-05'));
+  assert.equal(rest.length, 0);
+  assert.match(sent.text, /Plumber is due on Tue 5 Jan[\s\S]*R 850\.00/);
+  assert.deepEqual(sent.buttons.map(b => b.title), ['✅ Paid', '📅 Another day', 'Not needed']);
+  assert.match((await app.tap(user, sent.buttons[2].id))[0].text, /off your list/);
+  assert.equal((await runAt(at('08:00', '2027-01-06'))).length, 0);
+  assert.equal((await app.prisma.recurring.findFirst()).active, false);
+});
+
 test('several bills share one message, and "all paid" logs each once', async () => {
   await quiet();
   await bill();

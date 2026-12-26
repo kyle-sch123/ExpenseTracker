@@ -3,7 +3,7 @@
 import { h, icon, replace } from '../dom.js';
 import { api } from '../api.js';
 import { app, category, categoriesOf } from '../store.js';
-import { aboutHome, billText, currencyOptions, money, parseAmount, plural, rands, rhythm } from '../format.js';
+import { aboutHome, billText, currencyOptions, isOnce, money, parseAmount, plural, rands, rhythm } from '../format.js';
 import { dueText, formatDay, monthName, shiftMonth } from '../dates.js';
 import { suggestNames } from '../people.js';
 import { link } from '../router.js';
@@ -123,11 +123,13 @@ function budgets(url) {
 
 const toPay = b => Math.round((b.amount - b.paidSoFar) * 100) / 100;
 const readRhythm = key => { const [frequency, interval] = key.split(' '); return { frequency, interval: Number(interval) }; };
+const ONCE = { frequency: 'monthly', interval: 1, remaining: 1 };
 
 function bills(url) {
   reload = () => loadInto(region, () => api('/bills'), data => {
     const active = data.bills.filter(b => b.active);
-    const paused = data.bills.filter(b => !b.active);
+    const done = data.bills.filter(b => !b.active && b.remaining === 0).sort((a, b) => (b.lastPaidAt || b.nextDue).localeCompare(a.lastPaidAt || a.nextDue));
+    const paused = data.bills.filter(b => !b.active && b.remaining !== 0);
     const head = h('div', { class: 'spread' },
       h('div', null, h('p', { class: 'muted small', text: 'Bills and subscriptions per month' }), h('p', { class: 'figure num', text: money(data.perMonth) })),
       h('button', { type: 'button', class: 'btn btn-primary', onclick: () => billForm() }, icon('plus', { size: 18 }), 'Add a bill'));
@@ -150,7 +152,8 @@ function bills(url) {
       h('div', { class: 'grid grid-main' },
         h('section', { class: 'card stack' }, h('h2', { class: 'card-title', text: 'Your bills' }),
           active.length ? h('ul', { class: 'list' }, active.map(billRow)) : h('p', { class: 'muted', text: 'Nothing is being tracked right now.' }),
-          paused.length > 0 && [h('h3', { class: 'card-title muted', text: 'Paused' }), h('ul', { class: 'list' }, paused.map(billRow))]),
+          paused.length > 0 && [h('h3', { class: 'card-title muted', text: 'Paused' }), h('ul', { class: 'list' }, paused.map(billRow))],
+          done.length > 0 && h('details', { class: 'fold' }, h('summary', null, h('span', { text: `Done (${done.length})` })), h('ul', { class: 'list' }, done.map(billRow)))),
         h('section', { class: 'card stack' }, h('h2', { class: 'card-title', text: 'The next two months' }),
           data.upcoming.length ? h('ol', { class: 'list' }, data.upcoming.map(u => h('li', { class: 'list-row' },
             h('span', { class: 'date-tile', 'aria-hidden': 'true' }, h('span', { class: 'num', text: String(Number(u.date.slice(8))) }), h('span', { text: formatDay(u.date).split(' ')[1] })),
@@ -163,29 +166,31 @@ function bills(url) {
 
   function billRow(b) {
     const run = (work, text) => actionButtonWork(work, text);
-    const actions = b.active
+    const once = isOnce(b);
+    const isDone = !b.active && b.remaining === 0;
+    const actions = isDone ? [] : b.active
       ? [
         h('button', { type: 'button', class: 'btn', onclick: () => payForm(b) }, icon('check', { size: 16 }), b.type === 'income' ? 'Mark received…' : 'Mark paid…'),
-        actionButton('Skip this one', run(() => api(`/bills/${b.id}/skip`, { method: 'POST' }), r => `Skipped. ${b.merchant} is next due ${formatDay(r.nextDue, { today: app.today })}.`), { iconName: 'skip' }),
-        actionButton('Pause', run(() => api(`/bills/${b.id}`, { method: 'PATCH', body: { active: false } }), () => `${b.merchant} is paused. No reminders until you resume it.`), { iconName: 'pause' }),
+        !once && actionButton('Skip this one', run(() => api(`/bills/${b.id}/skip`, { method: 'POST' }), r => `Skipped. ${b.merchant} is next due ${formatDay(r.nextDue, { today: app.today })}.`), { iconName: 'skip' }),
+        !once && actionButton('Pause', run(() => api(`/bills/${b.id}`, { method: 'PATCH', body: { active: false } }), () => `${b.merchant} is paused. No reminders until you resume it.`), { iconName: 'pause' }),
       ]
       : [actionButton('Resume', run(() => api(`/bills/${b.id}`, { method: 'PATCH', body: { active: true } }), () => `${b.merchant} is tracked again.`), { iconName: 'play' })];
     return h('li', null, h('details', { class: 'bill' },
       h('summary', { class: 'list-row' },
         h('span', { class: 'emoji', 'aria-hidden': 'true', text: category(b.category).emoji }),
         h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: b.merchant }),
-          h('span', { class: 'list-sub' }, !b.active ? 'Paused' : b.overdue
+          h('span', { class: 'list-sub' }, isDone ? (b.lastPaidAt ? `Paid ${formatDay(b.lastPaidAt, { today: app.today })}` : 'Not needed any more') : !b.active ? 'Paused' : b.overdue
             ? h('span', { class: 'badge badge-danger' }, icon('alert', { size: 13 }), `Overdue since ${formatDay(b.nextDue, { today: app.today })}`)
-            : `${rhythm(b)} · next ${formatDay(b.nextDue, { today: app.today })}`),
+            : `${rhythm(b)} · ${once ? '' : 'next '}${formatDay(b.nextDue, { today: app.today })}`),
           b.active && b.paidSoFar > 0 && h('span', { class: 'list-sub' }, h('span', { class: 'num', text: `${money(b.paidSoFar, b.currency)} paid` }), ', ', h('span', { class: 'num', text: `${money(toPay(b), b.currency)} to go` }))),
         h('span', { class: 'list-end' }, h('span', { class: `num ${b.type === 'income' ? 'is-in' : ''}`, text: `${b.type === 'income' ? '+' : ''}${money(b.amount, b.currency)}` }),
-          aboutHome(b), (b.frequency !== 'monthly' || b.interval > 1) && h('span', { class: 'small muted num', text: `${money(b.perMonth)} a month` })),
+          aboutHome(b), b.perMonth > 0 && !isDone && (b.frequency !== 'monthly' || b.interval > 1) && h('span', { class: 'small muted num', text: `${money(b.perMonth)} a month` })),
         h('span', { class: 'chev' }, icon('down', { size: 16 }))),
       h('div', { class: 'bill-body stack-sm' },
         h('p', { class: 'small muted', text: [b.type === 'income' ? 'Regular income' : category(b.category).label, b.paymentMethod, b.lastPaidAt && `last ${b.type === 'income' ? 'received' : 'paid'} ${formatDay(b.lastPaidAt, { today: app.today })}`,
-          b.remaining && `${plural(b.remaining, 'payment')} left`, b.autoLog && 'logged by itself on the due date'].filter(Boolean).join(' · ') }),
+          b.remaining > 0 && !once && `${plural(b.remaining, 'payment')} left`, b.autoLog && 'logged by itself on the due date'].filter(Boolean).join(' · ') }),
         h('div', { class: 'row' }, actions,
-          h('button', { type: 'button', class: 'btn', onclick: () => billForm(b) }, icon('edit', { size: 16 }), 'Change'),
+          !isDone && h('button', { type: 'button', class: 'btn', onclick: () => billForm(b) }, icon('edit', { size: 16 }), 'Change'),
           h('button', {
             type: 'button', class: 'btn btn-danger-quiet', onclick: () => confirmDialog({
               title: `Delete the bill ${b.merchant}?`, text: `${b.merchant} (${money(b.amount, b.currency)} ${rhythm(b).toLowerCase()}) is no longer tracked and you get no reminders for it. Payments you already logged stay.`,
@@ -224,21 +229,25 @@ function bills(url) {
     const amount = amountField('Amount', b?.amount);
     const currency = field({ label: 'Currency', type: 'select', value: b?.currency || app.currency, options: currencyOptions(b?.currency), hint: 'Totals are worked out in your own currency.' });
     const kind = field({ label: 'Kind', type: 'select', value: type, options: [['expense', 'A bill I pay'], ['income', 'Money I receive']] });
-    const now = b ? `${b.frequency} ${b.interval}` : 'monthly 1';
-    const often = field({ label: 'How often', type: 'select', value: now, options: [...new Set([...RHYTHMS, now])].map(key => [key, rhythm(readRhythm(key))]) });
+    const now = !b ? 'monthly 1' : isOnce(b) ? 'once' : `${b.frequency} ${b.interval}`;
+    const often = field({ label: 'How often', type: 'select', value: now, options: [['once', 'Just once'], ...[...new Set([...RHYTHMS, ...(now === 'once' ? [] : [now])])].map(key => [key, rhythm(readRhythm(key))])] });
     const nextDue = field({ label: 'Next due', type: 'date', value: b?.nextDue || app.today, required: 'Choose the next due date.' });
     const cat = field({ label: 'Category', type: 'select', value: b?.category || '', options: [...(b ? [] : [['', 'Choose for me']]), ...cats()] });
     const payment = field({ label: 'Paid by', type: 'select', value: b?.paymentMethod || '', options: [['', 'Not set'], ...new Set([...app.paymentMethods, 'Debit order', b?.paymentMethod].filter(Boolean))].map(o => (Array.isArray(o) ? o : [o, o])) });
-    const remaining = field({ label: 'Payments left', type: 'number', optional: true, value: b?.remaining ?? '', hint: 'For instalments. Leave empty if it carries on.', attrs: { min: 1, max: 600, inputmode: 'numeric' } });
+    const remaining = field({ label: 'Payments left', type: 'number', optional: true, value: b && !isOnce(b) ? b.remaining ?? '' : '', hint: 'For instalments. Leave empty if it carries on.', attrs: { min: 1, max: 600, inputmode: 'numeric' } });
     const autoLog = checkbox({ label: 'Log it by itself on the due date', hint: 'For fixed amounts such as rent. Otherwise you are asked first.', checked: b?.autoLog });
+    const showLeft = () => { remaining.hidden = often.value === 'once'; };
+    often.input.addEventListener('change', showLeft);
+    showLeft();
     kind.input.addEventListener('change', () => { type = kind.value; replace(cat.input, cats().map(([value, text]) => h('option', { value, text }))); });
     formDialog({
       title: b ? `Change ${b.merchant}` : 'Add a bill', submitLabel: b ? 'Save changes' : 'Add bill',
       fields: [name, amount, currency, often, nextDue, kind, cat, payment, remaining], extra: autoLog,
       submit: async () => {
         const body = {
-          merchant: name.value, amount: parseAmount(amount.value), currency: currency.value, type, ...readRhythm(often.value), nextDue: nextDue.value,
-          ...(cat.value && { category: cat.value }), paymentMethod: payment.value || null, remaining: remaining.value || null, autoLog: autoLog.checked,
+          merchant: name.value, amount: parseAmount(amount.value), currency: currency.value, type, nextDue: nextDue.value,
+          ...(often.value === 'once' ? ONCE : { ...readRhythm(often.value), remaining: remaining.value || null }),
+          ...(cat.value && { category: cat.value }), paymentMethod: payment.value || null, autoLog: autoLog.checked,
         };
         try {
           await api(b ? `/bills/${b.id}` : '/bills', { method: b ? 'PATCH' : 'POST', body });

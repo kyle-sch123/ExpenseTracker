@@ -1,34 +1,99 @@
 // Built-in categories. `key` is what is stored in the database, so existing keys
 // must not change. Users can add their own on top (see services/categories.js).
 
+// `words` are what people type for something in it, in the ways it is said here.
+// The longest one that fits wins: "dry cleaning" is not "cleaning".
+const list = words => words.split(',').map(w => w.trim());
+
 export const EXPENSE_CATEGORIES = [
-  { key: 'groceries',     label: 'Groceries',      emoji: '🛒', color: '#4ade80', words: ['grocery', 'grocery shopping', 'food shopping', 'supermarket', 'bread', 'milk', 'meat', 'veggies', 'vegetables', 'fruit', 'eggs', 'spaza', 'butchery', 'butcher', 'biltong', 'braai', 'braai meat', 'nappies', 'kos', 'brood', 'melk', 'vleis', 'braaivleis', 'boerewors', 'isinkwa', 'ukudla', 'chicken', 'mince', 'rice', 'sugar', 'maize meal', 'mielie meal', 'cooking oil'] },
-  { key: 'dining',        label: 'Eating out',     emoji: '🍽️', color: '#fb923c', words: ['dining', 'eating out', 'restaurant', 'restaurants', 'takeaway', 'takeaways', 'take away', 'take aways', 'take out', 'takeout', 'lunch', 'dinner', 'supper', 'breakfast', 'brunch', 'coffee', 'cappuccino', 'latte', 'tea', 'pizza', 'burger', 'sushi', 'snack', 'snacks', 'drinks', 'beer', 'beers', 'wine', 'pub', 'bar', 'cafe', 'food', 'meal', 'ice cream', 'bottle store', 'liquor', 'gatsby', 'bunny chow', 'koffie', 'muffin', 'pie', 'kota', 'magwinya', 'amagwinya', 'vetkoek', 'pap', 'shisanyama', 'skhaftin', 'dop', 'drank', 'sweets', 'chips', 'cooldrink', 'chocolate'] },
-  { key: 'gas',           label: 'Fuel',           emoji: '⛽', color: '#38bdf8', words: ['fuel', 'petrol', 'diesel', 'garage', 'filling station', 'gas', 'tank', 'unleaded'] },
-  { key: 'transport',     label: 'Transport',      emoji: '🚕', color: '#22d3ee', words: ['taxi', 'taxi fare', 'cab', 'bus', 'bus fare', 'train', 'ride', 'lift', 'toll', 'tolls', 'e-toll', 'etoll', 'parking', 'car guard', 'car wash', 'carwash', 'car service', 'tyres', 'tyre', 'licence disc', 'fare', 'commute', 'public transport', 'itekisi', 'tekisi', 'school transport'] },
-  { key: 'shopping',      label: 'Shopping',       emoji: '🛍️', color: '#c084fc', words: ['clothes', 'clothing', 'shoes', 'sneakers', 'shirt', 'jeans', 'dress', 'jacket', 'electronics', 'phone', 'laptop', 'headphones', 'book', 'books', 'toy', 'toys', 'lay-by', 'layby', 'laybye', 'lay bye', 'gadget'] },
-  { key: 'home',          label: 'Home',           emoji: '🏠', color: '#a78bfa', words: ['rent', 'bond', 'mortgage', 'levy', 'levies', 'furniture', 'hardware', 'paint', 'garden', 'gardener', 'domestic', 'domestic worker', 'cleaner', 'cleaning', 'plumber', 'electrician', 'repairs', 'maintenance', 'appliance', 'huur'] },
-  { key: 'utilities',     label: 'Utilities',      emoji: '💡', color: '#94a3b8', words: ['electricity', 'prepaid electricity', 'electricity token', 'power', 'units', 'water', 'rates', 'rates and taxes', 'municipality', 'municipal', 'refuse', 'sewage', 'gas bottle', 'lpg', 'krag', 'umbane', 'ugesi'] },
-  { key: 'airtime',       label: 'Airtime & data', emoji: '📱', color: '#2dd4bf', words: ['data', 'data bundle', 'cellphone', 'cell phone', 'internet', 'fibre', 'fiber', 'wifi', 'wi-fi', 'phone bill', 'cellphone contract', 'lugtyd'] },
-  { key: 'pharmacy',      label: 'Pharmacy',       emoji: '💊', color: '#f472b6', words: ['chemist', 'medicine', 'meds', 'medication', 'tablets', 'pills', 'prescription', 'script', 'vitamins', 'toiletries', 'muti'] },
-  { key: 'health',        label: 'Health',         emoji: '🩺', color: '#fb7185', words: ['doctor', 'dr', 'gp', 'dentist', 'hospital', 'clinic', 'medical', 'medical aid', 'optometrist', 'glasses', 'physio', 'physiotherapist', 'therapy', 'therapist', 'psychologist', 'specialist', 'blood test', 'x-ray', 'gym', 'dokter', 'sangoma'] },
-  { key: 'education',     label: 'Education',      emoji: '🎓', color: '#60a5fa', words: ['school', 'school fees', 'creche', 'daycare', 'aftercare', 'tuition', 'university', 'varsity', 'college', 'course', 'textbook', 'textbooks', 'stationery', 'school uniform', 'extra lessons', 'skool', 'uniform'] },
-  { key: 'entertainment', label: 'Entertainment',  emoji: '🎬', color: '#facc15', words: ['movie', 'movies', 'cinema', 'concert', 'show', 'game', 'games', 'event', 'theatre', 'festival', 'lotto', 'betting', 'bet', 'hobby', 'fun', 'zoo', 'museum'] },
-  { key: 'subscriptions', label: 'Subscriptions',  emoji: '🔁', color: '#e879f9', words: ['subscription', 'membership', 'streaming', 'software', 'app', 'cloud storage', 'domain', 'hosting'] },
-  { key: 'insurance',     label: 'Insurance',      emoji: '🛡️', color: '#818cf8', words: ['car insurance', 'life insurance', 'life cover', 'funeral cover', 'funeral policy', 'household insurance', 'policy', 'burial society', 'society'] },
-  { key: 'travel',        label: 'Travel',         emoji: '✈️', color: '#0ea5e9', words: ['flight', 'flights', 'hotel', 'airbnb', 'holiday', 'vacation', 'accommodation', 'visa', 'passport', 'car hire', 'car rental', 'luggage', 'guesthouse', 'lodge'] },
-  { key: 'personal',      label: 'Personal care',  emoji: '💇', color: '#f9a8d4', words: ['haircut', 'hair', 'barber', 'salon', 'nails', 'spa', 'massage', 'cosmetics', 'makeup', 'beauty', 'personal care', 'grooming'] },
-  { key: 'pets',          label: 'Pets',           emoji: '🐾', color: '#fbbf24', words: ['pet', 'pet food', 'dog food', 'cat food', 'vet', 'dog', 'cat', 'kennel', 'kennels', 'grooming parlour'] },
-  { key: 'gifts',         label: 'Gifts & giving', emoji: '🎁', color: '#fda4af', words: ['gift', 'present', 'birthday', 'donation', 'donations', 'charity', 'tithe', 'offering', 'church', 'black tax', 'flowers', 'lobola'] },
-  { key: 'savings',       label: 'Savings',        emoji: '🐖', color: '#86efac', words: ['stokvel', 'saving', 'investment', 'invest', 'unit trust', 'tfsa', 'retirement', 'annuity', 'ra contribution', 'notice deposit'] },
-  { key: 'fees',          label: 'Fees & debt',    emoji: '🏦', color: '#cbd5e1', words: ['bank charges', 'bank fees', 'bank charge', 'bank fee', 'atm fee', 'atm fees', 'withdrawal fee', 'withdrawal fees', 'interest', 'loan', 'loan repayment', 'credit card payment', 'fine', 'speeding fine', 'penalty', 'tax', 'sars', 'accountant', 'lawyer', 'debt'] },
-  { key: 'other',         label: 'Other',          emoji: '📦', color: '#9ca3af', words: ['misc', 'miscellaneous', 'general', 'uncategorised', 'uncategorized'] },
+  { key: 'groceries',     label: 'Groceries',      emoji: '🛒', color: '#4ade80', words: list(`
+    grocery, grocery shopping, food shopping, supermarket, bread, milk, meat, veggies, vegetables, fruit, eggs, spaza, butchery, butcher, biltong, braai, braai meat,
+    nappies, kos, brood, melk, vleis, braaivleis, boerewors, isinkwa, ukudla, chicken, mince, rice, sugar, maize meal, mielie meal, cooking oil, cheese, butter, margarine,
+    yoghurt, yogurt, pasta, spaghetti, noodles, potatoes, tomatoes, onions, bananas, cereal, oats, flour, samp, beans, pilchards, bacon, polony, juice, peanut butter, jam,
+    spices, baby food, baby formula, formula, coffee beans, ground coffee, instant coffee, tea bags, diapers, toilet paper, washing powder, dishwashing liquid, dish soap,
+    dishwasher tablets, cleaning products, detergent, bleach, refuse bags, charcoal, firewood, braai wood, ice, veg, groente, kaas, eiers, hoender, imifino`) },
+  { key: 'dining',        label: 'Eating out',     emoji: '🍽️', color: '#fb923c', words: list(`
+    dining, eating out, restaurant, restaurants, takeaway, takeaways, take away, take aways, take out, takeout, lunch, dinner, supper, breakfast, brunch, coffee, cappuccino,
+    latte, tea, pizza, burger, sushi, snack, snacks, drinks, beer, beers, wine, pub, bar, cafe, food, meal, ice cream, bottle store, liquor, gatsby, bunny chow, koffie,
+    muffin, pie, kota, magwinya, amagwinya, vetkoek, pap, shisanyama, skhaftin, dop, drank, sweets, chips, cooldrink, chocolate, fish and chips, sandwich, toastie, smoothie,
+    milkshake, hot chocolate, cider, gin, whisky, whiskey, brandy, vodka, rum, bier, wyn, cool drink, energy drink, wings, ribs, hot dog, boerie roll, doughnuts, donuts,
+    cake, pastries, dessert, buffet, cocktails, happy hour, middagete, aandete, ontbyt`) },
+  { key: 'gas',           label: 'Fuel',           emoji: '⛽', color: '#38bdf8', words: list(`
+    fuel, petrol, diesel, garage, filling station, gas, tank, unleaded`) },
+  { key: 'transport',     label: 'Transport',      emoji: '🚕', color: '#22d3ee', words: list(`
+    taxi, taxi fare, cab, bus, bus fare, train, ride, lift, toll, tolls, e-toll, etoll, parking, car guard, car wash, carwash, car service, tyres, tyre, licence disc, fare,
+    commute, public transport, itekisi, tekisi, school transport, car licence, car license, vehicle licence, vehicle license, licence renewal, license renewal,
+    drivers licence, drivers license, driving lesson, mechanic, car repair, car battery, car parts, car payment, car instalment, car installment, vehicle finance,
+    car finance, car loan, panel beater, wheel alignment, windscreen, brakes, brake pads, oil change, roadworthy, number plates, towing, tow truck, motorbike, bicycle, bike,
+    scooter, bus ticket, train ticket, taxi ticket`) },
+  { key: 'shopping',      label: 'Shopping',       emoji: '🛍️', color: '#c084fc', words: list(`
+    clothes, clothing, shoes, sneakers, shirt, jeans, dress, jacket, electronics, phone, laptop, headphones, book, books, toy, toys, lay-by, layby, laybye, lay bye, gadget,
+    camera, charger, cable, earphones, earbuds, speaker, tv, television, computer, monitor, keyboard, printer, handbag, backpack, skirt, pants, trousers, shorts, socks,
+    underwear, bra, pyjamas, hoodie, jersey, tracksuit, coat, suit, belt, hat, sunglasses, jewellery, jewelry, necklace, earrings, klere, skoene, cigarettes, smokes, vape,
+    tobacco, magazine, newspaper, pram, car seat, baby clothes`) },
+  { key: 'home',          label: 'Home',           emoji: '🏠', color: '#a78bfa', words: list(`
+    rent, bond, mortgage, levy, levies, furniture, hardware, paint, garden, gardener, domestic, domestic worker, cleaner, cleaning, plumber, electrician, repairs,
+    maintenance, appliance, huur, fridge, freezer, stove, oven, microwave, kettle, toaster, air fryer, washing machine, dishwasher, tumble dryer, vacuum, couch, sofa,
+    lounge suite, bed, mattress, bedding, linen, duvet, pillow, towel, curtains, blinds, carpet, rug, lamp, light bulb, globes, tiles, geyser, inverter, generator, solar,
+    solar panels, battery, batteries, handyman, locksmith, pest control, armed response, alarm, security, pool, lawnmower, plants, tools, drill, maid, char, housekeeper, loodgieter,
+    elektrisien, tuinier, huishulp, movers, storage unit, plumbing, renovations, builder, building materials, cement, heater, aircon, air conditioner, gate motor, crockery,
+    cutlery, cookware, decor`) },
+  { key: 'utilities',     label: 'Utilities',      emoji: '💡', color: '#94a3b8', words: list(`
+    electricity, prepaid electricity, electricity token, power, units, water, rates, rates and taxes, municipality, municipal, refuse, sewage, gas bottle, lpg, krag, umbane,
+    ugesi, prepaid power, gas cylinder, borehole, bin collection, waste removal, water en ligte`) },
+  { key: 'airtime',       label: 'Airtime & data', emoji: '📱', color: '#2dd4bf', words: list(`
+    data, data bundle, cellphone, cell phone, internet, fibre, fiber, wifi, wi-fi, phone bill, cellphone contract, lugtyd, sim card, router, cell contract, phone contract`) },
+  { key: 'pharmacy',      label: 'Pharmacy',       emoji: '💊', color: '#f472b6', words: list(`
+    chemist, medicine, meds, medication, tablets, pills, prescription, script, vitamins, toiletries, muti, painkillers, plasters, pads, sanitary pads, condoms,
+    contraceptive, wipes, baby wipes, sunscreen, cough mixture, shampoo, soap, toothpaste, toothbrush, tooth brush, deodorant, razor, lotion, medisyne`) },
+  { key: 'health',        label: 'Health',         emoji: '🩺', color: '#fb7185', words: list(`
+    doctor, dr, gp, dentist, hospital, clinic, medical, medical aid, optometrist, glasses, physio, physiotherapist, therapy, therapist, psychologist, specialist, blood test,
+    x-ray, gym, dokter, sangoma, contact lenses, vaccination, vaccine, covid test, ambulance, pilates, yoga, gym membership, braces, orthodontist, dermatologist, gynae,
+    paediatrician, chiropractor, checkup, sonar, surgery, co payment, copayment, spectacles, tandarts`) },
+  { key: 'education',     label: 'Education',      emoji: '🎓', color: '#60a5fa', words: list(`
+    school, school fees, creche, daycare, aftercare, tuition, university, varsity, college, course, textbook, textbooks, stationery, school uniform, extra lessons, skool,
+    uniform, lessons, swimming lessons, music lessons, tutor, tutoring, exam fees, preschool, pre school, nursery school, nanny, babysitter, au pair, childcare, child care,
+    day care, day mother`) },
+  { key: 'entertainment', label: 'Entertainment',  emoji: '🎬', color: '#facc15', words: list(`
+    movie, movies, cinema, concert, show, game, games, event, theatre, festival, lotto, betting, bet, hobby, fun, zoo, museum, ticket, movie ticket, concert ticket, padel,
+    golf, tennis, bowling, soccer, rugby, cricket, squash, netball, party, playstation, xbox, theme park, aquarium, karaoke, night out, gambling, casino, hiking, fishing,
+    swimming, entrance fee, entry fee, race entry`) },
+  { key: 'subscriptions', label: 'Subscriptions',  emoji: '🔁', color: '#e879f9', words: list(`
+    subscription, membership, streaming, software, app, cloud storage, domain, hosting, tv licence, tv license`) },
+  { key: 'insurance',     label: 'Insurance',      emoji: '🛡️', color: '#818cf8', words: list(`
+    car insurance, life insurance, life cover, funeral cover, funeral policy, household insurance, policy, burial society, society, gap cover, car cover, funeral plan,
+    disability cover, begrafnispolis`) },
+  { key: 'travel',        label: 'Travel',         emoji: '✈️', color: '#0ea5e9', words: list(`
+    flight, flights, hotel, airbnb, holiday, vacation, accommodation, visa, passport, car hire, car rental, luggage, guesthouse, lodge, bed and breakfast, plane ticket,
+    air ticket, flight ticket, airport transfer, travel agent, tour, safari, camping, campsite, resort, backpackers, hostel, timeshare, cruise, forex`) },
+  { key: 'personal',      label: 'Personal care',  emoji: '💇', color: '#f9a8d4', words: list(`
+    haircut, hair, barber, salon, nails, spa, massage, cosmetics, makeup, beauty, personal care, grooming, laundry, laundromat, dry cleaning, drycleaning, tailor,
+    alterations, perfume, cologne, waxing, tattoo, piercing, facial, manicure, pedicure, braids, wig, weave, lashes, hairdresser, haarkapper`) },
+  { key: 'pets',          label: 'Pets',           emoji: '🐾', color: '#fbbf24', words: list(`
+    pet, pet food, dog food, cat food, vet, dog, cat, kennel, kennels, grooming parlour, puppy, kitten, dog groomer, dog walker, pet insurance, hondekos, katkos, bird seed`) },
+  { key: 'gifts',         label: 'Gifts & giving', emoji: '🎁', color: '#fda4af', words: list(`
+    gift, present, birthday, donation, donations, charity, tithe, offering, church, black tax, flowers, lobola, wedding, wedding gift, baby shower, funeral, gift card,
+    hamper, secret santa, pocket money, sponsorship, fundraiser, geskenk, kersgeskenke`) },
+  { key: 'savings',       label: 'Savings',        emoji: '🐖', color: '#86efac', words: list(`
+    stokvel, saving, investment, invest, unit trust, tfsa, retirement, annuity, ra contribution, notice deposit, emergency fund, etf, shares, crypto, bitcoin,
+    retirement annuity, fixed deposit, spaargeld`) },
+  { key: 'fees',          label: 'Fees & debt',    emoji: '🏦', color: '#cbd5e1', words: list(`
+    bank charges, bank fees, bank charge, bank fee, atm fee, atm fees, withdrawal fee, withdrawal fees, interest, loan, loan repayment, credit card payment, fine,
+    speeding fine, penalty, tax, sars, accountant, lawyer, debt, personal loan, student loan, payday loan, store card, store account, overdraft, debt review, court order,
+    traffic fine, parking fine, parking ticket, speeding ticket, traffic ticket, late fee, admin fee, service fee, legal fees, attorney, id card, id document, smart id, birth certificate, police clearance,
+    courier, postage, stamps, printing, photocopies`) },
+  { key: 'other',         label: 'Other',          emoji: '📦', color: '#9ca3af', words: list(`
+    misc, miscellaneous, general, uncategorised, uncategorized`) },
 ];
 
 export const INCOME_CATEGORIES = [
-  { key: 'salary',       label: 'Salary',       emoji: '💼', color: '#34d399', words: ['wage', 'wages', 'pay', 'paycheck', 'payslip', 'salaris', 'bonus', '13th cheque', 'overtime', 'payday', 'pay day'] },
-  { key: 'freelance',    label: 'Freelance',    emoji: '🧑‍💻', color: '#2dd4bf', words: ['invoice', 'side hustle', 'consulting', 'commission'] },
-  { key: 'other-income', label: 'Other income', emoji: '💰', color: '#a3e635', words: ['refund', 'cashback', 'rental income', 'dividend', 'dividends', 'interest earned', 'gift received', 'grant', 'sassa', 'stokvel payout', 'sold', 'pension', 'nsfas', 'allowance', 'bursary', 'uif', 'tax refund', 'sars refund', 'winnings', 'child support'] },
+  { key: 'salary',       label: 'Salary',       emoji: '💼', color: '#34d399', words: list(`
+    wage, wages, pay, paycheck, payslip, salaris, bonus, 13th cheque, overtime, payday, pay day`) },
+  { key: 'freelance',    label: 'Freelance',    emoji: '🧑‍💻', color: '#2dd4bf', words: list(`
+    invoice, side hustle, consulting, commission`) },
+  { key: 'other-income', label: 'Other income', emoji: '💰', color: '#a3e635', words: list(`
+    refund, cashback, rental income, dividend, dividends, interest earned, gift received, grant, sassa, stokvel payout, sold, pension, nsfas, allowance, bursary, uif,
+    tax refund, sars refund, winnings, child support`) },
 ];
 
 const FALLBACK = { emoji: '📦', color: '#9ca3af' };

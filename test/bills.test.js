@@ -41,6 +41,7 @@ const PAYMENTS = [
   ['a refund', {}, -500, '2027-01-01', { nextDue: '2027-01-01', amount: 8000, paidSoFar: 0 }],
   ['an instalment', { remaining: 3 }, 8000, '2027-01-01', { nextDue: '2027-02-01', remaining: 2, active: true }],
   ['the last instalment', { remaining: 1 }, 8000, '2027-01-01', { remaining: 0, active: false, finished: true }],
+  ['what is paid once, weeks early', { remaining: 1, nextDue: day('2027-03-03') }, 8000, '2027-01-01', { remaining: 0, active: false, finished: true, wasOnce: true }],
   ['two instalments on one day', { remaining: 2, nextDue: day('2027-02-01'), lastPaidAt: day('2027-01-01') }, 8000, '2027-01-01', { remaining: 1, nextDue: '2027-03-01' }],
   ['every three months', { interval: 3 }, 8000, '2027-01-01', { nextDue: '2027-04-01' }],
   ['every two weeks', { frequency: 'weekly', interval: 2 }, 8000, '2027-01-02', { nextDue: '2027-01-15' }],
@@ -313,4 +314,110 @@ test('a bill taken up again starts from today', async () => {
   const { data } = await app.api(user, 'PATCH', `/bills/${id}`, { active: true });
   assert.ok(data.nextDue >= inDays(0), data.nextDue);
   assert.equal(data.remaining, null);
+});
+
+// ── Paid once, and paid in parts ─────────────────────────────────────────────
+
+const bills = () => app.prisma.recurring.findMany({ orderBy: { createdAt: 'asc' } });
+const tapOn = async (message, title) => (await app.tap(user, message.buttons.find(b => b.title.includes(title)).id)).map(m => m.text).join('\n');
+
+test('"remind me to pay the plumber 850 in 3 days" is one payment, and off the list once paid', async () => {
+  const [reply] = await app.say(user, 'remind me to pay the plumber 850 in 3 days');
+  assert.match(reply.text, /🔔 \*Plumber\*: R 850\.00 once\nDue: .* I will remind you that morning\./);
+  const [plumber] = await bills();
+  assert.deepEqual([plumber.remaining, ymd(plumber.nextDue), plumber.category], [1, inDays(3), 'home']);
+  assert.match(await say('reminders'), /🔁 \*Bills\*\n\n🏠 \*Plumber\*: R 850\.00 once, due [^,]*\n/, 'no monthly total, and no "1 payment left"');
+
+  assert.match(await say('paid plumber 900'), /✅ Plumber is off your list/);
+  assert.deepEqual((await bills()).map(b => [b.active, b.remaining]), [[false, 0]]);
+  await say('undo');
+  assert.deepEqual((await bills()).map(b => [b.active, b.remaining, b.amount]), [[true, 1, 850]]);
+  assert.match(await say('skip plumber'), /Plumber is off your list/);
+  assert.match(await say('undo'), /Plumber is back/);
+  assert.equal((await bills())[0].active, true);
+});
+
+test('once or every month: the other reading is one tap away', async () => {
+  const [once] = await app.say(user, 'remind me to pay the gardener 300 tomorrow');
+  assert.match(await tapOn(once, 'Every month'), /R 300\.00 monthly\nNext due: tomorrow\. I will remind you the day before/);
+  const [monthly] = await app.say(user, 'bill pool 850 tomorrow');
+  assert.match(monthly.text, /R 850\.00 monthly/);
+  assert.match(await tapOn(monthly, 'Just once'), /R 850\.00 once\nDue: tomorrow/);
+  assert.deepEqual((await bills()).map(b => b.remaining), [null, 1]);
+});
+
+test('a reminder without an amount or a day asks for it', async () => {
+  assert.match(await say('Remind me to pay rent tomorrow at 10'), /How much is \*Rent\*\?/);
+  assert.match(await say('8000'), /R 8,000\.00 once\nDue: tomorrow/);
+  assert.match(await say('remind me to pay sam 200'), /When must \*Sam\* be paid\?/);
+  assert.match(await say('in 2 weeks'), /R 200\.00 once/);
+  await say("don't forget the school fees");
+  assert.match(await say('2400 every month on the 1st'), /R 2,400\.00 monthly/, 'both answers in one');
+  await say('bill gym');
+  assert.match(await say('450'), /R 450\.00 monthly/);
+  await say('remind me to pay the dentist');
+  assert.match(await say('not sure'), /I left it/);
+  assert.deepEqual((await bills()).map(b => [b.merchant, b.amount, b.remaining, ymd(b.nextDue)]).slice(0, 2), [['Rent', 8000, 1, inDays(1)], ['Sam', 200, 1, inDays(14)]]);
+  assert.equal(await app.prisma.receipt.count(), 0);
+});
+
+test('a reminder does not change a bill that is there already', async () => {
+  await say('bill rent 8000 on the 1st');
+  const [before] = await bills();
+  assert.match(await say('remind me to pay rent tomorrow'), /\*Rent\* is on your list already: R 8,000\.00 monthly/);
+  assert.match(await say('remind me to pay rent 9000 tomorrow'), /change rent to 9000/);
+  assert.deepEqual(await bills(), [before]);
+});
+
+// [the message, the bill]
+const REMINDERS = [
+  ["don't forget the car licence 750 in 3 days", ['Car Licence', 750, 'once', 3]],
+  ['I must pay the plumber 850 tomorrow', ['Plumber', 850, 'once', 1]],
+  ['reminder: school fees 2400 tomorrow', ['School Fees', 2400, 'once', 1]],
+  ['remind me tomorrow to pay sam 200', ['Sam', 200, 'once', 1]],
+  ['remind me about the school fees 2400 the day after tomorrow', ['School Fees', 2400, 'once', 2]],
+  ['set a reminder for the car service 3200 in two weeks', ['Car Service', 3200, 'once', 14]],
+  ['remind us every month to pay the garden service 600', ['Garden Service', 600, 'monthly', 0]],
+  ['remind me to pay the cleaner 350 every 2 weeks', ['Cleaner', 350, 'every 2 weeks', 0]],
+  ['herinner my om die loodgieter 850 môre te betaal', ['Loodgieter', 850, 'once', 1]],
+  ['bill car licence 750 once', ['Car Licence', 750, 'once', 0]],
+];
+for (const [message, expected] of REMINDERS) {
+  test(`reminds: "${message}"`, async () => {
+    await say(message);
+    assert.deepEqual((await bills()).map(b => [b.merchant, b.amount, rhythm(b), ymd(b.nextDue)]), [[...expected.slice(0, 3), inDays(expected[3])]]);
+    assert.equal(await app.prisma.receipt.count(), 0);
+  });
+}
+
+test('it reminds of payments only, and says so', async () => {
+  assert.match(await say('remind me to call mom tomorrow'), /I remind you of what must be paid/);
+  assert.match(await say('remind me'), /I remind you of what must be paid/);
+  assert.deepEqual(await bills(), []);
+});
+
+test('reminders are switched off and on in several ways', async () => {
+  assert.match(await say('turn off reminders'), /No more reminders/);
+  assert.match(await say('remind me to pay sam 200 tomorrow'), /Your reminders are off: send \*start reminders\*/);
+  assert.match(await say('reminders on'), /Reminders are on/);
+  assert.match(await say('no more reminders'), /No more reminders/);
+  assert.match(await say('start reminders'), /Reminders are on/);
+});
+
+test('what is bought in parts is a bill for each part', async () => {
+  const text = await say('Bought a laptop for R4,800 in 10x on my credit card');
+  assert.match(text, /\*Laptop\*: R 480\.00 monthly[^]*That is R 4,800\.00 in 10 payments, the last one on/);
+  assert.match(await say('paid laptop'), /R 480\.00[^]*Counts as your Laptop bill/);
+  const [laptop] = await bills();
+  assert.deepEqual([laptop.amount, laptop.remaining, laptop.paymentMethod, laptop.category], [480, 9, 'Credit card', 'shopping']);
+  assert.equal(await app.prisma.receipt.count(), 1);
+});
+
+test('the dashboard: a single payment has no monthly cost, and skipping it is the end of it', async () => {
+  const { data: bill } = await app.api(user, 'POST', '/bills', { merchant: 'Plumber', amount: 850, nextDue: inDays(4), remaining: 1 });
+  const { data } = await app.api(user, 'GET', '/bills');
+  assert.deepEqual([data.perMonth, data.bills[0].perMonth, data.upcoming.map(d => [d.date, d.amount])], [0, 0, [[inDays(4), 850]]]);
+  const skipped = (await app.api(user, 'POST', `/bills/${bill.id}/skip`)).data;
+  assert.deepEqual([skipped.active, skipped.remaining], [false, 0]);
+  assert.equal((await app.api(user, 'POST', '/bills', { merchant: 'Plumber', amount: 600, nextDue: inDays(9), remaining: 1 })).status, 201, 'the same name can be used again');
 });

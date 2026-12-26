@@ -22,6 +22,8 @@ const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'frida
 
 const MONTH_WORDS = Object.keys(MONTH_LOOKUP).sort((a, b) => b.length - a.length).join('|');
 const WEEKDAY_WORDS = 'sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs?(?:day)?)?|fri(?:day)?|sat(?:urday)?';
+const WHOLE_WEEKDAYS = 'sunday|monday|tuesday|wednesday|thursday|friday|saturday|sondag|maandag|dinsdag|woensdag|donderdag|vrydag|saterdag';
+const AFRIKAANS_DAYS = { son: 'sun', maa: 'mon', din: 'tue', woe: 'wed', don: 'thu', vry: 'fri' };
 
 const pad = n => String(n).padStart(2, '0');
 
@@ -156,13 +158,28 @@ function fullYear(y) {
 }
 
 function weekdayIndex(word) {
-  return WEEKDAYS.findIndex(w => w.startsWith(word.slice(0, 3).toLowerCase()));
+  const start = word.slice(0, 3).toLowerCase();
+  return WEEKDAYS.findIndex(w => w.startsWith(AFRIKAANS_DAYS[start] || start));
 }
 
 const LEAD = '(?:\\b(?:on|from|dated|by|since)\\s+)?(?:the\\s+)?';
 const PART_OF_DAY = '(?:\\s+(?:night|morning|afternoon|evening))?';
 // "1/4 chicken" is a quarter, not the first of April.
 const FRACTION = /^(?:1\/2|1\/3|2\/3|1\/4|3\/4)$/;
+
+// What only makes sense for something still to come: "in 3 days", "next month".
+const FUTURE_RULES = [
+  [/\b(?:the\s+)?day after tomorrow\b|\boorm[oô]re\b/i, (_m, today) => addDays(today, 2)],
+  [/\b(?:with)?in\s+(\d{1,3}|an?|one|two|three|four|five|six)\s+(day|week|month)s?(?:'?\s+time)?\b/i, (m, today) => {
+    const n = wordNumber(m[1]);
+    if (/^m/i.test(m[2])) return addMonths(today, n);
+    return addDays(today, n * (/^w/i.test(m[2]) ? 7 : 1));
+  }],
+  [/\bnext\s+week\b(?!\s*(?:sun|mon|tue|wed|thu|fri|sat))/i, (_m, today) => addDays(today, 7)],
+  [/\bnext\s+month\b/i, (_m, today) => addMonths(today, 1)],
+  [/\b(?:(?:on|over)\s+)?(?:this|the)\s+(?:coming\s+)?weekend\b/i, (_m, today) => nearestWeekday('saturday', addDays(today, -1), true)],
+  [new RegExp(`\\b(?:on\\s+)?(?:this\\s+|the\\s+)?coming\\s+(${WEEKDAY_WORDS}|${WHOLE_WEEKDAYS})\\b${PART_OF_DAY}`, 'i'), (m, today) => nearestWeekday(m[1], today, true)],
+];
 
 // [pattern, (match, today, future) => "YYYY-MM-DD" or null]. The first that gives a date wins.
 const DATE_RULES = [
@@ -186,11 +203,11 @@ const DATE_RULES = [
   [/\b(\d{1,3}|a|one|two|three|four|five|six)\s+(day|week)s?\s+ago\b/i,
     (m, today) => addDays(today, -wordNumber(m[1]) * (m[2].toLowerCase() === 'week' ? 7 : 1))],
   [/\b(?:yesterday|yday|gister(?:aand)?|izolo|last night)\b/i, (_m, today) => addDays(today, -1)],
-  [/\b(?:today|tonight|just now|this (?:morning|afternoon|evening)|vandag|vanoggend|vanaand|namhlanje)\b/i, (_m, today) => today],
-  [/\btomorrow\b/i, (_m, today) => addDays(today, 1)],
+  [/\b(?:(?:later\s+)?today|tonight|just now|this (?:morning|afternoon|evening)|vandag|vanoggend|vanaand|namhlanje)\b/i, (_m, today) => today],
+  [new RegExp(`\\b(?:tomorrow|m\u00f4re|ngomso|kusasa)\\b${PART_OF_DAY}`, 'i'), (_m, today) => addDays(today, 1)],
   [/\blast week\b/i, (_m, today) => addDays(today, -7)],
   [new RegExp(`\\b(?:(?:on|last|this|next)\\s+)(${WEEKDAY_WORDS})\\b${PART_OF_DAY}`, 'i'), (m, today, future) => nearestWeekday(m[1], today, future)],
-  [new RegExp(`\\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\\b${PART_OF_DAY}`, 'i'), (m, today, future) => nearestWeekday(m[1], today, future)],
+  [new RegExp(`\\b(?:op\\s+)?(${WHOLE_WEEKDAYS})\\b${PART_OF_DAY}`, 'i'), (m, today, future) => nearestWeekday(m[1], today, future)],
   // Short names and a bare "12th" only at the very end: "taxi 20 mon", "lunch 120 12th".
   [/\b(mon|tues?|wed|thur?s?|fri|sat|sun)\s*$/i, (m, today, future) => nearestWeekday(m[1], today, future)],
   [/\b(\d{1,2})(?:st|nd|rd|th)\s*$/i, (m, today, future) => nearestMonthDay(Number(m[1]), today, future)],
@@ -201,7 +218,7 @@ const DATE_RULES = [
  * themselves in `found`.
  */
 export function findDate(text, today, { future = false } = {}) {
-  for (const [regex, build] of DATE_RULES) {
+  for (const [regex, build] of future ? [...FUTURE_RULES, ...DATE_RULES] : DATE_RULES) {
     const m = text.match(regex);
     if (!m) continue;
     const date = build(m, today, future);
@@ -243,7 +260,7 @@ function nearestWeekday(word, today, future) {
 }
 
 function wordNumber(w) {
-  const words = { a: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
+  const words = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
   return words[w.toLowerCase()] ?? Number(w);
 }
 

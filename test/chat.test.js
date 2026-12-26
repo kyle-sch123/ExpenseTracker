@@ -294,7 +294,7 @@ test('sentences the parser cannot read go to Gemini', async () => {
 });
 
 test('small talk costs no AI call, and AI being down gives a clear answer', async () => {
-  assert.match(await say('banana'), /didn't get that/);
+  assert.match(await say('zebra'), /didn't get that/);
   assert.equal(app.state.aiRequests.length, 0);
   app.state.aiAnswers.push({ status: 429, error: 'quota' }, { status: 429, error: 'quota' });
   assert.match(await say('what a day it was with all of that 5'), /can't read that right now|didn't get that|short messages/i);
@@ -618,7 +618,7 @@ test('a bill knows its day: the 1st, the 31st, month end', async () => {
 test('"month end" answers when a bill is due', async () => {
   const [saved] = await app.say(user, 'gym 500 monthly');
   await app.tap(user, button(saved, 'Change day'));
-  assert.match(await say('month end'), /Gym.*next due/);
+  assert.match(await say('month end'), /Gym[^]*Next due/);
   assert.equal((await app.prisma.recurring.findFirst()).anchorDay, 31);
 });
 

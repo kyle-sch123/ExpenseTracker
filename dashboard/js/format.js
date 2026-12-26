@@ -52,8 +52,11 @@ export const plural = (n, one, many = `${one}s`) => `${n.toLocaleString('en-US')
 
 const UNITS = { weekly: 'week', monthly: 'month', yearly: 'year' };
 
-/** "Every month", "Every 3 months" */
-export const rhythm = ({ frequency, interval = 1 }) => `Every ${interval > 1 ? `${interval} ${UNITS[frequency]}s` : UNITS[frequency]}`;
+/** A single payment: one is left, and none came before it. */
+export const isOnce = ({ remaining, lastPaidAt }) => remaining === 1 && !lastPaidAt;
+
+/** "Every month", "Every 3 months", "Once" */
+export const rhythm = ({ frequency, interval = 1, ...bill }) => (isOnce(bill) ? 'Once' : `Every ${interval > 1 ? `${interval} ${UNITS[frequency]}s` : UNITS[frequency]}`);
 
 /** What saving an entry did to a bill. The answer of the server says so in `bill`. */
 export function billText(bill) {
@@ -61,7 +64,7 @@ export function billText(bill) {
   const name = `${bill.merchant} ${bill.type === 'income' ? 'income' : 'bill'}`;
   const next = `The next one is ${bill.type === 'income' ? 'expected' : 'due'} ${formatDay(bill.nextDue, { today: app.today })}.`;
   if (bill.part) return `${money(bill.part.toGo, bill.currency)} of your ${name} is still to pay.`;
-  if (bill.finished) return `That was the last payment for ${bill.merchant}.`;
+  if (bill.finished) return bill.wasOnce ? `${bill.merchant} is off your list.` : `That was the last payment for ${bill.merchant}.`;
   if (bill.isExtra) return `Your ${name} was already logged for this time, so this one is extra.`;
   return `Counts as your ${name}. ${next}`;
 }
