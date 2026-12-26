@@ -3,10 +3,10 @@
 import { h, icon, replace, uid } from '../dom.js';
 import { api } from '../api.js';
 import { app, category, categoriesOf, memberName } from '../store.js';
-import { billText, money, parseAmount, plural } from '../format.js';
+import { billText, currencyOptions, money, parseAmount, plural } from '../format.js';
 import { formatDay } from '../dates.js';
+import { navigate } from '../router.js';
 import { actionButton, busy, checkbox, confirmDialog, field, formAlert, formSnapshot, notice, openDialog, toast, wireForm } from '../ui.js';
-import { currencyOptions } from '../format.js';
 
 const REASONS = {
   duplicate: 'It may be a duplicate.',
@@ -25,29 +25,42 @@ const REASONS = {
 const SOURCES = { photo: 'a photo', pdf: 'a PDF', text: 'a chat message', voice: 'a voice note', web: 'the dashboard', import: 'a bank import', recurring: 'a bill', manual: 'hand' };
 
 export async function openEntry(id, { onClose, onChange }) {
-  const entry = await api(`/receipts/${encodeURIComponent(id)}`);
-  const editable = entry.isMine;
-  const body = h('div', { class: entry.hasFile ? 'entry has-slip' : 'entry' });
-  const foot = [];
+  const load = () => api(`/receipts/${encodeURIComponent(id)}`);
+  const first = await load();
+  const side = h('div', { class: 'stack' });
+  const body = h('div', { class: first.hasFile ? 'entry has-slip' : 'entry' }, first.hasFile && slipViewer(first), side);
   let dirty = () => false;
-
-  const dialog = openDialog({ title: entry.merchant, size: 'wide', body, onClose, isDirty: () => dirty() });
+  const dialog = openDialog({ title: first.merchant, size: 'wide', body, onClose, isDirty: () => dirty() });
   const changed = () => { onChange(); };
 
-  if (entry.hasFile) body.append(slipViewer(entry));
-  const side = h('div', { class: 'stack' });
-  body.append(side);
-
-  if (editable && entry.needsReview) side.append(reviewBox(entry, { dialog, changed }));
-  if (editable) {
+  const show = (entry, { justDivided = false } = {}) => {
+    const about = h('p', { class: 'small muted', text: `Logged from ${SOURCES[entry.source] || entry.source} on ${formatDay(entry.createdAt.slice(0, 10))}.` });
+    dialog.foot.hidden = false;
+    if (!entry.isMine) {
+      replace(side, notice('info', h('span', { text: `Logged by ${memberName(entry.userId)}. Only they can change it.` })), readOnly(entry), about);
+      replace(dialog.foot, h('button', { type: 'button', class: 'btn', text: 'Close', onclick: () => dialog.close() }));
+      return;
+    }
     const form = editForm(entry, { dialog, changed });
-    side.append(form.el, splitBox(entry));
+    const parts = partsBox(entry, {
+      open: justDivided,
+      isBlocked: () => form.isDirty() && 'Save or cancel your other changes first.',
+      onDivided: async () => { changed(); show(await load(), { justDivided: true }); },
+      onJoined: async joined => {
+        changed();
+        if (joined.id === id) show(await load()); else navigate(entryLink(joined.id), { replace: true, state: history.state });
+      },
+    });
     dirty = form.isDirty;
-    foot.push(
+    replace(side,
+      entry.needsReview && reviewBox(entry, { dialog, changed }),
+      entry.parts && notice('info', h('span', { text: `This is one part of a slip of ${money(entry.slipTotal, entry.currency)}. The shop, date and payment method change for all its parts.` })),
+      form.el, parts, splitBox(entry), about);
+    replace(dialog.foot,
       h('button', {
         type: 'button', class: 'btn btn-danger-quiet', onclick: () => confirmDialog({
           title: `Delete ${entry.merchant}, ${money(entry.total, entry.currency)}?`,
-          text: `The entry from ${formatDay(entry.date)} will be removed for good${entry.hasFile ? ', together with its slip' : ''}. This cannot be undone.`,
+          text: `The entry from ${formatDay(entry.date)} will be removed for good${entry.hasFile && !entry.parts ? ', together with its slip' : ''}. ${entry.parts ? 'The other parts of this slip stay. ' : ''}This cannot be undone.`,
           confirm: 'Delete entry',
           work: () => api(`/receipts/${entry.id}`, { method: 'DELETE' }),
         }).then(ok => { if (ok) { dirty = () => false; dialog.close(); toast(`Deleted ${entry.merchant}.`); changed(); } }),
@@ -55,14 +68,20 @@ export async function openEntry(id, { onClose, onChange }) {
       h('span', { class: 'grow' }),
       h('button', { type: 'button', class: 'btn', text: 'Cancel', onclick: () => { dirty = () => false; dialog.close(); } }),
       form.button);
-  } else {
-    side.append(notice('info', h('span', { text: `Logged by ${memberName(entry.userId)}. Only they can change it.` })), readOnly(entry));
-    foot.push(h('button', { type: 'button', class: 'btn', text: 'Close', onclick: () => dialog.close() }));
-  }
-  side.append(h('p', { class: 'small muted', text: `Logged from ${SOURCES[entry.source] || entry.source} on ${formatDay(entry.createdAt.slice(0, 10))}.` }));
-  replace(dialog.foot, foot);
-  dialog.foot.hidden = false;
+    if (justDivided) {
+      parts.scrollIntoView({ block: 'start' });
+      parts.querySelector('summary').focus({ preventScroll: true });
+    }
+  };
+  show(first);
   return dialog;
+}
+
+/** The address of another entry, with the list behind it as it is. */
+function entryLink(id) {
+  const url = new URL(location.href);
+  url.searchParams.set('entry', id);
+  return url;
 }
 
 // ── The slip ─────────────────────────────────────────────────────────────────
@@ -133,7 +152,7 @@ function reviewBox(entry, { dialog, changed }) {
         h('thead', null, h('tr', null, h('td'), h('th', { scope: 'col', text: 'This one' }), h('th', { scope: 'col', text: 'Logged earlier' }))),
         h('tbody', null,
           line('Shop', cell(entry.merchant, other.merchant)),
-          line('Amount', cell(entry.total, other.total, v => money(v, entry.currency))),
+          line('Amount', cell(entry.slipTotal ?? entry.total, other.slipTotal ?? other.total, v => money(v, entry.currency))),
           line('Date', cell(entry.date, other.date, v => formatDay(v, { today: app.today, weekday: true }))),
           line('Category', cell(entry.category, other.category, v => category(v).label)),
           line('Paid by', cell(entry.paymentMethod || 'Not set', other.paymentMethod || 'Not set')),
@@ -258,14 +277,15 @@ function editForm(entry, { dialog, changed }) {
 
 /** Lines of the slip. Each row can be changed or removed; the sum is compared with the total. */
 function itemsEditor(entry, totalNow) {
-  const original = JSON.stringify(entry.items || []);
+  const numbers = list => JSON.stringify(list.map(i => [i.name, i.quantity, i.unitPrice, i.total]));
+  const original = numbers(entry.items || []);
   const rows = h('div', { class: 'items' });
   const sumLine = h('p', { class: 'small', role: 'status' });
   const read = () => [...rows.children].map(row => {
     const [name, quantity, unitPrice] = [...row.querySelectorAll('input')].map(i => i.value.trim());
     const q = Number(quantity.replace(',', '.')) || 1; // 1.250 is weight here, not a thousand
     const price = parseAmount(unitPrice) || 0;
-    return { name: name || 'Item', quantity: q, unitPrice: price, total: Math.round(q * price * 100) / 100 };
+    return { name: name || 'Item', quantity: q, unitPrice: price, total: Math.round(q * price * 100) / 100, category: row.dataset.category || null };
   });
   const update = () => {
     const list = read();
@@ -279,7 +299,7 @@ function itemsEditor(entry, totalNow) {
   const addRow = (item, focus) => {
     const n = rows.children.length + 1;
     const input = (label, value, cls, extra = {}) => h('input', { class: `input ${cls}`, value, 'aria-label': `Item ${n}: ${label}`, oninput: update, ...extra });
-    const row = h('div', { class: 'item-row' },
+    const row = h('div', { class: 'item-row', dataset: { category: item.category || '' } },
       input('name', item.name, 'item-name', { maxlength: 200 }),
       input('quantity', String(item.quantity), 'num item-qty', { inputmode: 'decimal' }),
       input('price each', item.unitPrice ? String(item.unitPrice) : '', 'num item-price', { inputmode: 'decimal', placeholder: '0.00' }),
@@ -294,7 +314,102 @@ function itemsEditor(entry, totalNow) {
     (entry.items?.length || 0) > 0 && h('div', { class: 'item-row item-head small muted', 'aria-hidden': 'true' }, h('span', { text: 'Item' }), h('span', { text: 'Qty' }), h('span', { text: 'Each' }), h('span', { text: 'Total' }), h('span')),
     rows, sumLine,
     h('div', null, h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => { addRow({ name: '', quantity: 1, unitPrice: 0 }, true); update(); } }, icon('plus', { size: 16 }), 'Add an item')));
-  return { el, value: read, changed: () => JSON.stringify(read().map(i => ({ name: i.name, quantity: i.quantity, unitPrice: i.unitPrice, total: i.total }))) !== original };
+  return { el, value: read, changed: () => numbers(read()) !== original };
+}
+
+// ── Divide over categories ───────────────────────────────────────────────────
+
+/** Move a part of the slip to another category, by ticking its lines or typing an amount. */
+function partsBox(entry, { open, isBlocked, onDivided, onJoined }) {
+  if (!entry.total) return null;
+  const whole = Math.abs(entry.total);
+  const cash = n => money(n, entry.currency);
+  const label = key => category(key).label;
+  const alertBox = h('div', { role: 'alert' });
+  const send = async parts => {
+    const blocked = isBlocked();
+    if (blocked) throw new Error(blocked);
+    const result = await api(`/receipts/${entry.id}/parts`, { method: 'POST', body: { parts } });
+    await onDivided();
+    toast(`${result.parts.map(p => `${cash(Math.abs(p.total))} moved to ${label(p.category)}`).join(', ')}. ${cash(Math.abs(result.entry.total))} stays under ${label(entry.category)}.`);
+    for (const text of result.alerts || []) setTimeout(() => toast(text.replace(/^\S+\s/, ''), { kind: 'error', seconds: 9 }), 600);
+  };
+  const attempt = (button, work) => busy(button, async () => {
+    replace(alertBox);
+    try { await work(); } catch (err) { replace(alertBox, formAlert(err.message)); }
+  });
+  const button = (text, work, cls = 'btn') => { const b = h('button', { type: 'button', class: cls, text }); b.addEventListener('click', () => attempt(b, work)); return b; };
+
+  const now = entry.parts && [
+    h('ul', { class: 'list' }, entry.parts.map(part => {
+      const isThis = part.id === entry.id;
+      const cat = category(part.category);
+      const content = [h('span', { class: 'emoji', 'aria-hidden': 'true', text: cat.emoji }),
+        h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: cat.label }), (isThis || part.isBusiness) && h('span', { class: 'list-sub', text: [isThis && 'This one', part.isBusiness && 'For work'].filter(Boolean).join(' · ') })),
+        h('span', { class: 'num', text: cash(part.total) }), !isThis && icon('right', { size: 18 })];
+      return h('li', null, isThis ? h('div', { class: 'list-row' }, content) : h('button', {
+        type: 'button', class: 'list-row',
+        onclick: () => { const blocked = isBlocked(); if (blocked) replace(alertBox, formAlert(blocked)); else navigate(entryLink(part.id), { replace: true, state: history.state }); },
+      }, content));
+    })),
+    h('div', { class: 'row' }, button('Make it one entry again', async () => {
+      const blocked = isBlocked();
+      if (blocked) throw new Error(blocked);
+      const { entry: joined } = await api(`/receipts/${entry.id}/parts`, { method: 'DELETE' });
+      await onJoined(joined);
+      toast(`${joined.merchant} is one entry of ${cash(joined.total)} again.`);
+    })),
+  ];
+
+  const hint = (entry.suggestedParts || []).length > 0 && notice('info',
+    h('span', { text: `${entry.suggestedParts.map(p => `${p.names.slice(0, 3).join(', ')}${p.names.length > 3 ? ` and ${p.names.length - 3} more` : ''} (${cash(p.amount)}) looks like ${label(p.category)}`).join('. ')}.` }),
+    h('div', { class: 'row' }, button(entry.suggestedParts.length > 1 ? 'Move these' : `Move ${cash(entry.suggestedParts[0].amount)}`, () => send(entry.suggestedParts.map(({ category: key, amount, items }) => ({ category: key, amount, items }))))));
+
+  const items = (entry.items || []).filter(i => i.total);
+  const boxes = items.map(item => {
+    const box = checkbox({ label: item.name });
+    box.append(h('span', { class: 'num check-end', text: cash(item.total) }));
+    box.input.addEventListener('change', () => {
+      const sum = Math.round(items.reduce((n, i, at) => n + (boxes[at].checked ? i.total : 0), 0) * 100) / 100;
+      amount.input.value = sum ? String(Math.abs(sum)) : '';
+      amount.setError(null);
+      showRest();
+    });
+    return box;
+  });
+  const isExpense = entry.type === 'expense';
+  const amount = field({
+    label: 'Amount', type: 'money', required: items.length ? 'Tick what belongs somewhere else, or type an amount.' : 'Enter how much belongs somewhere else.', class: 'half',
+    validate: v => (!(parseAmount(v) > 0) ? 'Use numbers only, for example 199.50.' : parseAmount(v) >= whole ? `Enter less than ${cash(whole)}. To move everything, change the category above.` : null),
+  });
+  const cat = field({
+    label: 'Belongs to', type: 'select', class: 'half', options: [['', 'Choose a category'], ...categoriesOf(entry.type).filter(c => c.key !== entry.category).map(c => [c.key, `${c.emoji} ${c.label}`])],
+  });
+  const business = isExpense && checkbox({ label: entry.isBusiness ? 'This part is for work' : 'This part was for work', checked: entry.isBusiness });
+  const rest = h('p', { class: 'small muted', role: 'status' });
+  const showRest = () => {
+    const value = parseAmount(amount.value);
+    rest.textContent = `${cash(value > 0 && value < whole ? Math.round((whole - value) * 100) / 100 : whole)} stays under ${label(entry.category)}.`;
+  };
+  showRest();
+  amount.input.addEventListener('input', showRest);
+  const move = button('Move this part', () => {
+    const changesWork = business && business.checked !== entry.isBusiness;
+    const isComplete = [amount.check(), Boolean(cat.value) || changesWork];
+    if (!isComplete[1]) cat.setError(isExpense ? 'Choose a category, or say whether it was for work.' : 'Choose a category.');
+    if (isComplete.includes(false)) { (isComplete[0] ? cat : amount).input.focus(); return undefined; }
+    return send([{
+      amount: parseAmount(amount.value), items: items.filter((_, i) => boxes[i].checked).map(i => i.id),
+      ...(cat.value && { category: cat.value }), ...(business && { isBusiness: business.checked }),
+    }]);
+  });
+
+  return h('details', { class: 'fold', open: open || Boolean(entry.parts) || Boolean(hint) },
+    h('summary', null, h('span', { text: entry.parts ? `Divided over categories (${entry.parts.length})` : 'Divide over categories' })),
+    h('div', { class: 'fold-body stack' }, now, hint,
+      h('p', { class: 'small muted', text: entry.parts ? 'Move another part of this one:' : 'Is there something on this slip that belongs elsewhere, such as a gift between the groceries? Move that part. The slip stays with both.' }),
+      items.length > 0 && h('fieldset', { class: 'pick' }, h('legend', { class: 'field-label', text: 'What belongs somewhere else?' }), boxes),
+      h('div', { class: 'form-grid' }, amount, cat), business, rest, alertBox, h('div', { class: 'row' }, move)));
 }
 
 // ── Split with people ────────────────────────────────────────────────────────

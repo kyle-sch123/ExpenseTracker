@@ -6,6 +6,9 @@ export const VAT_RATE = 0.15;
 /** A slip above this needs a full tax invoice, with the buyer's details on it. */
 export const FULL_INVOICE_ABOVE = 5000;
 
+/** The limit is for the whole slip, also when only a part of it was for business. */
+export const needsFullInvoice = ({ homeTotal, slipTotal, fxRate }) => homeTotal > FULL_INVOICE_ABOVE || (!fxRate && slipTotal > FULL_INVOICE_ABOVE);
+
 /** SARS reimbursive rate per business kilometre, by tax year. Add the new one each March. */
 const RATE_PER_KM = { 2026: 4.76, 2027: 4.95 };
 

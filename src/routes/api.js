@@ -25,6 +25,7 @@ import {
   createHousehold, getHousehold, joinHousehold, leaveHousehold, memberName, removeMember, renameHousehold, renewCode,
 } from '../services/household.js';
 import { commitImport, previewCsv, previewTransactions } from '../services/importer.js';
+import { divideEntry, joinParts, suggestParts } from '../services/parts.js';
 import { extractStatement } from '../services/gemini.js';
 import {
   answerSuggestion, createRecurring, deleteRecurring, dueBetween, listRecurring, monthlyCost, ownRecurring,
@@ -253,15 +254,22 @@ router.post('/receipts/bulk', route(async req => {
 }));
 
 router.get('/receipts/:id', route(async req => {
+  const visible = visibleTo(req.user);
   const entry = await prisma.receipt.findFirst({
-    where: { AND: [{ id: req.params.id }, visibleTo(req.user)] }, include: { items: true, debts: true },
+    where: { AND: [{ id: req.params.id }, visible] }, include: { items: { orderBy: { id: 'asc' } }, debts: true },
   });
   if (!entry) throw new UserError('That expense was not found.', { status: 404 });
   if (entry.userId !== req.user.id) entry.debts = [];
-  const original = entry.duplicateOfId
-    ? await prisma.receipt.findFirst({ where: { AND: [{ id: entry.duplicateOfId }, visibleTo(req.user)] } })
-    : null;
-  return { ...entryJson(entry, req.user), ...(original && { duplicateOf: entryJson(original, req.user) }) };
+  const [original, parts] = await Promise.all([
+    entry.duplicateOfId ? prisma.receipt.findFirst({ where: { AND: [{ id: entry.duplicateOfId }, visible] } }) : null,
+    entry.slipId ? prisma.receipt.findMany({ where: { AND: [{ slipId: entry.slipId }, visible] }, orderBy: { createdAt: 'desc' } }) : [],
+  ]);
+  return {
+    ...entryJson(entry, req.user),
+    ...(original && { duplicateOf: entryJson(original, req.user) }),
+    ...(parts.length > 1 && { parts: parts.map(({ id, category, total, isBusiness }) => ({ id, category, total, isBusiness })) }),
+    ...(entry.userId === req.user.id && { suggestedParts: suggestParts(entry) }),
+  };
 }));
 
 router.patch('/receipts/:id', route(async req => {
@@ -285,6 +293,13 @@ router.post('/receipts/:id/resolve', route(async req => {
   const entry = await resolveReview(req.user, req.params.id, action);
   return { entry: entry && entryJson(entry, req.user) };
 }));
+
+/** Divide a slip over categories, and make it one entry again. */
+router.post('/receipts/:id/parts', route(async req => {
+  const { entry, parts, alerts } = await divideEntry(req.user, req.params.id, req.body?.parts, { today: today(req) });
+  return { ...outcome(req, { entry, alerts }), parts: parts.map(p => entryJson(p, req.user)) };
+}));
+router.delete('/receipts/:id/parts', route(async req => ({ entry: entryJson(await joinParts(req.user, req.params.id), req.user) })));
 
 router.post('/receipts/:id/split', route(async req => {
   const entry = await ownEntry(req.user, req.params.id);

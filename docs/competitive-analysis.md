@@ -45,6 +45,7 @@ The closest rival is [SlipZapper](https://slipzapper.co.za): South African and o
 | Import a bank statement | – | 4 | 13 | ❌ | ✅ |
 | Tags | – | 3 | 8 | ❌ | ✅ |
 | Carry over what is left of a budget | – | – | 7 | ❌ | ✅ |
+| Divide one slip over several categories | – | 4 | 10 | ❌ | ✅ |
 | Compare with the previous period | – | – | 6 | ❌ | ✅ |
 | Forecast for the month | – | – | 5 | ❌ | ✅ |
 | Calendar view | – | – | 3 | ❌ | ✅ |
@@ -61,7 +62,6 @@ The closest rival is [SlipZapper](https://slipzapper.co.za): South African and o
 | Approvals, policies, daily allowances, accounting links | For companies with staff, not for a household. |
 | Envelope budgets, net worth, investments, credit score | A different product. Budgets, goals and "left to spend" cover the everyday question. |
 | Fewest payments to settle a group | Only pays off in large groups. |
-| Splitting one slip over several categories | Rare on a personal slip, and it makes every correction harder. |
 | Sign-in with password and second factor | The private link can be replaced at any time with `new link`. Worth adding if more people join. |
 
 ## Ideas worth borrowing, and what became of them

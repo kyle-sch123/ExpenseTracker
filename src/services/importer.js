@@ -12,7 +12,7 @@ import { builtInCategory, isIncomeCategory } from '../config/categories.js';
 import { findMerchant, findMerchantByStart, merchantKey, normalizeMerchant } from '../config/merchants.js';
 import { matchCategory } from '../bot/quickAdd.js';
 import { customCategories } from './categories.js';
-import { checkRoom, maskCards } from './expenses.js';
+import { checkRoom, maskCards, wholeSlip } from './expenses.js';
 import { matchPayments } from './recurring.js';
 
 const POSTING_DELAY_DAYS = 4; // banks can post a card payment a few days late
@@ -111,13 +111,17 @@ const sameShop = (a, b) => {
 async function markDuplicates(user, rows) {
   if (!rows.length) return;
   const days = rows.map(r => r.date).sort();
-  const existing = await prisma.receipt.findMany({
+  const logged = await prisma.receipt.findMany({
     where: {
       userId: user.id,
       date: { gte: fromYmd(addDays(days[0], -POSTING_DELAY_DAYS)), lte: fromYmd(addDays(days[days.length - 1], POSTING_DELAY_DAYS)) },
     },
-    select: { id: true, type: true, total: true, homeTotal: true, currency: true, date: true, merchant: true },
+    select: { id: true, type: true, total: true, homeTotal: true, currency: true, date: true, merchant: true, slipId: true, slipTotal: true },
+    orderBy: { createdAt: 'desc' }, // the main part of a divided slip first
   });
+  // The bank sees a slip that was divided over categories as one payment.
+  const existing = [...Map.groupBy(logged, e => e.slipId || e.id).values()]
+    .map(([e]) => ({ ...e, total: wholeSlip(e), homeTotal: e.homeTotal * wholeSlip(e) / (e.total || 1) }));
   const byAmount = Map.groupBy(existing.filter(e => e.currency === user.currency), e => `${e.type}|${round2(e.total)}`);
   const foreign = existing.filter(e => e.currency !== user.currency);
   const used = new Set();

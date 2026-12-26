@@ -4,7 +4,7 @@
 import prisma from '../db.js';
 import { round2 } from '../utils/money.js';
 import { taxYearRange } from '../utils/dates.js';
-import { FULL_INVOICE_ABOVE, taxCategoryLabel } from '../config/tax.js';
+import { FULL_INVOICE_ABOVE, needsFullInvoice, taxCategoryLabel } from '../config/tax.js';
 import { logbook } from './trips.js';
 
 export async function taxYearOverview(user, year) {
@@ -16,7 +16,7 @@ export async function taxYearOverview(user, year) {
         OR: [{ taxCategory: { not: null } }, { isBusiness: true }],
       },
       select: {
-        homeTotal: true, tax: true, fxRate: true, isBusiness: true, taxCategory: true, imageUrl: true, vatNumber: true, invoiceNumber: true,
+        homeTotal: true, tax: true, fxRate: true, isBusiness: true, taxCategory: true, imageUrl: true, vatNumber: true, invoiceNumber: true, slipTotal: true,
       },
     }),
     logbook(user, range),
@@ -34,8 +34,7 @@ export async function taxYearOverview(user, year) {
     others: [...others].map(([key, list]) => ({ key, label: taxCategoryLabel(key), total: sum(list), count: list.length })),
     travel: { km: book.businessKm, value: book.claimValue, isRateMissing: book.isRateMissing, hasOpening: Boolean(book.opening), hasClosing: Boolean(book.closing) },
     withoutSlip: entries.filter(e => !e.imageUrl).length,
-    // Above this amount SARS wants a full tax invoice.
-    withoutInvoice: business.filter(e => e.homeTotal > FULL_INVOICE_ABOVE && !(e.vatNumber && e.invoiceNumber)).length,
+    withoutInvoice: business.filter(e => needsFullInvoice(e) && !(e.vatNumber && e.invoiceNumber)).length,
     fullInvoiceAbove: FULL_INVOICE_ABOVE,
   };
 }

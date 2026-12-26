@@ -106,7 +106,8 @@ test('add, read, change and delete an entry', async () => {
   assert.deepEqual([entry.total, entry.date, entry.tags, entry.isMine, entry.source], [100, day(-1), ['home', 'week1'], true, 'web']);
   const changed = await api('PATCH', `/receipts/${entry.id}`, { total: 120.5, category: 'home', items: [{ name: 'Paint', quantity: 2, unitPrice: 60.25 }] });
   assert.deepEqual([changed.entry.total, changed.entry.category, changed.learned.category], [120.5, 'home', 'home']);
-  assert.deepEqual((await api('GET', `/receipts/${entry.id}`)).items, [{ name: 'Paint', quantity: 2, unitPrice: 60.25, total: 120.5 }]);
+  const { items: [{ id, ...item }] } = await api('GET', `/receipts/${entry.id}`);
+  assert.deepEqual([typeof id, item], ['string', { name: 'Paint', quantity: 2, unitPrice: 60.25, total: 120.5, category: null }]);
   await api('DELETE', `/receipts/${entry.id}`);
   assert.equal(await status(user, 'GET', `/receipts/${entry.id}`), 404);
 });
@@ -369,7 +370,7 @@ test('an archive of many slips is complete, and one that is too long is refused'
   assert.equal(new Set(slips.map(([, bytes]) => bytes[0])).size, 40);
   assert.ok(slips.every(([, bytes]) => bytes.length === 200_000));
 
-  await app.prisma.receipt.createMany({ data: Array.from({ length: 1500 }, () => ({ userId: user.id, merchant: 'Shop', date: new Date(day(0)), total: 5, homeTotal: 5, category: 'other', imageUrl: 'many-0.jpg' })) });
+  await app.prisma.receipt.createMany({ data: Array.from({ length: 1500 }, (_, i) => ({ userId: user.id, merchant: 'Shop', date: new Date(day(0)), total: 5, homeTotal: 5, category: 'other', imageUrl: `more-${i}.jpg` })) });
   const refused = await download({ format: 'zip' });
   assert.equal(refused.status, 413);
   assert.match(refused.buffer.toString(), /more than 1.500 slips\. Please choose a shorter period/);

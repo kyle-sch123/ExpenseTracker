@@ -38,7 +38,7 @@ export function maskCards(text) {
   });
 }
 
-function cleanText(value, max) {
+export function cleanText(value, max) {
   if (value === null || value === undefined) return null;
   const text = maskCards(String(value).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s{2,}/g, ' ').trim());
   return text ? text.slice(0, max) : null;
@@ -61,7 +61,7 @@ function cleanDay(value, name = 'date') {
   return ymd;
 }
 
-function cleanTags(tags) {
+export function cleanTags(tags) {
   const list = Array.isArray(tags) ? tags : String(tags || '').split(/[,\s]+/);
   return [...new Set(list
     .map(t => String(t).toLowerCase().replace(/^#/, '').replace(/[^\p{L}\d_-]/gu, '').slice(0, 30))
@@ -79,6 +79,7 @@ function cleanItems(items) {
       quantity: Math.round(quantity * 1000) / 1000,
       unitPrice: round2(unitPrice ?? (total ?? 0) / quantity),
       total: round2(total ?? (unitPrice ?? 0) * quantity),
+      category: cleanText(item.category, 40),
     };
   });
 }
@@ -91,6 +92,16 @@ async function convert(user, total, currency, ymd) {
   if (currency === user.currency) return { fxRate: null, homeTotal: total };
   const fxRate = await getRate(currency, user.currency, ymd);
   return { fxRate, homeTotal: fxRate ? round2(total * fxRate) : 0 };
+}
+
+/** What a new amount, currency or date does to that value. */
+async function revalue(user, before, data) {
+  if (data.total === undefined && !data.currency && !data.date) return {};
+  const currency = data.currency ?? before.currency;
+  const value = await convert(user, data.total ?? before.total, currency, toYmd(data.date ?? before.date));
+  const reviewReasons = before.reviewReasons.filter(r => r !== 'no-rate');
+  if (currency !== user.currency && !value.fxRate) reviewReasons.push('no-rate');
+  return { ...value, reviewReasons, needsReview: reviewReasons.length > 0 };
 }
 
 /** Refuse more entries than anyone needs. */
@@ -112,7 +123,7 @@ export function visibleTo(user, view = 'all') {
 export async function ownEntry(user, id) {
   const entry = await prisma.receipt.findFirst({
     where: { id: String(id), userId: user.id },
-    include: { items: true, recurring: true },
+    include: { items: { orderBy: { id: 'asc' } }, recurring: true },
   });
   if (!entry) throw new UserError('That expense was not found.', { status: 404, code: 'NOT_FOUND' });
   return entry;
@@ -130,12 +141,12 @@ async function findDuplicate(user, { fileHash, merchant, total, currency, catego
     const same = await prisma.receipt.findFirst({ where: { userId: user.id, fileHash }, orderBy: { createdAt: 'desc' } });
     if (same) return { entry: same, exact: true };
   }
+  const amount = { gte: total - 0.005, lte: total + 0.005 };
   const candidates = await prisma.receipt.findMany({
     where: {
-      ...visibleTo(user),
+      AND: [visibleTo(user), { OR: [{ slipId: null, total: amount }, { slipTotal: amount }] }],
       type: 'expense',
       currency,
-      total: { gte: total - 0.005, lte: total + 0.005 },
       date: { gte: fromYmd(addDays(ymd, -1)), lte: fromYmd(addDays(ymd, 1)) },
     },
     orderBy: { createdAt: 'desc' },
@@ -256,6 +267,24 @@ export async function createEntry(user, input, {
 
 // ── Change ───────────────────────────────────────────────────────────────────
 
+/** What a purchase came to, also when it is divided over categories (services/parts.js). */
+export const wholeSlip = entry => entry.slipTotal ?? entry.total;
+
+// What holds for the whole slip changes for all of its parts at once.
+const OF_THE_SLIP = ['merchant', 'date', 'currency', 'paymentMethod', 'householdId', 'vatNumber', 'invoiceNumber', 'slipTotal'];
+
+/** The other parts of a divided slip, with what changes on them. */
+async function changeOtherParts(user, before, data) {
+  if (!before.slipId) return [];
+  if (data.total !== undefined) data.slipTotal = round2(before.slipTotal + data.total - before.total);
+  const same = Object.fromEntries(OF_THE_SLIP.filter(key => data[key] !== undefined).map(key => [key, data[key]]));
+  if (!Object.keys(same).length) return [];
+  const others = await prisma.receipt.findMany({
+    where: { userId: user.id, slipId: before.slipId, NOT: { id: before.id } }, include: { recurring: true },
+  });
+  return Promise.all(others.map(async part => ({ before: part, data: { ...same, ...await revalue(user, part, same) } })));
+}
+
 /**
  * Work out what a change of the entry means for the bill it pays. Now that its
  * name or amount is right it may turn out to pay one, or another one.
@@ -263,10 +292,11 @@ export async function createEntry(user, input, {
  */
 async function changePayment(user, before, data) {
   const after = { ...before, ...data };
-  const { type, merchant, category, total, currency } = after;
+  const { type, merchant, category, currency } = after;
+  const total = wholeSlip(after);
   const payment = { type, merchant, category, total, currency, ymd: toYmd(after.date) };
   const isAlike = merchant === before.merchant && type === before.type;
-  if (isAlike && total === before.total && currency === before.currency && +after.date === +before.date) return null;
+  if (isAlike && total === wholeSlip(before) && currency === before.currency && +after.date === +before.date) return null;
 
   const known = before.recurring;
   const undone = known ? takeBack(known, before.billChange) : null;
@@ -348,29 +378,29 @@ export async function updateEntry(user, id, patch, { learn = true, today } = {})
   if (type === 'income' && !isIncomeCategory(category)) data.category = 'other-income';
   if (type === 'expense' && isIncomeCategory(category)) data.category = 'other';
 
-  let reasons = before.reviewReasons;
-  if (data.total !== undefined || data.currency || data.date) {
-    const total = data.total ?? before.total;
-    const currency = data.currency ?? before.currency;
-    Object.assign(data, await convert(user, total, currency, toYmd(data.date ?? before.date)));
-    reasons = reasons.filter(r => r !== 'no-rate');
-    if (currency !== user.currency && !data.fxRate) reasons.push('no-rate');
-  }
+  Object.assign(data, await revalue(user, before, data));
   // Someone looked at it and changed it: nothing is left to check, except
   // whether it is a duplicate.
   if (Object.keys(data).length) {
-    reasons = reasons.filter(r => r === 'duplicate' || r === 'no-rate');
-    data.reviewReasons = reasons;
-    data.needsReview = reasons.length > 0;
+    data.reviewReasons = (data.reviewReasons ?? before.reviewReasons).filter(r => r === 'duplicate' || r === 'no-rate');
+    data.needsReview = data.reviewReasons.length > 0;
   }
 
-  const payment = await changePayment(user, before, data);
-  if (payment) Object.assign(data, { recurringId: payment.id, billChange: payment.record });
+  const others = await changeOtherParts(user, before, data);
+  const changes = [{ before, data }, ...others];
+  // A bill is paid by the slip as a whole; one part keeps the record of it.
+  const payer = changes.find(c => c.before.billChange) || changes.find(c => c.before.id === (before.slipId || before.id));
+  const payment = payer && await changePayment(user, payer.before, payer.data);
+  if (payment) {
+    for (const change of changes) change.data.recurringId = payment.id;
+    payer.data.billChange = payment.record;
+  }
   const [entry] = await prisma.$transaction([
-    prisma.receipt.update({ where: { id: before.id }, data, include: { items: true } }),
+    ...changes.map(c => prisma.receipt.update({ where: { id: c.before.id }, data: c.data, include: { items: true } })),
     ...(payment?.updates || []),
   ]);
   const shares = await rescaleDebts(user, entry, before.homeTotal);
+  for (const { before: part, data: changed } of others) await rescaleDebts(user, { ...part, ...changed }, part.homeTotal);
 
   let learned = null;
   if (learn && has('category') && entry.type === 'expense' && entry.category !== before.category
@@ -386,10 +416,11 @@ export async function updateEntry(user, id, patch, { learn = true, today } = {})
 
 /** Someone says a part payment is all there is to pay this time. Returns the bill, or null when it moved on already. */
 export async function payInFull(user, id) {
-  const { recurring: bill, billChange, total, currency, date } = await ownEntry(user, id);
+  const entry = await ownEntry(user, id);
+  const { recurring: bill, billChange, currency, date } = entry;
   if (!bill?.paidSoFar || !isLatestPayment(bill, billChange)) return null;
   const undone = takeBack(bill, billChange);
-  const plan = planPayment({ ...bill, ...undone }, { total, currency, ymd: toYmd(date) }, { isPart: false });
+  const plan = planPayment({ ...bill, ...undone }, { total: wholeSlip(entry), currency, ymd: toYmd(date) }, { isPart: false });
   await prisma.$transaction([
     prisma.receipt.update({ where: { id }, data: { billChange: plan.record } }),
     prisma.recurring.update({ where: { id: bill.id }, data: { ...undone, ...plan.data } }),
@@ -421,7 +452,10 @@ async function removeAll(entries) {
     ...await undoPayments(entries),
     prisma.receipt.deleteMany({ where: { id: { in: ids } } }),
   ]);
-  await deleteFiles(entries.map(e => e.imageUrl).filter(Boolean));
+  // A slip divided over categories has its photo with every part, so it goes with the last one.
+  const files = [...new Set(entries.map(e => e.imageUrl).filter(Boolean))];
+  const inUse = files.length ? await prisma.receipt.findMany({ where: { imageUrl: { in: files } }, select: { imageUrl: true } }) : [];
+  await deleteFiles(files.filter(file => !inUse.some(e => e.imageUrl === file)));
 }
 
 export async function deleteEntry(user, id) {

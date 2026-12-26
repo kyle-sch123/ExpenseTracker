@@ -128,6 +128,8 @@ model Receipt {
   recurringId     String?
   recurring       Recurring?    @relation(fields: [recurringId], references: [id], onDelete: SetNull)
   billChange      Json? // what this payment changed on the bill, so it can be taken back
+  slipId          String? // the same for all parts of a slip that is divided over categories
+  slipTotal       Float? // what that whole slip came to, in `currency`
 
   @@index([date])
   @@index([category])
@@ -136,6 +138,7 @@ model Receipt {
   @@index([householdId, date])
   @@index([userId, fileHash])
   @@index([batchId])
+  @@index([slipId])
 }
 
 model ReceiptItem {
@@ -146,6 +149,7 @@ model ReceiptItem {
   quantity  Float   @default(1) // fractional for goods sold by weight
   unitPrice Float
   total     Float
+  category  String? // when it clearly belongs elsewhere than the rest of the slip
 
   @@index([receiptId])
 }

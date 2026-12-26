@@ -241,6 +241,7 @@ function renderList(data, url) {
           // An expense with a minus is money back (a refund): shown like money in, and named.
           h('span', { class: `num ${e.type === 'income' || e.total < 0 ? 'is-in' : ''}`, text: `${e.type === 'income' || e.total < 0 ? '+' : ''}${money(Math.abs(e.total), e.currency)}` }),
           e.type === 'expense' && e.total < 0 && h('span', { class: 'small muted', text: 'refund' }),
+          e.slipId && h('span', { class: 'small muted num', title: 'One part of a slip that is divided over categories', text: `of ${money(Math.abs(e.slipTotal), e.currency)}` }),
           foreign && h('span', { class: 'small muted num', text: e.fxRate ? `about ${money(e.homeTotal)}` : 'rate not known yet' }))));
   });
 

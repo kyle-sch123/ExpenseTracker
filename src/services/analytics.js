@@ -17,19 +17,27 @@ import { budgetStatus } from './budgets.js';
 
 const FIELDS = {
   id: true, type: true, date: true, homeTotal: true, total: true, currency: true, fxRate: true, category: true,
-  merchant: true, paymentMethod: true, isBusiness: true, tax: true, recurringId: true, userId: true, tags: true, source: true,
+  merchant: true, paymentMethod: true, isBusiness: true, tax: true, recurringId: true, userId: true, tags: true, source: true, slipId: true,
 };
 
 const sum = (entries, value = e => e.homeTotal) => round2(entries.reduce((total, e) => total + value(e), 0));
 const spending = entries => entries.filter(e => e.type === 'expense');
 const earning = entries => entries.filter(e => e.type === 'income');
 
+/** Entries per purchase: a slip divided over categories was one purchase. */
+const purchases = entries => [...Map.groupBy(entries, e => e.slipId || e.id).values()];
+
 /** VAT in the user's currency. */
 const vatOf = e => (e.tax || 0) * (e.fxRate || 1);
 
-// Business expenses for which SARS wants a full tax invoice, but which lack its details.
+// Business expenses for which SARS wants a full tax invoice, but which lack its
+// details. The same rule as needsFullInvoice(), for the database.
 const WITHOUT_INVOICE = {
-  type: 'expense', isBusiness: true, homeTotal: { gt: FULL_INVOICE_ABOVE }, OR: [{ vatNumber: null }, { invoiceNumber: null }],
+  type: 'expense', isBusiness: true,
+  AND: [
+    { OR: [{ homeTotal: { gt: FULL_INVOICE_ABOVE } }, { fxRate: null, slipTotal: { gt: FULL_INVOICE_ABOVE } }] },
+    { OR: [{ vatNumber: null }, { invoiceNumber: null }] },
+  ],
 };
 
 // Prisma passes % and _ on as wildcards, so they are escaped here.
@@ -81,7 +89,7 @@ function groupTotals(entries, keyOf, labelOf = key => key) {
   const total = sum(entries);
   return [...Map.groupBy(entries, keyOf)]
     .map(([key, group]) => ({
-      key, label: labelOf(key, group), total: sum(group), count: group.length,
+      key, label: labelOf(key, group), total: sum(group), count: purchases(group).length,
       share: total > 0 ? Math.round(sum(group) / total * 100) : 0,
     }))
     .sort((a, b) => b.total - a.total);
@@ -91,12 +99,13 @@ export function totals(entries) {
   const out = spending(entries);
   const spent = sum(out);
   const income = sum(earning(entries));
+  const count = purchases(out).length;
   return {
     spent,
     income,
     net: round2(income - spent),
-    count: out.length,
-    average: out.length ? round2(spent / out.length) : 0,
+    count,
+    average: count ? round2(spent / count) : 0,
     business: sum(out.filter(e => e.isBusiness)),
     vat: sum(out, vatOf),
   };
@@ -224,7 +233,8 @@ export async function insights(user, { today, view }) {
   }
 
   // Rent is the biggest every month, so bills are left out here.
-  const biggest = current.filter(e => !e.recurringId).sort((a, b) => b.homeTotal - a.homeTotal)[0];
+  const [biggest] = purchases(current.filter(e => !e.recurringId))
+    .map(parts => ({ ...parts[0], homeTotal: sum(parts) })).sort((a, b) => b.homeTotal - a.homeTotal);
   const spent = sum(current);
   if (biggest && spent > 0 && current.length >= 5) {
     notes.push({

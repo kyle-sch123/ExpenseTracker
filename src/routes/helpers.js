@@ -90,7 +90,7 @@ export function entryJson(entry, user) {
     hasFile: Boolean(imageUrl),
     isShared: Boolean(householdId),
     isMine: entry.userId === user.id,
-    ...(items && { items: items.map(({ name, quantity, unitPrice, total }) => ({ name, quantity, unitPrice, total })) }),
+    ...(items && { items: items.map(({ receiptId, ...item }) => item) }),
     ...(debts && { debts: debts.map(d => ({ id: d.id, person: d.person, amount: d.amount, settled: Boolean(d.settledAt) })) }),
   };
 }

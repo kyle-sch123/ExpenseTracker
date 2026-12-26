@@ -133,6 +133,7 @@ const receiptSchema = categories => object({
     quantity: { type: 'number', description: 'May be fractional for goods sold by weight' },
     unit_price: { type: 'number' },
     total: { type: 'number', description: 'Negative for a discount or refund line' },
+    other_category: { type: 'string', enum: [UNKNOWN, ...categories], description: `Where this item belongs when that is clearly elsewhere than the rest of the slip, such as a toy between groceries. Otherwise ${UNKNOWN}` },
   })),
   subtotal: nullable('number'),
   vat: nullable('number', { description: 'VAT amount printed on the slip. null when it is not printed' }),
@@ -177,6 +178,9 @@ export async function extractReceipt({ base64, mimeType, today, caption, custom 
     throw new GeminiError('The document is not a receipt', 'NOT_A_RECEIPT');
   }
   if (result.payment_method === UNKNOWN) result.payment_method = null;
+  for (const item of result.items || []) {
+    item.category = item.other_category && item.other_category !== UNKNOWN && item.other_category !== result.category ? item.other_category : null;
+  }
   return result;
 }
 

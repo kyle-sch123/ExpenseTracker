@@ -9,8 +9,9 @@ import { toCsv } from '../utils/csv.js';
 import { MB, takeTurns } from '../utils/limiter.js';
 import { buildXlsx } from '../utils/xlsx.js';
 import { categoryLabel } from '../config/categories.js';
-import { FULL_INVOICE_ABOVE, taxCategoryLabel } from '../config/tax.js';
+import { needsFullInvoice, taxCategoryLabel } from '../config/tax.js';
 import { buildWhere, byCategory, totals } from './analytics.js';
+import { wholeSlip } from './expenses.js';
 import { logbook } from './trips.js';
 import { readFile } from './storage.js';
 
@@ -60,7 +61,7 @@ function vatRemark(entry) {
   const missing = [];
   if (entry.tax === null) missing.push('VAT amount');
   if (!entry.vatNumber) missing.push('supplier VAT number');
-  if (entry.homeTotal > FULL_INVOICE_ABOVE && !entry.invoiceNumber) missing.push('invoice number');
+  if (needsFullInvoice(entry) && !entry.invoiceNumber) missing.push('invoice number');
   if (!entry.imageUrl) missing.push('slip');
   return missing.length ? `Missing: ${missing.join(', ')}` : 'Complete';
 }
@@ -341,7 +342,8 @@ const roomFor = response => new Promise(resolve => {
 export async function streamZip(user, period, filters, response) {
   const slips = await prisma.receipt.findMany({
     where: { AND: [buildWhere(user, { ...filters, start: period.start, end: period.end }), { imageUrl: { not: null } }] },
-    select: { date: true, merchant: true, total: true, imageUrl: true },
+    select: { date: true, merchant: true, total: true, slipTotal: true, imageUrl: true },
+    distinct: ['imageUrl'], // the parts of a divided slip share one photo
     orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
     take: MAX_SLIPS + 1,
   });
@@ -368,7 +370,7 @@ export async function streamZip(user, period, filters, response) {
     const buffer = await readFile(e.imageUrl).catch(() => null);
     if (!buffer) continue;
     const extension = String(e.imageUrl).split('?')[0].split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
-    const base = `slips/${toYmd(e.date).slice(0, 7)}/${toYmd(e.date)} ${safeName(e.merchant)} ${e.total.toFixed(2)}`;
+    const base = `slips/${toYmd(e.date).slice(0, 7)}/${toYmd(e.date)} ${safeName(e.merchant)} ${wholeSlip(e).toFixed(2)}`;
     let name = `${base}.${extension}`;
     for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base} (${n}).${extension}`;
     used.add(name.toLowerCase());

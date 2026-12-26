@@ -174,18 +174,20 @@ const startsAlike = (a, b) => a === b || a.startsWith(`${b} `) || b.startsWith(`
  * @param {{ fromBank?: boolean }} options - on a bank statement names differ, but amounts are exact
  */
 export function matchBill(bills, { type, merchant, category, total, currency, ymd }, { fromBank = false } = {}) {
-  const key = merchantKey(merchant);
-  if (!key || !(total > 0)) return null;
-  const daysEarly = b => diffDays(toYmd(b.nextDue), ymd);
-  const open = bills.filter(b => b.active && b.type === type && b.currency === currency && daysEarly(b) <= earlyDays(b));
-
+  if (!(total > 0)) return null;
   const isAbout = b => isNear(total, toPay(b)) || isNear(total, b.amount) || (b.paidSoFar > 0 && total <= toPay(b));
+  const daysEarly = b => diffDays(toYmd(b.nextDue), ymd);
+  // Comparing names takes the most time, so it comes last: a statement has thousands of rows.
+  const likely = bills.filter(b => b.active && b.type === type && b.currency === currency && isAbout(b) && daysEarly(b) <= earlyDays(b));
+  const key = likely.length ? merchantKey(merchant) : '';
+  if (!key) return null;
+
   const isNamed = b => (fromBank ? startsAlike(merchantKey(b.merchant), key) : merchantKey(b.merchant) === key);
   const apart = b => Math.abs(total - toPay(b));
-  const [named] = open.filter(b => isNamed(b) && isAbout(b)).sort((a, b) => apart(a) - apart(b));
+  const [named] = likely.filter(isNamed).sort((a, b) => apart(a) - apart(b));
   if (named) return named;
 
-  const alike = open.filter(b => {
+  const alike = likely.filter(b => {
     const days = Math.abs(daysEarly(b));
     // A salary is a salary, whoever pays it.
     if (type === 'income') return category === 'salary' && b.category === 'salary' && isNear(total, b.amount, 0.1) && days <= 10;
@@ -391,14 +393,16 @@ const median = numbers => [...numbers].sort((a, b) => a - b)[Math.floor(numbers.
 
 /** Past expenses that repeat like a bill but are not tracked as one yet. */
 export async function suggestRecurring(user, today = todayIn(user.timezone)) {
-  const [entries, bills] = await Promise.all([
+  const [found, bills] = await Promise.all([
     prisma.receipt.findMany({
       where: { userId: user.id, type: 'expense', recurringId: null, total: { gt: 0 }, date: { gte: fromYmd(addDays(today, -800)) } },
-      select: { id: true, merchant: true, total: true, currency: true, date: true, category: true, paymentMethod: true },
+      select: { id: true, merchant: true, total: true, currency: true, date: true, category: true, paymentMethod: true, slipId: true, slipTotal: true },
       orderBy: { date: 'asc' },
     }),
     listRecurring(user, { includeInactive: true }), // a paused bill was dismissed on purpose
   ]);
+  // A payment that was divided over categories is still one payment.
+  const entries = found.filter(e => !e.slipId || e.slipId === e.id).map(e => ({ ...e, total: e.slipTotal ?? e.total }));
   const known = new Set(bills.map(b => merchantKey(b.merchant)));
   const groups = Map.groupBy(entries, e => `${merchantKey(e.merchant)}|${e.currency}`);
 

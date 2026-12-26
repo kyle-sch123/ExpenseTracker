@@ -38,7 +38,7 @@ function answerAi(request) {
   return {
     document_type: 'receipt', readable: true, merchant: 'Food Lover\'s Market', merchant_address: null, vat_number: '4111222333', invoice_number: 'A-1021',
     date: today, time: '10:42', currency: 'ZAR', subtotal: null, vat: 12.4, tip: null, total, is_refund: false, payment_method: 'Card', category: 'groceries',
-    items: [{ name: 'Apples 1.5kg', quantity: 1, unit_price: 39.99, total: 39.99 }, { name: 'Weekly shop', quantity: 1, unit_price: total - 39.99, total: Math.round((total - 39.99) * 100) / 100 }],
+    items: [{ name: 'Birthday card', quantity: 1, unit_price: 39.99, total: 39.99, other_category: 'gifts' }, { name: 'Weekly shop', quantity: 1, unit_price: total - 39.99, total: Math.round((total - 39.99) * 100) / 100, other_category: 'none' }],
     warranty_months: null, return_days: null, unsure: [],
   };
 }
@@ -48,6 +48,7 @@ export async function seed(prisma, state) {
   const { addDays, addMonths, fromYmd, todayIn } = await import('../src/utils/dates.js');
   const { createHousehold, joinHousehold, findByCode } = await import('../src/services/household.js');
   const { createEntry } = await import('../src/services/expenses.js');
+  const { divideEntry } = await import('../src/services/parts.js');
   const { createRecurring } = await import('../src/services/recurring.js');
   const { setBudget } = await import('../src/services/budgets.js');
   const { createGoal, contribute } = await import('../src/services/goals.js');
@@ -115,6 +116,14 @@ export async function seed(prisma, state) {
   await createEntry(user, { amount: 42.5, currency: 'USD', merchant: 'Apple', category: 'subscriptions', date: addDays(today, -4) }, { source: 'web', today });
   await createEntry(user, { amount: 8999, merchant: 'Incredible Connection', category: 'shopping', date: addDays(today, -9), warrantyUntil: addMonths(today, 11), returnBy: addDays(today, 5), note: 'Laptop for work', isBusiness: true, vatNumber: '4000111222' }, { source: 'photo', today });
   await createEntry(user, { amount: 2000, merchant: 'School fees', category: 'education', paymentMethod: 'EFT', date: addDays(today, -1) }, { source: 'text', today });
+  // Groceries with a present between them: one divided already, one still to do.
+  const makro = await createEntry(user, { amount: 1249.5, merchant: 'Makro', category: 'groceries', paymentMethod: 'Card', date: addDays(today, -3), tax: 121.4, items: [
+    { name: 'Rice 10kg', quantity: 1, unitPrice: 219 }, { name: 'Washing powder 5kg', quantity: 1, unitPrice: 230.5 }, { name: 'Board game', quantity: 1, unitPrice: 449 }, { name: 'Braai wood', quantity: 3, unitPrice: 117 },
+  ] }, { source: 'photo', today });
+  await divideEntry(user, makro.entry.id, [{ items: makro.entry.items.filter(i => i.name === 'Board game').map(i => i.id), category: 'gifts' }], { today });
+  await createEntry(user, { amount: 612.4, merchant: 'Woolworths', category: 'groceries', paymentMethod: 'Card', date: today, tax: 61.2, items: [
+    { name: 'Chicken breasts', quantity: 1, unitPrice: 129.99 }, { name: 'Salad and vegetables', quantity: 1, unitPrice: 182.43 }, { name: 'Bath salts gift set', quantity: 1, unitPrice: 249.99, category: 'gifts' }, { name: 'Sourdough bread', quantity: 1, unitPrice: 49.99 },
+  ] }, { source: 'photo', today });
   await createEntry(user, { amount: 640, merchant: 'Dr Naidoo', category: 'health', taxCategory: 'medical', date: addDays(today, -12) }, { source: 'pdf', today });
   await createEntry(user, { amount: 389.9, merchant: 'Spar', category: 'groceries', date: addDays(today, -1), reviewReasons: ['items-total', 'date'] }, { source: 'photo', today });
   await createEntry(user, { amount: 215, merchant: "Nando's", category: 'dining', date: addDays(today, -2) }, { source: 'text', today });
