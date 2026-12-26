@@ -12,10 +12,13 @@ Made for South Africa (rand, SARS tax years, VAT, local shops and banks). Runs o
 | **Fix** it by just saying so | `it was 50` · `category fuel` · `undo` |
 | **Ask** in your own words | `how much did I spend on fuel last month?` |
 | **Budget**, with a warning at 80% and 100% | `budget groceries 3000` |
-| **Never miss a bill**: reminders, price rises, instalments | `bill netflix 199 monthly` |
+| **Never miss a bill**: monthly, once, or in parts | `bill netflix 199 monthly` · `remind me to pay the plumber 850 on friday` · `laptop 4800 in 10x` |
 | **Know what is left** after bills and savings | `left` · `am I on track?` |
+| **See what is in your accounts**, and what to pay on a credit card by when | `balance 12000` · `moved 500 to savings` · `credit card due on the 10th` |
 | **Save** for something | `goal holiday 10000 by december` · `save 500 holiday` |
 | **Share** with your household, or split a bill | `create household` · `split with Sam` |
+| **Get it back** from an employer, a client or the medical aid | `flight 2450, claim from Acme` · `claims` |
+| **Divide** one slip over several categories | `200 of that was gifts` |
 | **Do your taxes**: business costs, VAT, travel logbook | `for work` · `trip 45km to client` · `tax` |
 | **Take it with you**: Excel, CSV, PDF, all your slips | `export` · `report last month` |
 | **Bring in** a bank statement (CSV or PDF) | send the file |
@@ -61,7 +64,7 @@ createdb -O tracker tracker_test && createdb -O tracker tracker_demo_test
 
 npm install && npx prisma generate
 npm run demo     # the whole app with sample data; open the address it prints
-npm test         # about 390 tests, 15 seconds
+npm test         # more than 800 tests, about 20 seconds
 ```
 
 To run it for real, copy `.env.example` to `.env`, fill it in, then `npm run build && npm start`.
@@ -86,6 +89,25 @@ To check everything else, run `npm run smoke -- https://your-app.onrender.com YO
 If the service was made by hand in Render, check these on its Settings page: build command `npm install && npm run build`, start command `npm start`, health check path `/livez`. Don't use `/health` as the health check path: Render restarts the service when that address fails, which can't fix a database.
 
 > While a Meta app is in development mode, it only delivers to a few numbers you add by hand. For more people, publish the app and verify your business (free).
+
+## Use it from your own scripts
+
+The dashboard gets everything from an API that you can use too: a shortcut on your phone, a spreadsheet, a home automation. Your token is the part behind `#token=` in your dashboard link. It opens everything you have, so treat it like a password.
+
+```bash
+API=https://your-app.onrender.com/api
+AUTH="Authorization: Bearer YOUR_TOKEN"
+
+curl -H "$AUTH" "$API/overview?month=2026-12"                       # totals, categories, what is left
+curl -H "$AUTH" "$API/receipts?from=2026-12-01&search=spar&limit=50"  # entries
+curl -H "$AUTH" "$API/bills"                                        # bills and what is coming up
+curl -H "$AUTH" "$API/accounts"                                     # balances
+
+# Log something. Only the amount is required.
+curl -H "$AUTH" -H "Content-Type: application/json" -d '{ "amount": 45, "merchant": "Coffee" }' "$API/receipts"
+```
+
+Answers are JSON. The other addresses are in [src/routes/api.js](src/routes/api.js), one line each. They may change with the dashboard.
 
 ## Who can use it
 

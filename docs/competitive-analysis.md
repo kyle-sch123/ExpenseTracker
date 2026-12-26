@@ -2,7 +2,7 @@
 
 December 2026. This compares the app with 39 others, lists what was missing, and records what was built and what was left out on purpose.
 
-**In short:** the app could read a photo of a slip and show it on a web page. Nearly every rival could also take a typed or spoken expense, set budgets, track bills, export, and share with a household. All of that is in now, plus three things that hardly any rival has: warranty and return dates, a price history per product, and South African tax rules.
+**In short:** the app could read a photo of a slip and show it on a web page. Nearly every rival could also take a typed expense, set budgets, track bills, export, and share with a household, and nearly every money app knows what is in your accounts. All of that is in now, plus three things that hardly any rival has: warranty and return dates, a price history per product, and South African tax rules.
 
 ## Who was compared
 
@@ -12,7 +12,16 @@ December 2026. This compares the app with 39 others, lists what was missing, and
 | Slip scanners (11) | Expensify, Dext, Shoeboxed, Zoho Expense, Wave, SparkReceipt, Smart Receipts, Veryfi, Fyle, Everlance, QuickBooks |
 | Money apps (16) | YNAB, Monarch, Copilot, Rocket Money, PocketGuard, Goodbudget, Spendee, Wallet, Money Lover, Monefy, Toshl, Splitwise, Cashew, Firefly III, Actual, ezBookkeeping |
 
-The closest rival is [SlipZapper](https://slipzapper.co.za): South African and on WhatsApp, but for businesses only, at R49 to R199 a month. No WhatsApp tracker for private people in rand turned up.
+### The closest ones
+
+| App | How it comes close | What is different |
+|---|---|---|
+| [SlipZapper](https://slipzapper.co.za) | South African, on WhatsApp | For businesses, R49 to R199 a month |
+| [Auritrack](https://www.auritrack.com/expense-tracker-south-africa) | In rand, for private people, with some South African banks linked | Chat goes through Telegram; from $3 a month |
+| [POQT](https://poqt.cloud/en) | On WhatsApp only: budgets, bills, goals, credit cards, instalments, reminders | Not South African; about $2.42 a month |
+| [Receiptix](https://receiptix.io) | WhatsApp plus an app, slips by e-mail | Not South African; $8.99 a month |
+
+No WhatsApp tracker made for private people in South Africa turned up. The last three were found late, so they are not in the counts below.
 
 **How far to trust the numbers:** they count what each app advertises on its own site or in a credible listing. The apps were not tested by hand. A dash means "not counted in that group", not "nobody has it".
 
@@ -23,18 +32,26 @@ The closest rival is [SlipZapper](https://slipzapper.co.za): South African and o
 | Read a photo of a slip | 11 | all | 3 | ✅ | ✅ |
 | Type an expense the way you would say it | 10 | – | – | form only | ✅ |
 | Share with a household | 10 | – | 8 | ❌ | ✅ |
-| Budgets with alerts | 9 | – | 14 | ❌ | ✅ |
+| Budgets | 9 | – | 14 | ❌ | ✅ |
+| A warning when a budget runs out | 9 | – | 5 | ❌ | ✅ |
 | Ask questions in plain words | 9 | – | – | ❌ | ✅ |
 | Bills, subscriptions and reminders | 8 | – | 16 | ❌ | ✅ |
+| Accounts with a balance | 0 | – | 14 | ❌ | ✅ |
+| Moving your own money is not spending | 0 | – | 15 | ❌ | ✅ |
+| Put a balance right when it is off | 0 | – | 9 | ❌ | ✅ |
+| What you have and what you owe in one place | 2 | – | 9 | ❌ | ✅ |
 | Weekly and monthly summaries | 8 | – | – | ❌ | ✅ |
 | Voice notes | 7 | – | – | ❌ | ✅ |
 | Export (Excel, CSV, PDF, slips) | 7 | 9 | 13 | ❌ | ✅ |
 | Foreign money at that day's rate | 6 | 4 | – | ❌ | ✅ |
 | Income and what is left to spend | 5 | – | 13 | ❌ | ✅ |
-| PDF slips and statements | 5 | 7 | – | ❌ | ✅ |
+| PDF slips and statements | 5 | 7, some by e-mail | – | ❌ | ✅ |
+| Expenses that someone pays back | – | 8 | – | ❌ | ✅ |
 | Fix or undo by chat, with buttons | 4 | – | – | ❌ | ✅ |
 | Your own categories | 4 | 3 | 15 | ❌ | ✅ |
 | Instalments | 3 | – | – | ❌ | ✅ |
+| Credit card: what to pay by when, limit | 2 | – | 2 | ❌ | ✅ |
+| Loans: when they are paid off | 1 | – | 5 | ❌ | ✅ |
 | Savings goals | 2 | – | 9 | ❌ | ✅ |
 | Split a bill, and who owes whom | 2 | – | – | ❌ | ✅ |
 | Spot a slip sent twice | 2 | 5 | – | ❌ | ✅ |
@@ -42,13 +59,15 @@ The closest rival is [SlipZapper](https://slipzapper.co.za): South African and o
 | VAT and business flags | – | 6 | – | ❌ | ✅ |
 | Remember corrections per shop | – | 4 | 7 | ❌ | ✅ |
 | A list of slips to check | – | 4 | – | ❌ | ✅ |
-| Import a bank statement | – | 4 | 13 | ❌ | ✅ |
+| Import a bank statement | – | – | 13 | ❌ | ✅ |
+| Find the slip that belongs to a line on it | – | 4 | – | ❌ | ✅ |
 | Tags | – | 3 | 8 | ❌ | ✅ |
 | Carry over what is left of a budget | – | – | 7 | ❌ | ✅ |
 | Divide one slip over several categories | – | 4 | 10 | ❌ | ✅ |
 | Compare with the previous period | – | – | 6 | ❌ | ✅ |
 | Forecast for the month | – | – | 5 | ❌ | ✅ |
 | Calendar view | – | – | 3 | ❌ | ✅ |
+| An address for your own scripts (API) | 1 | – | 5 | – | ✅ |
 | Warranty and return dates | 0 | 0 | – | ❌ | ✅ |
 | Price history per product | 0 | 0 | – | ❌ | ✅ |
 
@@ -57,11 +76,18 @@ The closest rival is [SlipZapper](https://slipzapper.co.za): South African and o
 | Feature | Why |
 |---|---|
 | Live bank feeds | Needs a paid, licensed provider. Importing a statement does most of the job for free. |
-| Reading your inbox | Needs access to all your mail to find a few slips. Forwarding a PDF to the chat does the same. |
+| Reading your inbox | Needs access to all your mail to find a few slips. |
+| An address to forward slips to (6 rivals) | Useful, because many e-slips are a mail and not a PDF. It needs a domain name and a mail service, which are not free. Until then: send a screenshot or the PDF to the chat. |
+| A login for your accountant (6) | The Excel file, the PDF report and the zip with all slips hand over the same. |
+| Replies in other languages (5) | You may write or talk in Afrikaans, isiZulu or isiXhosa. The answers are in English. |
+| Separate books for business and private (3) | Tags, "for work" and your own categories keep them apart in one book. |
+| Sub-categories (3) | Your own categories and tags do the job. |
+| Advice written by AI (3) | "Worth knowing" on the overview is calculated, so it can't be made up. |
+| A widget, a fingerprint lock (3 each) | Need an app from a store. The dashboard can be put on the home screen. |
 | Automatic trips by GPS | Needs a phone app. A trip takes one message: `trip 45km to client`. |
 | Approvals, policies, daily allowances, accounting links | For companies with staff, not for a household. |
-| Envelope budgets, net worth, investments, credit score | A different product. Budgets, goals and "left to spend" cover the everyday question. |
-| Fewest payments to settle a group | Only pays off in large groups. |
+| Envelope budgets, investments, credit score | A different product. Budgets, goals and "left to spend" cover the everyday question. |
+| Fewest payments to settle a group | `owed` keeps one balance per person. Helpful for a trip with many people, not for a household. |
 | Sign-in with password and second factor | The private link can be replaced at any time with `new link`. Worth adding if more people join. |
 
 ## Ideas worth borrowing, and what became of them
