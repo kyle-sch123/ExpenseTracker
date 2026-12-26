@@ -3,14 +3,22 @@
 //
 // Someone who replies to a specific message clearly means that entry, so short
 // answers such as "50" or "fuel" are accepted then. Without a reply the wording
-// has to be unmistakable, otherwise "coffee 45" could overwrite the last entry.
+// has to be unmistakable, otherwise "coffee 45" could overwrite the last entry:
+// a field name needs a cue ("total was 800", "shop: Spar"), because "total 800",
+// "shop 450" and "note book 45" are new expenses.
 
 import { addDays, addMonths, daysInMonth, extractDate, extractPeriod, makeYmd, toYmd } from '../utils/dates.js';
 import { findMerchant } from '../config/merchants.js';
 import { extractAmount, extractFrequency, extractPayment, matchCategory } from './quickAdd.js';
 
 const UNDO = /^(?:undo|undo (?:that|last|it)|(?:delete|remove|scrap|cancel|erase) (?:that|this|it|(?:the |my )?last(?: one| expense| entry)?)|delete|remove|verwyder|kanselleer dit)$/i;
-const LEAD = /^(?:no|nope|sorry|oops|ag|actually|wait|correction|fix|change|edit)\b[\s,:]*(?:that|it|last)?\s*(?:to|was|is|should be)?\s*/i;
+const LEAD = /^(?:no|nope|sorry|oops|ag|actually|correction|fix|change|edit)\b[\s,:]*(?:that|it|last)?\s*(?:to|was|is|should be)?\s*/i;
+// "ag sorry it was 54", "nee dit was 50": politeness in front of the correction itself.
+const SOFTENERS = /^(?:(?:no|nope|nee|ja|sorry|oops|ag|eish|askies|jammer)\b[\s,!.]*)+(?=\S)/i;
+const NUMBER = '(?:r\\s?)?\\d[\\d.,]*k?';
+// "was 50 not 45": the first number is right. "45 should be 54", "not 45, 54": the second is.
+const FIRST_IS_RIGHT = new RegExp(`^(?:it\\s+|that\\s+)?(?:was\\s+)?(${NUMBER})\\s*,?\\s+not\\s+${NUMBER}$`, 'i');
+const SECOND_IS_RIGHT = new RegExp(`^(?:${NUMBER}\\s+(?:should\\s+be|should\\s+have\\s+been|must\\s+be)|not\\s+${NUMBER}\\s*,?(?:\\s+but)?|change\\s+${NUMBER}\\s+to)\\s+(${NUMBER})$`, 'i');
 const NAMES = /\s*(?:,|&|\+|\band\b|\ben\b)\s*/i;
 
 export const isUndo = text => UNDO.test(String(text).trim().replace(/[.!]+$/, ''));
@@ -69,7 +77,8 @@ export function parseCorrection(input, { today, custom = [], replying = false })
   }
 
   // ── One field, named ───────────────────────────────────────────────────────
-  if ((m = text.match(/^(?:notes?|add note|remark)\s*:?\s+(.+)$/i))) return patch({ note: m[1] });
+  if ((m = text.match(/^(?:notes?|add note|remark)\s*:\s*(.+)$/i))) return patch({ note: m[1] });
+  if ((m = text.match(/^(?:note|add note|remark)\s+(.+)$/i)) && (replying || !extractAmount(m[1]))) return patch({ note: m[1] });
   if (/^#[\p{L}\d_-]+(?:\s+#[\p{L}\d_-]+)*$/u.test(text)) return patch({ addTags: text.split(/\s+/) });
   if ((m = text.match(/^tags?\s*:?\s+(.+)$/i))) return patch({ addTags: m[1].split(/[,\s]+/) });
   if (/^(?:(?:it's|it was|that was|this is|mark (?:as |it )?)\s*)?(?:for )?(?:work|business|a business expense|a work expense|business expense|work expense)$/i.test(text)) {
@@ -93,18 +102,22 @@ export function parseCorrection(input, { today, custom = [], replying = false })
   if (/^(?:it was |that was |that's |it's )?(?:a )?refund(?:ed)?$/i.test(text)) return patch({ refund: true });
   if (/^(?:it was |that was |that's |it's )?(?:income|money in)$/i.test(text)) return patch({ type: 'income' });
   if (/^(?:it was |that was |that's |it's )?(?:an expense|expense not income|money out)$/i.test(text)) return patch({ type: 'expense' });
-  if ((m = text.match(/^tip\s*(?:was|of|:)?\s+(.+)$/i))) {
-    const tip = extractAmount(m[1]);
-    return tip && !tip.rest ? patch({ tip: tip.amount }) : null;
+  // "tip 20", "shop 450", "total 800" and "cat food 120" are things people buy.
+  // As a correction the field name needs a cue, or a reply to the entry.
+  if ((m = text.match(/^(?:the\s+)?tip\s*(was|is|of|:|=)?\s*(.+)$/i)) && (m[1] || replying)) {
+    const tip = extractAmount(m[2]);
+    if (tip && !tip.rest) return patch({ tip: tip.amount });
   }
-  if ((m = text.match(/^(?:category|categorise as|categorize as|cat|file under|file as|move (?:it |that |this )?to|change (?:it |that |this )?to|put (?:it |that |this )?(?:in|under))\s*:?\s+(?:the category )?(.+)$/i))) {
+  if ((m = text.match(/^(?:category|categorise as|categorize as|cat\s*:|file under|file as|move (?:it |that |this )?to|change (?:it |that |this )?to|(?:change|set) (?:the )?category to|put (?:it |that |this )?(?:in|under)|(?:it |that )?should be (?:in|under))\s*:?\s*(?:the category )?(.+)$/i))
+    && (replying || !extractAmount(m[1]))) {
     const category = matchCategory(m[1], custom, { exact: true });
     if (category) return patch({ category });
     if (/^cat|^file|^put/i.test(text)) return { action: 'unknown-category', name: m[1] };
   }
-  if ((m = text.match(/^(?:merchant|shop|store|place|name|rename (?:it )?to)\s*(?:is|was|:)?\s+(.+)$/i))) return patch({ merchant: shopName(m[1]) });
-  if ((m = text.match(/^(?:amount|total|price)\s*(?:is|was|to|:|=)?\s+(.+)$/i))) {
-    const money = extractAmount(m[1]);
+  if ((m = text.match(/^(?:the\s+)?(?:merchant|shop|store|place|name)\s*(is|was|:)?\s*(.+)$/i)) && (m[1] || replying)) return patch({ merchant: shopName(m[2]) });
+  if ((m = text.match(/^rename (?:it )?to\s+(.+)$/i))) return patch({ merchant: shopName(m[1]) });
+  if ((m = text.match(/^(?:the\s+)?(amount|total|price)\s*(is|was|to|:|=|should be)?\s*(.+)$/i)) && (m[2] || replying || /^amount$/i.test(m[1]))) {
+    const money = extractAmount(m[3]);
     if (money && !money.rest) return patch(amountPatch(money));
   }
   if ((m = text.match(/^(?:date|day)\s*(?:is|was|to|:)?\s+(.+)$/i))) {
@@ -116,16 +129,23 @@ export function parseCorrection(input, { today, custom = [], replying = false })
     if (method && !extractAmount(m[1])) return patch({ paymentMethod: method });
   }
 
+  // ── "was 50 not 45", "45 should be 54" ─────────────────────────────────────
+  const plain = text.replace(SOFTENERS, '');
+  const right = plain.match(FIRST_IS_RIGHT) || plain.match(SECOND_IS_RIGHT);
+  if (right) return patch(amountPatch(extractAmount(right[1])));
+
   // ── "it was 50", "actually 55 at Spar yesterday" ───────────────────────────
-  const said = text.match(/^(?:no,?\s+|sorry,?\s+|oops,?\s+)?(?:it|that|this|the (?:amount|total|price|date))\s*(?:'s|\s(?:was|is|should be|should have been|should've been|cost))\s+(?:actually |really |only |rather )?(.+)$/i)
-    || text.match(/^(?:was|should be|make it|make that|dit was)\s+(?:actually |only |rather )?(.+)$/i);
+  const said = plain.match(/^(?:it|that|this|the (?:amount|total|price|date))\s*(?:'s|\s(?:was|is|should be|should have been|should've been|cost))\s+(?:actually |really |only |rather )?(.+)$/i)
+    || plain.match(/^(?:was|should be|make it|make that|dit was|i meant|meant)\s+(?:actually |only |rather )?(.+)$/i);
   // "at Vida", sent after "coffee 45".
   const where = /^(?:at|from|@)\s+\S+(?:\s+\S+){0,3}$/i.test(text) ? text : null;
   const lead = LEAD.test(text) && /^(?:no|nope|sorry|oops|ag|actually|wait|correction|fix|change|edit)\b/i.test(text) ? text.replace(LEAD, '') : null;
   const rest = said ? said[1] : (lead || where || (replying ? text : null));
   if (!rest) return null;
   const read = readFields(rest, { today, custom });
-  return read && patch(read);
+  // "no sugar 12", "actually lunch 80": a thing and its price is a new expense.
+  const newExpense = !said && !replying && read?.total !== undefined && !/^(?:r\s?)?[\d$€£]|^(?:at|from|on|@)\b/i.test(rest);
+  return read && !newExpense ? patch(read) : null;
 }
 
 const shopName = text => findMerchant(text, { isName: true })?.name || text.charAt(0).toUpperCase() + text.slice(1);
@@ -134,7 +154,8 @@ const amountPatch = money => ({ total: money.amount, ...(money.currency && { cur
 /** Read any mix of amount, date, shop, payment and category. Null when words are left over. */
 function readFields(input, { today, custom }) {
   const fields = {};
-  let text = input.trim();
+  // "50 rand not dollars", "60 for 2": the last words only explain the number.
+  let text = input.trim().replace(/\s+not\s+(?:in\s+)?\S+$/i, '').replace(/\s+for\s+\d{1,2}(?:\s+(?:people|of\s+us))?$/i, '');
 
   const { date, rest } = extractDate(text, today);
   if (date) { fields.date = date; text = rest; }
