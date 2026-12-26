@@ -1,0 +1,368 @@
+// Plan: budgets, bills, savings goals and who owes whom. Each is a tab with its own address.
+
+import { h, icon, replace } from '../dom.js';
+import { api } from '../api.js';
+import { app, category, categoriesOf } from '../store.js';
+import { aboutHome, currencyOptions, money, parseAmount, plural, rands } from '../format.js';
+import { dueText, formatDay, monthName, shiftMonth } from '../dates.js';
+import { link } from '../router.js';
+import { bar } from '../charts.js';
+import { actionButton, checkbox, confirmDialog, empty, field, formDialog, loadInto, skeletonRows, toast } from '../ui.js';
+import { budgetBadge } from './overview.js';
+
+const TABS = [['budgets', 'Budgets'], ['bills', 'Bills'], ['goals', 'Goals'], ['owed', 'Owed']];
+const RENDER = { budgets, bills, goals, owed };
+const FREQUENCY = { weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly' };
+
+let region;
+let reload = () => {};
+
+export function show(root, url) {
+  const tab = TABS.some(([key]) => key === url.searchParams.get('tab')) ? url.searchParams.get('tab') : 'budgets';
+  region = h('div', { class: 'stack' });
+  replace(root,
+    h('div', { class: 'page-head' }, h('div', null, h('h1', { class: 'page-title', text: 'Plan' }))),
+    h('nav', { class: 'tabs', 'aria-label': 'Parts of the plan' }, TABS.map(([key, label]) => h('a', { href: link('/plan', { tab: key }), 'aria-current': key === tab ? 'page' : null, text: label }))),
+    region);
+  RENDER[tab](url);
+}
+
+const amountField = (label, value, extra = {}) => field({
+  label, type: 'money', value: value ?? '', required: 'Enter an amount, for example 1500.',
+  validate: v => (parseAmount(v) === null ? 'Use numbers only, for example 1500.' : parseAmount(v) <= 0 ? 'Enter an amount above zero.' : null), ...extra,
+});
+
+/** Opens the "add" form when the address asks for it (links from other pages do), then tidies the address. */
+function openIfAsked(url, open) {
+  if (!url.searchParams.get('new')) return;
+  const clean = new URL(url);
+  clean.searchParams.delete('new');
+  history.replaceState(history.state, '', clean);
+  open();
+}
+
+// ── Budgets ──────────────────────────────────────────────────────────────────
+
+function budgets(url) {
+  const thisMonth = app.today.slice(0, 7);
+  const month = /^\d{4}-\d{2}$/.test(url.searchParams.get('month') || '') ? url.searchParams.get('month') : thisMonth;
+  const to = m => link('/plan', { tab: 'budgets', month: m === thisMonth ? '' : m });
+  let list = [];
+  reload = () => loadInto(region, () => api('/budgets', { query: { month } }), data => {
+    list = data.budgets;
+    const head = h('div', { class: 'spread' },
+      h('div', { class: 'period-step' },
+        h('a', { class: 'icon-btn outlined', href: to(shiftMonth(month, -1)), 'aria-label': `Earlier: ${monthName(shiftMonth(month, -1))}` }, icon('left')),
+        h('span', { class: 'period-label', text: monthName(month) }),
+        month < thisMonth
+          ? h('a', { class: 'icon-btn outlined', href: to(shiftMonth(month, 1)), 'aria-label': `Later: ${monthName(shiftMonth(month, 1))}` }, icon('right'))
+          : h('span', { class: 'icon-btn outlined', 'aria-disabled': 'true', role: 'img', 'aria-label': 'This is the current month' }, icon('right'))),
+      h('button', { type: 'button', class: 'btn btn-primary', onclick: () => budgetForm() }, icon('plus', { size: 18 }), 'Set a budget'));
+    if (!list.length) {
+      return [head, h('div', { class: 'card' }, empty({
+        title: 'No budgets yet',
+        text: 'Set a limit for the whole month or for one category. You see how fast it is going, and the bot warns you at 80% and 100%.',
+        actions: [h('button', { type: 'button', class: 'btn btn-primary', text: 'Set a budget', onclick: () => budgetForm() })],
+      }))];
+    }
+    return [head, h('div', { class: 'grid grid-2' }, list.map(b => budgetCard(b, month)))];
+  }, { skeleton: () => skeletonRows(4) });
+  reload().then(() => openIfAsked(url, () => budgetForm()));
+
+  function budgetCard(b, shownMonth) {
+    const cat = category(b.category);
+    const current = shownMonth === thisMonth;
+    return h('article', { class: 'card stack' },
+      h('div', { class: 'spread' },
+        h('h2', { class: 'card-title row' }, h('span', { 'aria-hidden': 'true', text: cat.emoji }), b.label),
+        budgetBadge(b)),
+      h('div', { class: 'stack-sm' },
+        bar(b.spent / (b.limit || 1), { state: b.remaining < 0 ? 'over' : b.percent >= 80 ? 'near' : null, mark: current ? b.expected / (b.limit || 1) : undefined }),
+        h('div', { class: 'spread small' },
+          h('span', null, h('strong', { class: 'num', text: money(b.spent) }), h('span', { class: 'muted', text: ` of ${money(b.limit)}` })),
+          h('span', { class: 'muted num', text: `${b.percent}%` }))),
+      h('ul', { class: 'small muted stack-sm' },
+        current && b.remaining > 0 && h('li', { text: `${money(b.perDay)} a day for the ${plural(b.daysLeft, 'day')} left, today included.` }),
+        current && h('li', null, 'The line on the bar is where even spending would be today: ', h('span', { class: 'num', text: rands(b.expected) }), '.'),
+        b.rollover && h('li', { text: b.carried === 0 ? 'Carries over: what is left moves to next month.' : b.carried > 0 ? `Includes ${money(b.carried)} carried over from earlier months.` : `${money(-b.carried)} overspent earlier was taken off this month.` }),
+        app.household && h('li', { text: b.shared ? `Shared: everything ${app.household.name} logs counts.` : 'Yours only: only what you log counts.' })),
+      h('div', { class: 'row' },
+        h('a', { class: 'btn btn-quiet', href: link('/transactions', { month: shownMonth, type: 'expense', category: b.category === 'total' ? '' : b.category, view: b.shared ? '' : 'me' }), text: 'See the entries' }),
+        h('button', { type: 'button', class: 'btn push', text: 'Change', onclick: () => budgetForm(b) }),
+        h('button', {
+          type: 'button', class: 'icon-btn', 'aria-label': `Remove the ${b.label} budget`, onclick: () => confirmDialog({
+            title: `Remove the ${b.label} budget?`, text: `The limit of ${money(b.amount)} a month is removed${b.shared ? ' for everyone in the household' : ''}. Your entries stay as they are.`,
+            confirm: 'Remove budget', work: () => api(`/budgets/${b.id}`, { method: 'DELETE' }),
+          }).then(ok => { if (ok) { toast(`Removed the ${b.label} budget.`); reload(); } }),
+        }, icon('trash', { size: 18 }))));
+  }
+
+  function budgetForm(b) {
+    const taken = new Set(list.map(x => x.category));
+    const choices = [['total', '💰 Total spending'], ...categoriesOf('expense').map(c => [c.key, `${c.emoji} ${c.label}`])];
+    const cat = field({ label: 'For', type: 'select', value: b?.category || choices.find(([key]) => !taken.has(key))?.[0], options: choices, attrs: b ? { disabled: true } : {} });
+    const amount = amountField('Limit per month', b?.amount);
+    const rollover = checkbox({ label: 'Carry over to next month', hint: 'What is left is added to next month; overspending is taken off.', checked: b?.rollover });
+    const shared = app.household && !b && checkbox({ label: `Share with ${app.household.name}`, hint: 'Everyone’s spending counts towards it. Unticked, it only counts yours.', checked: true });
+    formDialog({
+      title: b ? `Change the ${b.label} budget` : 'Set a budget', submitLabel: b ? 'Save changes' : 'Set budget',
+      fields: [cat, amount], extra: h('div', null, rollover, shared),
+      submit: async () => {
+        await api('/budgets', { method: 'PUT', body: { category: cat.input.value, amount: parseAmount(amount.value), rollover: rollover.checked, shared: b ? b.shared : Boolean(shared?.checked) } });
+        toast(b ? 'Budget changed.' : 'Budget set.');
+        reload();
+      },
+    });
+  }
+}
+
+// ── Bills ────────────────────────────────────────────────────────────────────
+
+function bills(url) {
+  reload = () => loadInto(region, () => api('/bills'), data => {
+    const active = data.bills.filter(b => b.active);
+    const paused = data.bills.filter(b => !b.active);
+    const head = h('div', { class: 'spread' },
+      h('div', null, h('p', { class: 'muted small', text: 'Bills and subscriptions per month' }), h('p', { class: 'figure num', text: money(data.perMonth) })),
+      h('button', { type: 'button', class: 'btn btn-primary', onclick: () => billForm() }, icon('plus', { size: 18 }), 'Add a bill'));
+    if (!data.bills.length && !data.suggestions.length) {
+      return [head, h('div', { class: 'card' }, empty({
+        title: 'No bills yet', text: 'Add rent, debit orders and subscriptions. You see what is coming, get reminded before the due date, and each payment is matched when you log it.',
+        actions: [h('button', { type: 'button', class: 'btn btn-primary', text: 'Add a bill', onclick: () => billForm() })],
+      }))];
+    }
+    return [head,
+      data.suggestions.length > 0 && h('section', { class: 'card stack' },
+        h('h2', { class: 'card-title', text: 'These look like regular bills' }),
+        h('ul', { class: 'list' }, data.suggestions.map(s => h('li', { class: 'list-row bill-row' },
+          h('span', { class: 'emoji', 'aria-hidden': 'true', text: category(s.category).emoji }),
+          h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: s.merchant }),
+            h('span', { class: 'list-sub', text: `${money(s.amount, s.currency)} ${FREQUENCY[s.frequency].toLowerCase()} · seen ${s.times} times` })),
+          h('span', { class: 'row' },
+            actionButton('Track it', async () => { await api('/bills/suggestions', { method: 'POST', body: { key: s.key, accept: true } }); toast(`${s.merchant} is now tracked.`); reload(); }),
+            actionButton('Not a bill', async () => { await api('/bills/suggestions', { method: 'POST', body: { key: s.key, accept: false } }); reload(); }, { class: 'btn btn-quiet' })))))),
+      h('div', { class: 'grid grid-main' },
+        h('section', { class: 'card stack' }, h('h2', { class: 'card-title', text: 'Your bills' }),
+          active.length ? h('ul', { class: 'list' }, active.map(billRow)) : h('p', { class: 'muted', text: 'Nothing is being tracked right now.' }),
+          paused.length > 0 && [h('h3', { class: 'card-title muted', text: 'Paused' }), h('ul', { class: 'list' }, paused.map(billRow))]),
+        h('section', { class: 'card stack' }, h('h2', { class: 'card-title', text: 'The next two months' }),
+          data.upcoming.length ? h('ol', { class: 'list' }, data.upcoming.map(u => h('li', { class: 'list-row' },
+            h('span', { class: 'date-tile', 'aria-hidden': 'true' }, h('span', { class: 'num', text: String(Number(u.date.slice(8))) }), h('span', { text: formatDay(u.date).split(' ')[1] })),
+            h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: u.merchant }),
+              h('span', { class: 'list-sub' }, u.overdue ? h('span', { class: 'badge badge-danger' }, icon('alert', { size: 13 }), 'Overdue') : dueText(u.date, app.today))),
+            h('span', { class: 'list-end' }, h('span', { class: `num ${u.type === 'income' ? 'is-in' : ''}`, text: `${u.type === 'income' ? '+' : ''}${money(u.amount, u.currency)}` }), aboutHome(u)))))
+            : h('p', { class: 'muted', text: 'Nothing is due in the next two months.' })))];
+  }, { skeleton: () => skeletonRows(6) });
+  reload().then(() => openIfAsked(url, () => billForm()));
+
+  function billRow(b) {
+    const run = (work, text) => actionButtonWork(work, text);
+    const actions = b.active
+      ? [
+        h('button', { type: 'button', class: 'btn', onclick: () => payForm(b) }, icon('check', { size: 16 }), b.type === 'income' ? 'Mark received…' : 'Mark paid…'),
+        actionButton('Skip this one', run(() => api(`/bills/${b.id}/skip`, { method: 'POST' }), r => `Skipped. ${b.merchant} is next due ${formatDay(r.nextDue, { today: app.today })}.`), { iconName: 'skip' }),
+        actionButton('Pause', run(() => api(`/bills/${b.id}`, { method: 'PATCH', body: { active: false } }), () => `${b.merchant} is paused. No reminders until you resume it.`), { iconName: 'pause' }),
+      ]
+      : [actionButton('Resume', run(() => api(`/bills/${b.id}`, { method: 'PATCH', body: { active: true } }), () => `${b.merchant} is tracked again.`), { iconName: 'play' })];
+    return h('li', null, h('details', { class: 'bill' },
+      h('summary', { class: 'list-row' },
+        h('span', { class: 'emoji', 'aria-hidden': 'true', text: category(b.category).emoji }),
+        h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: b.merchant }),
+          h('span', { class: 'list-sub' }, !b.active ? 'Paused' : b.overdue
+            ? h('span', { class: 'badge badge-danger' }, icon('alert', { size: 13 }), `Overdue since ${formatDay(b.nextDue, { today: app.today })}`)
+            : `${FREQUENCY[b.frequency]} · next ${formatDay(b.nextDue, { today: app.today })}`)),
+        h('span', { class: 'list-end' }, h('span', { class: `num ${b.type === 'income' ? 'is-in' : ''}`, text: `${b.type === 'income' ? '+' : ''}${money(b.amount, b.currency)}` }),
+          aboutHome(b), b.frequency !== 'monthly' && h('span', { class: 'small muted num', text: `${money(b.perMonth)} a month` })),
+        h('span', { class: 'chev' }, icon('down', { size: 16 }))),
+      h('div', { class: 'bill-body stack-sm' },
+        h('p', { class: 'small muted', text: [b.type === 'income' ? 'Regular income' : category(b.category).label, b.paymentMethod, b.lastPaidAt && `last ${b.type === 'income' ? 'received' : 'paid'} ${formatDay(b.lastPaidAt, { today: app.today })}`,
+          b.remaining && `${plural(b.remaining, 'payment')} left`, b.autoLog && 'logged by itself on the due date'].filter(Boolean).join(' · ') }),
+        h('div', { class: 'row' }, actions,
+          h('button', { type: 'button', class: 'btn', onclick: () => billForm(b) }, icon('edit', { size: 16 }), 'Change'),
+          h('button', {
+            type: 'button', class: 'btn btn-danger-quiet', onclick: () => confirmDialog({
+              title: `Delete the bill ${b.merchant}?`, text: `${b.merchant} (${money(b.amount, b.currency)} ${FREQUENCY[b.frequency].toLowerCase()}) is no longer tracked and you get no reminders for it. Payments you already logged stay.`,
+              confirm: 'Delete bill', work: () => api(`/bills/${b.id}`, { method: 'DELETE' }),
+            }).then(ok => { if (ok) { toast(`Deleted ${b.merchant}.`); reload(); } }),
+          }, icon('trash', { size: 16 }), 'Delete…')))));
+  }
+
+  function payForm(b) {
+    const amount = amountField('Amount', b.amount, { hint: 'Change it if this one was different.' });
+    const date = field({ label: 'Date', type: 'date', value: app.today, required: 'Choose the day it was paid.', attrs: { max: app.today } });
+    formDialog({
+      title: `${b.type === 'income' ? 'Mark received' : 'Mark paid'}: ${b.merchant}`, submitLabel: b.type === 'income' ? 'Log it as received' : 'Log it as paid', size: 'small',
+      fields: [amount, date],
+      submit: async () => {
+        const result = await api(`/bills/${b.id}/pay`, { method: 'POST', body: { amount: parseAmount(amount.value), date: date.value } });
+        toast(`Logged ${b.merchant}, ${money(result.entry.total, result.entry.currency)}.${result.bill ? ` Next due ${formatDay(result.bill.nextDue, { today: app.today })}.` : ''}`);
+        reload();
+      },
+    });
+  }
+
+  function billForm(b) {
+    let type = b?.type || 'expense';
+    const cats = () => categoriesOf(type).map(c => [c.key, `${c.emoji} ${c.label}`]);
+    const name = field({ label: 'Name', value: b?.merchant || '', required: 'Give it a name, for example Rent.', attrs: { maxlength: 120, autocomplete: 'off' }, hint: 'Use the name it has on slips or your statement, so payments are matched.', class: 'wide' });
+    const amount = amountField('Amount', b?.amount);
+    const currency = field({ label: 'Currency', type: 'select', value: b?.currency || app.currency, options: currencyOptions(b?.currency), hint: 'Totals are worked out in your own currency.' });
+    const kind = field({ label: 'Kind', type: 'select', value: type, options: [['expense', 'A bill I pay'], ['income', 'Money I receive']] });
+    const frequency = field({ label: 'How often', type: 'select', value: b?.frequency || 'monthly', options: Object.entries(FREQUENCY) });
+    const nextDue = field({ label: 'Next due', type: 'date', value: b?.nextDue || app.today, required: 'Choose the next due date.' });
+    const cat = field({ label: 'Category', type: 'select', value: b?.category || '', options: [...(b ? [] : [['', 'Choose for me']]), ...cats()] });
+    const payment = field({ label: 'Paid by', type: 'select', value: b?.paymentMethod || '', options: [['', 'Not set'], ...new Set([...app.paymentMethods, 'Debit order', b?.paymentMethod].filter(Boolean))].map(o => (Array.isArray(o) ? o : [o, o])) });
+    const remaining = field({ label: 'Payments left', type: 'number', optional: true, value: b?.remaining ?? '', hint: 'For instalments. Leave empty if it carries on.', attrs: { min: 1, max: 600, inputmode: 'numeric' } });
+    const autoLog = checkbox({ label: 'Log it by itself on the due date', hint: 'For fixed amounts such as rent. Otherwise you are asked first.', checked: b?.autoLog });
+    kind.input.addEventListener('change', () => { type = kind.value; replace(cat.input, cats().map(([value, text]) => h('option', { value, text }))); });
+    formDialog({
+      title: b ? `Change ${b.merchant}` : 'Add a bill', submitLabel: b ? 'Save changes' : 'Add bill',
+      fields: [name, amount, currency, frequency, nextDue, kind, cat, payment, remaining], extra: autoLog,
+      submit: async () => {
+        const body = {
+          merchant: name.value, amount: parseAmount(amount.value), currency: currency.value, type, frequency: frequency.value, nextDue: nextDue.value,
+          ...(cat.value && { category: cat.value }), paymentMethod: payment.value || null, remaining: remaining.value || null, autoLog: autoLog.checked,
+        };
+        await api(b ? `/bills/${b.id}` : '/bills', { method: b ? 'PATCH' : 'POST', body });
+        toast(b ? 'Bill changed.' : `${name.value} is now tracked.`);
+        reload();
+      },
+    });
+  }
+}
+
+/** Run `work`, say what happened, and load the tab again. */
+const actionButtonWork = (work, text) => async () => { const result = await work(); toast(text(result)); reload(); };
+
+// ── Goals ────────────────────────────────────────────────────────────────────
+
+function goals(url) {
+  reload = () => loadInto(region, () => api('/goals'), data => {
+    const head = h('div', { class: 'spread' },
+      h('div', null, data.goals.length > 0 && [h('p', { class: 'muted small', text: 'Saved so far' }), h('p', { class: 'figure num', text: money(data.goals.reduce((n, g) => n + g.saved, 0)) })]),
+      h('button', { type: 'button', class: 'btn btn-primary', onclick: () => goalForm() }, icon('plus', { size: 18 }), 'Add a goal'));
+    if (!data.goals.length) {
+      return [head, h('div', { class: 'card' }, empty({
+        title: 'No savings goals yet', text: 'Name something to save for and how much it takes. With a date, you see how much to put away each month.',
+        actions: [h('button', { type: 'button', class: 'btn btn-primary', text: 'Add a goal', onclick: () => goalForm() })],
+      }))];
+    }
+    return [head, h('div', { class: 'grid grid-2' }, data.goals.map(g => h('article', { class: 'card stack' },
+      h('div', { class: 'spread' }, h('h2', { class: 'card-title', text: g.name }),
+        g.completedAt ? h('span', { class: 'badge badge-good' }, icon('check', { size: 13 }), 'Reached')
+          : g.overdue ? h('span', { class: 'badge badge-warn' }, icon('alert', { size: 13 }), 'Past its date') : h('span', { class: 'muted num small', text: `${g.percent}%` })),
+      h('div', { class: 'stack-sm' }, bar(g.saved / g.target),
+        h('div', { class: 'spread small' }, h('span', null, h('strong', { class: 'num', text: money(g.saved) }), h('span', { class: 'muted', text: ` of ${money(g.target)}` })),
+          g.remaining > 0 && h('span', { class: 'muted num', text: `${money(g.remaining)} to go` }))),
+      h('p', { class: 'small muted', text: g.completedAt ? 'Well done. The money is yours to use.' : g.deadline
+        ? `By ${formatDay(g.deadline)}${g.perMonth ? `: ${money(g.perMonth)} a month gets you there.` : '.'}` : 'No date set.' }),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: 'btn', onclick: () => moveMoney(g, 1) }, icon('plus', { size: 16 }), 'Add money'),
+        g.saved > 0 && h('button', { type: 'button', class: 'btn', text: 'Take out', onclick: () => moveMoney(g, -1) }),
+        h('span', { class: 'pair push' }, h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Change the goal ${g.name}`, onclick: () => goalForm(g) }, icon('edit', { size: 18 })),
+        h('button', {
+          type: 'button', class: 'icon-btn', 'aria-label': `Delete the goal ${g.name}`, onclick: () => confirmDialog({
+            title: `Delete the goal ${g.name}?`, text: `The goal and its record of ${money(g.saved)} saved are removed. This only removes the tracking; no money moves.`,
+            confirm: 'Delete goal', work: () => api(`/goals/${g.id}`, { method: 'DELETE' }),
+          }).then(ok => { if (ok) { toast(`Deleted ${g.name}.`); reload(); } }),
+        }, icon('trash', { size: 18 })))))))];
+  }, { skeleton: () => skeletonRows(4) });
+  reload().then(() => openIfAsked(url, () => goalForm()));
+
+  function moveMoney(g, sign) {
+    const amount = amountField(sign > 0 ? 'How much did you put away?' : 'How much did you take out?', '', sign < 0 ? { hint: `Up to ${money(g.saved)}.` } : {});
+    formDialog({
+      title: `${sign > 0 ? 'Add to' : 'Take out of'} ${g.name}`, submitLabel: sign > 0 ? 'Add money' : 'Take out', size: 'small', fields: [amount],
+      submit: async () => {
+        const result = await api(`/goals/${g.id}/entries`, { method: 'POST', body: { amount: sign * parseAmount(amount.value) } });
+        toast(result.justCompleted ? `You reached ${g.name}!` : sign > 0 ? `Added ${money(parseAmount(amount.value))} to ${g.name}.` : `Took ${money(parseAmount(amount.value))} out of ${g.name}.`);
+        reload();
+      },
+    });
+  }
+
+  function goalForm(g) {
+    const name = field({ label: 'What are you saving for?', value: g?.name || '', required: 'Give the goal a name, for example Holiday.', attrs: { maxlength: 60 }, class: 'wide' });
+    const target = amountField('How much do you need?', g?.target);
+    const deadline = field({ label: 'By when', type: 'date', optional: true, value: g?.deadline || '', attrs: { min: app.today } });
+    formDialog({
+      title: g ? `Change ${g.name}` : 'Add a goal', submitLabel: g ? 'Save changes' : 'Add goal', fields: [name, target, deadline],
+      submit: async () => {
+        await api(g ? `/goals/${g.id}` : '/goals', { method: g ? 'PATCH' : 'POST', body: { name: name.value, target: parseAmount(target.value), deadline: deadline.value || null } });
+        toast(g ? 'Goal changed.' : 'Goal added.');
+        reload();
+      },
+    });
+  }
+}
+
+// ── Who owes whom ────────────────────────────────────────────────────────────
+
+function owed(url) {
+  reload = () => loadInto(region, () => api('/debts'), data => {
+    const toYou = data.people.filter(p => p.amount > 0).reduce((n, p) => n + p.amount, 0);
+    const fromYou = data.people.filter(p => p.amount < 0).reduce((n, p) => n - p.amount, 0);
+    const head = h('div', { class: 'spread' },
+      h('div', { class: 'row owed-sum' },
+        h('div', null, h('p', { class: 'muted small', text: 'You are owed' }), h('p', { class: 'figure num', text: money(toYou) })),
+        h('div', null, h('p', { class: 'muted small', text: 'You owe' }), h('p', { class: 'figure num', text: money(fromYou) }))),
+      h('button', { type: 'button', class: 'btn btn-primary', onclick: () => debtForm() }, icon('plus', { size: 18 }), 'Add'));
+    if (!data.people.length) {
+      return [head, h('div', { class: 'card' }, empty({
+        title: 'Nobody owes anybody', text: 'Keep track of money you lent or borrowed. You can also split an expense from its own page, and each person’s share lands here.',
+        actions: [h('button', { type: 'button', class: 'btn btn-primary', text: 'Add what is owed', onclick: () => debtForm() })],
+      }))];
+    }
+    return [head, h('div', { class: 'grid grid-2' }, data.people.map(p => {
+      const theyOwe = p.amount > 0;
+      return h('article', { class: 'card stack' },
+        h('div', { class: 'spread' }, h('h2', { class: 'card-title', text: p.person }),
+          h('span', { class: 'row' }, h('span', { class: `badge ${theyOwe ? 'badge-good' : 'badge-warn'}`, text: theyOwe ? 'Owes you' : 'You owe' }), h('strong', { class: 'num', text: money(Math.abs(p.amount)) }))),
+        h('ul', { class: 'list' }, p.entries.map(e => h('li', { class: 'list-row' },
+          h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: e.note || (e.amount > 0 ? 'Lent' : 'Borrowed') }),
+            h('span', { class: 'list-sub' }, formatDay(e.date, { today: app.today }), e.receiptId && [' · ', h('a', { href: link('/transactions', { entry: e.receiptId }), text: 'the expense' })])),
+          h('span', { class: 'num', text: `${e.amount > 0 ? '+' : '−'}${money(Math.abs(e.amount))}` }),
+          h('button', {
+            type: 'button', class: 'icon-btn', 'aria-label': `Remove ${e.note || 'this line'}, ${money(Math.abs(e.amount))}`, onclick: () => confirmDialog({
+              title: `Remove ${money(Math.abs(e.amount))} with ${p.person}?`, text: `The line “${e.note || (e.amount > 0 ? 'Lent' : 'Borrowed')}” is removed as if it never happened. To record that it was paid back, use Settle instead.`,
+              confirm: 'Remove line', work: () => api(`/debts/${e.id}`, { method: 'DELETE' }),
+            }).then(ok => { if (ok) { toast('Removed.'); reload(); } }),
+          }, icon('close', { size: 16 }))))),
+        h('div', { class: 'row' },
+          actionButton(theyOwe ? 'Paid me back in full' : 'I paid it all back', async () => {
+            const r = await api('/debts/settle', { method: 'POST', body: { person: p.person } });
+            toast(`Settled ${money(r.settled)} with ${r.person}.`);
+            reload();
+          }, { iconName: 'check' }),
+          h('button', { type: 'button', class: 'btn btn-quiet', text: 'Part of it…', onclick: () => settlePart(p) })));
+    }))];
+  }, { skeleton: () => skeletonRows(4) });
+  reload().then(() => openIfAsked(url, () => debtForm()));
+
+  function settlePart(p) {
+    const amount = amountField(p.amount > 0 ? `How much did ${p.person} pay back?` : `How much did you pay ${p.person}?`, '', { hint: `${money(Math.abs(p.amount))} is open.` });
+    formDialog({
+      title: `Settle part with ${p.person}`, submitLabel: 'Record payment', size: 'small', fields: [amount],
+      submit: async () => {
+        const r = await api('/debts/settle', { method: 'POST', body: { person: p.person, amount: parseAmount(amount.value) } });
+        toast(r.left > 0 ? `Recorded ${money(r.settled)}. ${money(r.left)} is still open with ${r.person}.` : `All settled with ${r.person}.`);
+        reload();
+      },
+    });
+  }
+
+  function debtForm() {
+    const person = field({ label: 'Who', required: 'Type the person’s name.', attrs: { maxlength: 40, autocomplete: 'off' } });
+    const way = field({ label: 'Which way', type: 'select', options: [['1', 'They owe me'], ['-1', 'I owe them']] });
+    const amount = amountField('Amount');
+    const note = field({ label: 'What for', optional: true, attrs: { maxlength: 200 } });
+    formDialog({
+      title: 'Add what is owed', submitLabel: 'Add', fields: [person, way, amount, note],
+      submit: async () => {
+        await api('/debts', { method: 'POST', body: { person: person.value, amount: Number(way.value) * parseAmount(amount.value), note: note.value || undefined } });
+        toast('Added.');
+        reload();
+      },
+    });
+  }
+}

@@ -1,0 +1,98 @@
+/* Colours, type and spacing. Dark is the owner's original palette; light is its own set,
+   not an inversion. js/theme.js sets data-theme before the first paint. */
+
+@font-face {
+  font-family: 'DM Sans'; font-style: normal; font-weight: 100 1000; font-display: swap;
+  src: url('/vendor/fonts/dm-sans-latin-wght-normal-6.0.0.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'DM Mono'; font-style: normal; font-weight: 400; font-display: swap;
+  src: url('/vendor/fonts/dm-mono-latin-400-normal-6.0.0.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'DM Mono'; font-style: normal; font-weight: 500; font-display: swap;
+  src: url('/vendor/fonts/dm-mono-latin-500-normal-6.0.0.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Instrument Serif'; font-style: normal; font-weight: 400; font-display: swap;
+  src: url('/vendor/fonts/instrument-serif-latin-400-normal-6.0.0.woff2') format('woff2');
+}
+
+:root {
+  color-scheme: dark;
+  --bg: #08090c;
+  --surface: #0f1116;
+  --surface-2: #161820;
+  --surface-3: #1d2028;
+  --border: #23262e;
+  --control-border: #6a7280;   /* 3:1 against the surfaces, for inputs */
+  --text: #e2ddd0;
+  --text-2: #a0a7b3;
+  --accent: #b5f270;           /* fills: buttons, selected states */
+  --accent-ink: #0e1a04;       /* text on an accent fill */
+  --accent-text: #b5f270;      /* links and small accents on the surface */
+  --accent-dim: rgba(181, 242, 112, 0.1);
+  --danger: #ff8080;
+  --danger-fill: #ff6b6b;
+  --danger-ink: #2a0606;
+  --danger-dim: rgba(255, 107, 107, 0.1);
+  --warn: #f2b65a;
+  --warn-dim: rgba(242, 182, 90, 0.1);
+  --focus: #b5f270;
+  --shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+  --backdrop: rgba(3, 4, 6, 0.72);
+
+  /* Charts */
+  --mark: #b5f270;
+  --mark-context: #7d8696;
+  --grid: #20232b;
+  --heat-0: #171a21;
+  --heat-1: #2c4318;
+  --heat-2: #4b7526;
+  --heat-3: #7fb548;
+  --heat-4: #b5f270;
+
+  --font-sans: 'DM Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'DM Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --font-display: 'Instrument Serif', Georgia, 'Times New Roman', serif;
+
+  --radius: 14px;
+  --radius-sm: 9px;
+  --tap: 44px;
+  --page: 1180px;
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #efeee6;
+  --surface: #fbfaf6;
+  --surface-2: #f3f1e8;
+  --surface-3: #e8e6da;
+  --border: #dddbcd;
+  --control-border: #7f8274;
+  --text: #171a10;
+  --text-2: #545849;
+  --accent: #b5f270;
+  --accent-ink: #14240a;
+  --accent-text: #2f6508;
+  --accent-dim: rgba(86, 140, 20, 0.13);
+  --danger: #ae2219;
+  --danger-fill: #b3261e;
+  --danger-ink: #ffffff;
+  --danger-dim: rgba(179, 38, 30, 0.08);
+  --warn: #7d5200;
+  --warn-dim: rgba(160, 105, 0, 0.11);
+  --focus: #2f6508;
+  --shadow: 0 18px 50px rgba(40, 42, 28, 0.22);
+  --backdrop: rgba(30, 32, 22, 0.45);
+
+  --mark: #3d7a0f;
+  --mark-context: #8a8f86;
+  --grid: #e4e2d6;
+  --heat-0: #e9e7dc;
+  --heat-1: #cfe5ad;
+  --heat-2: #9dcb62;
+  --heat-3: #5f9d25;
+  --heat-4: #2f6508;
+}
