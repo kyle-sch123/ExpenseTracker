@@ -15,7 +15,7 @@ import { createRecurring, shiftDue } from '../services/recurring.js';
 import { applyRuleToPast } from '../services/rules.js';
 import { clearSession, setSession } from '../services/conversationState.js';
 import { parseCorrection, readDeadline } from './corrections.js';
-import { firstDueDate, extractAmount, matchCategory } from './quickAdd.js';
+import { firstDueDate, extractAmount, matchCategory, parseQuickAdd } from './quickAdd.js';
 import { REVIEW_TEXT, batchCard, billNote, entryAmount, entryButtons, entryCard, entryLine } from './messages.js';
 
 const paragraphs = (...parts) => parts.flat().filter(Boolean).join('\n\n');
@@ -24,8 +24,10 @@ const paragraphs = (...parts) => parts.flat().filter(Boolean).join('\n\n');
 
 /** Ask what an amount was for when someone sends only a number. */
 export async function askWhatFor(ctx, entry) {
-  await setSession(ctx.user.phone, 'what-for', { amount: entry.amount, currency: entry.currency, date: entry.date });
-  await ctx.reply(`What was the *${formatMoney(entry.amount, entry.currency || ctx.user.currency)}* for?\n_For example: lunch at Nando's_`);
+  const { type, amount, currency, date, paymentMethod, tags, isBusiness } = entry;
+  await setSession(ctx.user.phone, 'what-for', { type, amount, currency, date, paymentMethod, tags, isBusiness });
+  const money = formatMoney(amount, currency || ctx.user.currency);
+  await ctx.reply(type === 'income' ? `Where did the *${money}* come from?\n_For example: salary_` : `What was the *${money}* for?\n_For example: lunch at Nando's_`);
 }
 
 /**
@@ -93,6 +95,7 @@ export async function replyWithSlip(ctx, result, extraIds = []) {
       { id: `edit:${result.entry.id}`, title: '✏️ Edit' },
     ]);
   }
+  if (result.kind === 'unread') return askAboutSlip(ctx, result, extraIds);
   const { entry, duplicate, bill, alerts, split } = result;
   const notes = [billNote(bill, today), ...alerts];
   if (split) notes.unshift(await splitNote(ctx, entry, split.people, split.ways).catch(err => err.message));
@@ -111,7 +114,31 @@ export async function replyWithSlip(ctx, result, extraIds = []) {
   return id;
 }
 
-async function splitNote(ctx, entry, people, ways) {
+/** The file is safe, but the amount has to come from the sender. */
+async function askAboutSlip(ctx, { entry, reason }, extraIds) {
+  await setSession(ctx.user.phone, 'slip', { id: entry.id });
+  const known = entry.merchant === 'Unknown merchant' ? '' : ` from *${entry.merchant}*`;
+  const id = await ctx.reply(reason === 'busy'
+    ? "📸 I saved your slip, but I can't read it right now. How much was it, and where?\n_For example: 120 at Spar_"
+    : `📸 I saved your slip${known}, but I can't make out the total. How much was it?\n_For example: ${known ? '120' : '120 at Spar'}_`,
+  [{ id: `undo:${entry.batchId}`, title: '🗑️ Delete it' }]);
+  await ctx.remember([id, ctx.messageId, ...extraIds], [entry]);
+  return id;
+}
+
+/** "120 at Spar", as the answer to the question above. */
+export async function answerSlip(ctx, { id }, text) {
+  const change = parseCorrection(text, { ...ctx, replying: true });
+  if (change?.action === 'patch') { await applyPatch(ctx, id, change.patch); return true; }
+  const parsed = parseQuickAdd(text, ctx);
+  if (parsed?.length !== 1) return false;
+  const [{ amount, currency, merchant, category, paymentMethod, note, tags, date }] = parsed;
+  const known = { currency, merchant, category, paymentMethod, note, addTags: tags.length ? tags : null, date: date === ctx.today ? null : date };
+  await applyPatch(ctx, id, { total: amount, ...Object.fromEntries(Object.entries(known).filter(([, value]) => value)) }, { learn: false });
+  return true;
+}
+
+export async function splitNote(ctx, entry, people, ways) {
   const { share, names } = await splitEntry(ctx.user, entry, people, ways);
   return `🤝 Split: ${names.join(' and ')} ${names.length === 1 ? 'owes' : 'each owe'} you *${formatMoney(share, ctx.user.currency)}*. Send *owed* to see who owes what.`;
 }
@@ -183,9 +210,9 @@ export async function tryCorrection(ctx, text) {
 }
 
 /** Change an entry and show the result. */
-async function applyPatch(ctx, id, patch) {
+async function applyPatch(ctx, id, patch, { learn } = {}) {
   const { user, today, custom } = ctx;
-  const { entry, learned, alerts } = await updateEntry(user, id, patch, { today });
+  const { entry, learned, alerts } = await updateEntry(user, id, patch, { today, learn });
   const lesson = learned && `🧠 From now on I file ${learned.merchant} under ${categoryLabel(learned.category)}.`;
   const sentId = await ctx.reply(
     paragraphs(entryCard(entry, { user, today, custom, title: '✏️ *Updated*' }), lesson, alerts),
@@ -292,9 +319,10 @@ async function chooseEdit(ctx, id, field) {
 export async function answerEdit(ctx, { id, field }, text) {
   const { user, today, custom } = ctx;
   const patches = {
-    amount: () => { const m = extractAmount(text); return m && { total: m.amount, ...(m.currency && { currency: m.currency }) }; },
+    // "coffee 45" is a new expense, not an answer.
+    amount: () => { const m = extractAmount(text); return m && !m.rest.replace(/^(?:it )?(?:was|is|should be)$/i, '') && { total: m.amount, ...(m.currency && { currency: m.currency }) }; },
     shop: () => ({ merchant: text }),
-    date: () => { const { date } = extractDate(text, today); return date && { date }; },
+    date: () => { const { date, rest } = extractDate(text, today); return date && !rest && { date }; },
     payment: () => ({ paymentMethod: parseCorrection(text, { today, replying: true })?.patch?.paymentMethod || text }),
     note: () => ({ note: text }),
     category: () => { const key = matchCategory(text, custom, { exact: true }); return key && { category: key }; },

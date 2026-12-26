@@ -6,7 +6,7 @@
 import { extractDate, nearestMonthDay } from '../utils/dates.js';
 import { parseNumber } from '../utils/money.js';
 import { findMerchant, normalizeMerchant } from '../config/merchants.js';
-import { EXPENSE_CATEGORIES, INCOME_CATEGORIES } from '../config/categories.js';
+import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryLabel } from '../config/categories.js';
 
 export const PAYMENT_METHODS = ['Cash', 'Card', 'Online', 'EFT'];
 
@@ -278,9 +278,10 @@ function parseSegment(segment, context) {
   }
 
   entry.merchant = merchant || titleCase(description) || null;
-  if (merchant && description && !entry.note && normalizeMerchant(description) !== normalizeMerchant(merchant)) {
-    entry.note = description;
-  }
+  // "groceries 250 at Spar": the category already says it.
+  const saysNothingNew = [merchant, entry.category?.replace(/-/g, ' '), categoryLabel(entry.category)]
+    .some(known => known && normalizeMerchant(known) === normalizeMerchant(description));
+  if (merchant && description && !entry.note && !saysNothingNew) entry.note = description;
   entry.tags = [...new Set(entry.tags)];
   return entry;
 }

@@ -6,7 +6,6 @@ import prisma from '../db.js';
 import { formatMoney } from '../utils/money.js';
 import { addDays, addMonths, formatDay, fromYmd, hourIn, monthRange, relativeDay, toYmd, todayIn, weekStart } from '../utils/dates.js';
 import { categoryEmoji } from '../config/categories.js';
-import { merchantKey } from '../config/merchants.js';
 import { settings } from '../config/settings.js';
 import { byCategory, loadEntries, previousPeriod, totals } from './analytics.js';
 import { budgetStatus, describeBudget } from './budgets.js';
@@ -35,7 +34,7 @@ async function once(key, job) {
 // ── Daily ────────────────────────────────────────────────────────────────────
 
 const billLine = ({ bill, date }, today) =>
-  `${categoryEmoji(bill.category)} ${bill.merchant}: ${formatMoney(bill.amount, bill.currency)} (${relativeDay(fromYmd(date), today).toLowerCase()})`;
+  `${categoryEmoji(bill.category)} ${bill.merchant}: ${formatMoney(bill.amount, bill.currency)} (${relativeDay(fromYmd(date), today, { inline: true })})`;
 
 export async function remindBills(user, today) {
   const bills = await listRecurring(user);
@@ -66,7 +65,7 @@ export async function remindBills(user, today) {
     kind: 'bill',
     dedupeKey: `bills:${today}`,
     body: single
-      ? `🔔 *Bill due ${relativeDay(fromYmd(single.date), today).toLowerCase()}*\n${single.bill.merchant}: ${formatMoney(single.bill.amount, single.bill.currency)}`
+      ? `🔔 *Bill due ${relativeDay(fromYmd(single.date), today, { inline: true })}*\n${single.bill.merchant}: ${formatMoney(single.bill.amount, single.bill.currency)}`
       : `🔔 *Bills due*\n${fresh.map(d => billLine(d, today)).join('\n')}`,
     buttons: single
       ? [{ id: `bill:paid:${single.bill.id}`, title: '✅ Paid' }, { id: `bill:skip:${single.bill.id}`, title: 'Skip this one' }]
@@ -168,11 +167,11 @@ async function offerRecurring(user, today) {
   if (!found) return;
   await queueNotice(user, {
     kind: 'bill',
-    dedupeKey: `suggest:${merchantKey(found.merchant)}`,
+    dedupeKey: `suggest:${found.key}`,
     body: `🔁 *${found.merchant}* (${formatMoney(found.amount, found.currency)}) looks like a ${found.frequency} bill. Shall I keep track of it and remind you?`,
     buttons: [
-      { id: `suggest:yes:${merchantKey(found.merchant)}`, title: '✅ Track it' },
-      { id: `suggest:no:${merchantKey(found.merchant)}`, title: 'No thanks' },
+      { id: `suggest:yes:${found.key}`, title: '✅ Track it' },
+      { id: `suggest:no:${found.key}`, title: 'No thanks' },
     ],
     expiresAt: fromYmd(addDays(today, 14)),
   });

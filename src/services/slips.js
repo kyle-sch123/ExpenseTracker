@@ -16,7 +16,9 @@ export const SLIP_TYPES = new Set([
   'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'image/gif', 'application/pdf',
 ]);
 
-const coded = (message, code) => Object.assign(new Error(message), { code });
+// Reasons that say nothing about the slip itself.
+const CANNOT_READ_NOW = new Set(['QUOTA_EXCEEDED', 'AI_ERROR', 'NOT_CONFIGURED']);
+
 const near = (a, b) => Math.abs(a - b) <= Math.max(1, Math.abs(b) * 0.01);
 
 /** Fix what can be fixed about the date and say what looks off. */
@@ -67,8 +69,11 @@ function readCaption(caption, context) {
 }
 
 /**
- * Read and save a slip.
+ * Read and save a slip. When it cannot be read, the file is kept with an empty
+ * amount, so nobody has to photograph it again.
+ *
  * @returns {Promise<{ kind: 'entry', entry, duplicate, bill, alerts, split? }
+ *   | { kind: 'unread', entry, reason: 'busy'|'no-total' }
  *   | { kind: 'same-file', entry } | { kind: 'statement', preview }>}
  */
 export async function processSlip(user, { buffer, mimeType, caption, source = 'photo', today = todayIn(user.timezone) }) {
@@ -92,16 +97,19 @@ export async function processSlip(user, { buffer, mimeType, caption, source = 'p
       await discard();
       return { kind: 'statement', preview: await previewTransactions(user, transactions) };
     }
-    if (!Number.isFinite(Number(data.total)) || Number(data.total) === 0 || data.total === null) {
-      throw coded('No total on the slip', 'NO_TOTAL');
-    }
   } catch (err) {
-    await discard();
-    throw err;
+    const filePath = CANNOT_READ_NOW.has(err.code) ? await uploading : null;
+    if (!filePath) { await discard(); throw err; }
+    const { entry } = await createEntry(user, {
+      amount: 0, isUnread: true, merchant: 'Unknown merchant', reviewReasons: ['unread'],
+      filePath, fileType: mimeType, fileHash, ...(caption && { note: caption }),
+    }, { source, today });
+    return { kind: 'unread', entry, reason: 'busy' };
   }
+  const hasTotal = Number.isFinite(Number(data.total)) && Number(data.total) !== 0;
 
   const isPayslip = data.document_type === 'payslip';
-  const total = data.is_refund ? -Math.abs(Number(data.total)) : Math.abs(Number(data.total));
+  const total = Math.abs(Number(data.total) || 0) * (data.is_refund ? -1 : 1);
   const checked = checkDate(data.date, today);
   const vatNumber = String(data.vat_number || '').replace(/\D/g, '');
   const said = readCaption(caption, { today, custom });
@@ -110,6 +118,7 @@ export async function processSlip(user, { buffer, mimeType, caption, source = 'p
   const result = await createEntry(user, {
     type: isPayslip ? 'income' : 'expense',
     amount: total,
+    isUnread: !hasTotal,
     currency: data.currency || user.currency,
     merchant: data.merchant || 'Unknown merchant',
     merchantAddress: data.merchant_address,
@@ -125,13 +134,14 @@ export async function processSlip(user, { buffer, mimeType, caption, source = 'p
     invoiceNumber: data.invoice_number,
     warrantyUntil: data.warranty_months > 0 && data.warranty_months <= 240 ? addMonths(checked.date, data.warranty_months) : null,
     returnBy: returnBy && returnBy >= today ? returnBy : null,
-    reviewReasons: [...findProblems(data, total), ...(checked.reason ? [checked.reason] : [])],
+    reviewReasons: hasTotal ? [...findProblems(data, total), ...(checked.reason ? [checked.reason] : [])] : ['unread'],
     filePath: await uploading,
     fileType: mimeType,
     fileHash,
     rawJson: JSON.stringify(data),
     ...said.fields,
     ...(said.fields?.category && { categoryIsExplicit: true }),
-  }, { source, today, findDuplicates: true });
+  }, { source, today, findDuplicates: hasTotal });
+  if (!hasTotal) return { kind: 'unread', entry: result.entry, reason: 'no-total' };
   return { kind: 'entry', ...result, split: said.split };
 }

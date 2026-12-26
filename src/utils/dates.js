@@ -128,13 +128,12 @@ export function formatDay(date, { today, weekday = false } = {}) {
   return `${name}${d} ${MONTHS[m - 1].slice(0, 3)}${year}`;
 }
 
-/** "Today", "Yesterday", or a short date. */
-export function relativeDay(date, today) {
+/** "Today", "Yesterday", or a short date. With `inline`: "today", for use in a sentence. */
+export function relativeDay(date, today, { inline = false } = {}) {
   const ymd = toYmd(date);
   const diff = diffDays(today, ymd);
-  if (diff === 0) return 'Today';
-  if (diff === 1) return 'Yesterday';
-  if (diff === -1) return 'Tomorrow';
+  const word = { 0: 'Today', 1: 'Yesterday', [-1]: 'Tomorrow' }[diff];
+  if (word) return inline ? word.toLowerCase() : word;
   return formatDay(ymd, { today, weekday: Math.abs(diff) < 7 });
 }
 

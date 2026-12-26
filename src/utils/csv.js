@@ -50,3 +50,13 @@ export function toCsv(columns, rows) {
   const lines = [columns.map(c => cell(c.header)), ...rows.map(row => row.map((v, i) => cell(v, columns[i].type)))];
   return `\ufeff${lines.map(l => l.join(',')).join('\r\n')}\r\n`;
 }
+
+/** Bank files come as UTF-8, UTF-16 or Windows text. */
+export function decodeText(buffer) {
+  if (buffer[0] === 0xff && buffer[1] === 0xfe) return new TextDecoder('utf-16le').decode(buffer);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+  } catch {
+    return new TextDecoder('windows-1252').decode(buffer);
+  }
+}

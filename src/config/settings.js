@@ -27,6 +27,8 @@ export const settings = {
   get fxFallbackBase() {
     return trimSlash(process.env.FX_FALLBACK_BASE || 'https://cdn.jsdelivr.net/npm/@fawazahmed0');
   },
+  /** Live, but without the secret that proves a message really comes from Meta. */
+  get isUnsigned() { return Boolean(process.env.RENDER) && !process.env.META_APP_SECRET; },
   get receiptsPerDay() { return int(process.env.MAX_RECEIPTS_PER_DAY, 30); },
   /** Text and voice messages per person per day that may use an AI call. */
   get aiMessagesPerDay() { return int(process.env.MAX_AI_MESSAGES_PER_DAY, 40); },

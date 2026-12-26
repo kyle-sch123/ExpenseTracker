@@ -18,6 +18,7 @@ export const REVIEW_TEXT = {
   vat: "the VAT doesn't match the total",
   currency: 'the currency was hard to read',
   items: 'some items were hard to read',
+  unread: "I couldn't read this one",
   'no-rate': "I couldn't get the exchange rate yet",
 };
 
@@ -159,8 +160,10 @@ users — everyone and their status
 status — is everything working, and how much of the free limits is used`;
 }
 
+/** "+27821234567", or WhatsApp's own id for someone who hides their number. */
+export const showAddress = user => (/^\d+$/.test(user.phone) ? `+${user.phone}` : user.phone);
+
 export function userListText(users) {
   const icon = { active: '✅', pending: '⏳', blocked: '🚫' };
-  const address = u => (/^\d+$/.test(u.phone) ? `+${u.phone}` : u.phone);
-  return `👥 *Users (${users.length})*\n\n${users.map(u => `${icon[u.status] || '•'} ${address(u)}${u.name ? ` ${u.name}` : ''}${u.role === 'admin' ? ' (admin)' : ''}`).join('\n')}`;
+  return `👥 *Users (${users.length})*\n\n${users.map(u => `${icon[u.status] || '•'} ${showAddress(u)}${u.name ? ` ${u.name}` : ''}${u.role === 'admin' ? ' (admin)' : ''}`).join('\n')}`;
 }

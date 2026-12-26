@@ -205,7 +205,7 @@ export async function suggestRecurring(user, today = todayIn(user.timezone)) {
   const [entries, bills] = await Promise.all([
     prisma.receipt.findMany({
       where: { userId: user.id, type: 'expense', recurringId: null, total: { gt: 0 }, date: { gte: fromYmd(addDays(today, -800)) } },
-      select: { merchant: true, total: true, currency: true, date: true, category: true, paymentMethod: true },
+      select: { id: true, merchant: true, total: true, currency: true, date: true, category: true, paymentMethod: true },
       orderBy: { date: 'asc' },
     }),
     listRecurring(user, { includeInactive: true }), // a paused bill was dismissed on purpose
@@ -229,6 +229,7 @@ export async function suggestRecurring(user, today = todayIn(user.timezone)) {
       if (!last.every(e => Math.abs(e.total - typical) <= typical * tolerance)) continue;
       const anchorDay = Math.max(...last.map(e => Number(toYmd(e.date).slice(8))));
       suggestions.push({
+        key: key.split('|')[0], entryIds: group.map(e => e.id), lastPaidAt: latest.date,
         merchant: latest.merchant, amount: latest.total, currency: latest.currency, category: latest.category,
         paymentMethod: latest.paymentMethod, frequency, times: group.length,
         nextDue: shiftDue({ frequency, anchorDay }, toYmd(latest.date)),
@@ -237,4 +238,19 @@ export async function suggestRecurring(user, today = todayIn(user.timezone)) {
     }
   }
   return suggestions.sort((a, b) => monthlyCost(b) - monthlyCost(a));
+}
+
+/** Track a suggested bill, or (accept = false) never suggest it again. */
+export async function answerSuggestion(user, key, accept, today) {
+  const found = (await suggestRecurring(user, today)).find(s => s.key === key);
+  if (!found) return null;
+  const { merchant, amount, currency, category, paymentMethod, frequency, nextDue } = found;
+  const bill = await createRecurring(user, { merchant, amount, currency, category, paymentMethod, frequency, nextDue, active: accept });
+  if (accept) {
+    await prisma.$transaction([
+      prisma.receipt.updateMany({ where: { id: { in: found.entryIds } }, data: { recurringId: bill.id } }),
+      prisma.recurring.update({ where: { id: bill.id }, data: { lastPaidAt: found.lastPaidAt } }),
+    ]);
+  }
+  return bill;
 }

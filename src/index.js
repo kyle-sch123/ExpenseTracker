@@ -1,35 +1,40 @@
 import 'dotenv/config';
 import { createServer } from './server.js';
-import { ensureAdmin } from './services/userService.js';
+import { settings } from './config/settings.js';
 import prisma from './db.js';
+import { drain } from './routes/whatsapp.js';
+import { startKeepAlive } from './services/heartbeat.js';
+import { startScheduler } from './services/scheduler.js';
+import { ensureBucket } from './services/storage.js';
+import { ensureAdmin } from './services/userService.js';
 
-async function main() {
-  const app  = createServer();
-  const port = parseInt(process.env.PORT) || 3000;
-
-  // Seed the admin account from ADMIN_PHONE (non-fatal if it fails)
-  await ensureAdmin().catch(err => console.error('[System] ensureAdmin failed:', err.message));
-
-  const server = app.listen(port, () => {
-    console.log(`[Server] Running on port ${port}`);
-    console.log(`[Server] Dashboard: ${process.env.APP_URL || `http://localhost:${port}`}`);
-    console.log(`[Server] Webhook:   ${process.env.APP_URL || `http://localhost:${port}`}/webhook`);
-  });
-
-  async function shutdown(signal) {
-    console.log(`\n[System] ${signal} — shutting down...`);
-    await prisma.$disconnect();
-    server.close(() => process.exit(0));
-  }
-
-  process.on('SIGINT',  () => shutdown('SIGINT'));
-  process.on('SIGTERM', () => shutdown('SIGTERM'));
-
-  process.on('uncaughtException',   err    => console.error('[System] Uncaught exception:', err));
-  process.on('unhandledRejection',  reason => console.error('[System] Unhandled rejection:', reason));
-}
-
-main().catch(err => {
-  console.error('[System] Fatal startup error:', err);
-  process.exit(1);
+const port = Number.parseInt(process.env.PORT, 10) || 3000;
+const server = createServer().listen(port, () => {
+  console.log(`[Server] Listening on port ${port}`);
+  console.log(`[Server] Dashboard: ${settings.appUrl}`);
+  console.log(`[Server] Webhook:   ${settings.appUrl}/webhook`);
 });
+
+// The server runs before these finish, so a slow database cannot fail the deploy.
+ensureAdmin().catch(err => console.error('[System] Could not set up the admin account:', err.message));
+ensureBucket().catch(err => console.error('[System] Could not check the slip storage:', err.message));
+const stopKeepAlive = startKeepAlive();
+const stopScheduler = startScheduler();
+
+let stopping = false;
+async function shutdown(signal) {
+  if (stopping) return;
+  stopping = true;
+  console.log(`[System] ${signal}: finishing open messages, then stopping.`);
+  stopKeepAlive();
+  stopScheduler();
+  // Render waits 30 seconds before it kills the process.
+  setTimeout(() => process.exit(1), 25_000).unref();
+  await new Promise(resolve => { server.close(resolve); server.closeIdleConnections(); });
+  await drain();
+  await prisma.$disconnect();
+  process.exit(0);
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('unhandledRejection', reason => console.error('[System] Unhandled rejection:', reason));

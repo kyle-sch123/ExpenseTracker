@@ -1,5 +1,7 @@
 import crypto from 'crypto';
 
+let warned = false;
+
 /**
  * Verify Meta's X-Hub-Signature-256 header on incoming webhook POSTs.
  *
@@ -13,7 +15,8 @@ import crypto from 'crypto';
 export function verifyWhatsappSignature(req, res, next) {
   const secret = process.env.META_APP_SECRET;
   if (!secret) {
-    console.warn('[WhatsApp] META_APP_SECRET not set — skipping signature verification');
+    if (!warned) console.warn('[WhatsApp] META_APP_SECRET is not set, so anyone can send fake messages. Admin commands are off on the live server.');
+    warned = true;
     return next();
   }
 

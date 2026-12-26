@@ -140,6 +140,7 @@ export async function findDuplicate(user, { fileHash, merchant, total, currency,
  *
  * @param {Object} user
  * @param {Object} input - amount, currency, merchant, category, date, ... Only `amount` is required.
+ *   `isUnread` keeps a slip whose amount could not be read, to be filled in later.
  * @param {Object} options
  * @param {string}  options.source
  * @param {string}  [options.batchId]  - groups entries that are undone together
@@ -151,7 +152,7 @@ export async function createEntry(user, input, { source = 'manual', batchId = nu
   today ||= todayIn(user.timezone);
   const type = input.type === 'income' ? 'income' : 'expense';
   const total = cleanAmount(input.amount ?? input.total);
-  if (total === 0) throw new UserError('The amount cannot be zero.');
+  if (total === 0 && !input.isUnread) throw new UserError('The amount cannot be zero.');
   const currency = /^[A-Z]{3}$/.test(String(input.currency || '').toUpperCase()) ? input.currency.toUpperCase() : user.currency;
   const ymd = input.date ? cleanDay(input.date) : today;
   const merchant = cleanText(input.merchant, 120) || (type === 'income' ? 'Income' : 'Manual expense');
@@ -257,6 +258,11 @@ export async function updateEntry(user, id, patch, { learn = true, today } = {})
   if (has('category')) {
     if (!(await isValidCategory(user.id, patch.category))) throw new UserError('That category does not exist.');
     data.category = String(patch.category);
+  } else if (data.merchant && before.category === 'other' && (data.type ?? before.type) === 'expense') {
+    // Now that the shop is known, file it properly.
+    const rule = await findRule(user.id, data.merchant);
+    const guess = rule?.category || findMerchant(data.merchant, { isName: true })?.category;
+    if (guess) data.category = guess;
   }
   if (has('subtotal')) data.subtotal = optionalAmount(patch.subtotal, 'subtotal');
   if (has('tax')) data.tax = optionalAmount(patch.tax, 'VAT amount');

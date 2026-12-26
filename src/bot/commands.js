@@ -4,13 +4,12 @@
 
 import prisma from '../db.js';
 import { dashboardUrl } from '../config/settings.js';
-import { FULL_INVOICE_ABOVE } from '../config/tax.js';
 import { categoryEmoji, categoryLabel, isIncomeCategory } from '../config/categories.js';
 import { findMerchant, merchantKey } from '../config/merchants.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import {
   addDays, addMonths, daysInMonth, extractDate, extractPeriod, formatDay, fromYmd, makeYmd, monthRange, relativeDay,
-  taxYearOf, taxYearRange, toYmd,
+  taxYearOf, toYmd,
 } from '../utils/dates.js';
 import {
   byCategory, byMerchant, forecast, insights, leftToSpend, loadEntries, previousPeriod, priceHistory, totals,
@@ -29,6 +28,7 @@ import {
   dueBetween, findRecurring, listRecurring, monthlyCost, skipRecurring, updateRecurring,
 } from '../services/recurring.js';
 import { applyRuleToPast, deleteRule, learnRule, listRules } from '../services/rules.js';
+import { taxYearOverview } from '../services/tax.js';
 import { addTrip, currentTaxYear, logbook, recordOdometer } from '../services/trips.js';
 import { resetToken } from '../services/userService.js';
 import { answerQuestion } from '../services/questions.js';
@@ -40,6 +40,7 @@ import { saveBill, saveEntries, showReview } from './entries.js';
 const money = (ctx, n, decimals = 2) => formatMoney(n, ctx.user.currency, { decimals });
 const bar = percent => '▓'.repeat(Math.min(10, Math.max(0, Math.round(percent / 10)))) + '░'.repeat(10 - Math.min(10, Math.max(0, Math.round(percent / 10))));
 const clean = text => String(text || '').trim();
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 function currentMonth(today) {
   const [y, m] = today.split('-').map(Number);
@@ -64,7 +65,7 @@ async function summary(ctx, period, view) {
     loadEntries(user, { start: previous.start, end: previous.end, view }),
     budgetStatus(user, today),
   ]);
-  const title = period.label === 'this month' ? formatDay(start).split(' ').slice(1).join(' ') : period.label;
+  const title = period.label === 'this month' ? formatDay(start).split(' ').slice(1).join(' ') : period.label.replace(/^./, c => c.toUpperCase());
   if (!entries.length) return ctx.reply(`📊 *${title}*\n\nNothing logged yet. Send me something like *coffee 45*.`);
 
   const sums = totals(entries);
@@ -81,7 +82,7 @@ async function summary(ctx, period, view) {
   return ctx.reply([
     `📊 *${title}*`,
     [
-      `Spent: *${money(ctx, sums.spent)}* in ${sums.count} ${sums.count === 1 ? 'expense' : 'expenses'}`,
+      `Spent: *${money(ctx, sums.spent)}* in ${plural(sums.count, 'expense')}`,
       percent !== null && `${percent > 0 ? '▲' : percent < 0 ? '▼' : '='} ${Math.abs(percent)}% against ${versus}`,
       sums.income > 0 && `Received: ${money(ctx, sums.income)}`,
       running && running.daysLeft > 2 && sums.count >= 5 && `Heading for about ${money(ctx, running.projected, 0)} by month end`,
@@ -208,7 +209,7 @@ async function showBills(ctx) {
   const { today } = ctx;
   const bills = await listRecurring(ctx.user);
   if (!bills.length) return ctx.reply('🔁 No bills yet. Add one like this: *bill netflix 199 monthly on the 5th*. I will remind you the day before.');
-  const line = b => `${categoryEmoji(b.category, ctx.custom)} *${b.merchant}*: ${formatMoney(b.amount, b.currency)} ${b.frequency}, ${toYmd(b.nextDue) < today ? 'was due' : 'due'} ${relativeDay(b.nextDue, today).toLowerCase()}${b.remaining ? `, ${b.remaining} left` : ''}`;
+  const line = b => `${categoryEmoji(b.category, ctx.custom)} *${b.merchant}*: ${formatMoney(b.amount, b.currency)} ${b.frequency}, ${toYmd(b.nextDue) < today ? 'was due' : 'due'} ${relativeDay(b.nextDue, today, { inline: true })}${b.remaining ? `, ${b.remaining} left` : ''}`;
   const out = bills.filter(b => b.type === 'expense');
   const income = bills.filter(b => b.type === 'income');
   const month = out.reduce((n, b) => n + monthlyCost(b), 0);
@@ -231,12 +232,12 @@ async function addBill(ctx, text) {
   return ctx.reply(times ? `${note}\nIt stops after ${times[1]} payments.` : note, buttons);
 }
 
-/** Log a payment for a bill. Exported for the buttons. */
-export async function payBill(ctx, bill, { amount, date = ctx.today } = {}) {
-  await saveEntries(ctx, [{
+/** Log a payment for each of these bills. Also used by the buttons. */
+export async function payBills(ctx, bills, { amount, date = ctx.today } = {}) {
+  await saveEntries(ctx, bills.map(bill => ({
     type: bill.type, amount: amount ?? bill.amount, currency: bill.currency, merchant: bill.merchant,
     category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date,
-  }]);
+  })));
 }
 
 async function paid(ctx, text) {
@@ -246,7 +247,7 @@ async function paid(ctx, text) {
   const name = clean(amount ? amount.rest : rest).replace(/^(?:the|my|for)\s+|\s+(?:bill|debit order|subscription|for|of)$/gi, '');
   const bill = name && await findRecurring(ctx.user, name);
   if (!bill || merchantKey(bill.merchant) !== merchantKey(name)) return false;
-  return payBill(ctx, bill, { amount: amount?.amount, date: date || ctx.today });
+  return payBills(ctx, [bill], { amount: amount?.amount, date: date || ctx.today });
 }
 
 async function skipBill(ctx, name) {
@@ -260,7 +261,20 @@ async function stopBill(ctx, name) {
   const bill = await findRecurring(ctx.user, name.replace(/^(?:the|my)\s+|\s+(?:bill|subscription|debit order)$/gi, ''));
   if (!bill) return false;
   await updateRecurring(ctx.user, bill.id, { active: false });
-  return ctx.reply(`🛑 Stopped tracking ${bill.merchant}. That saves ${money(ctx, monthlyCost(bill) * 12, 0)} a year if you really cancelled it. Past payments stay.`);
+  const saving = bill.category === 'subscriptions' ? ` If you cancelled it, that saves ${money(ctx, monthlyCost(bill) * 12, 0)} a year.` : '';
+  return ctx.reply(`🛑 Stopped tracking ${bill.merchant}.${saving} Past payments stay.`);
+}
+
+/** "delete coffee": show the latest one and ask, because names are easily mixed up. */
+async function deleteByName(ctx, name) {
+  const key = merchantKey(name.replace(/^(?:the|my)\s+(?:last\s+)?/i, ''));
+  if (!key) return false;
+  const recentOnes = await prisma.receipt.findMany({ where: { userId: ctx.user.id }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }], take: 200 });
+  const entry = recentOnes.find(e => merchantKey(e.merchant) === key) || recentOnes.find(e => merchantKey(e.merchant).includes(key));
+  if (!entry) return stopBill(ctx, name);
+  return ctx.reply(`Delete this one?\n${entryLine(entry, ctx.user, ctx.today, ctx.custom)}`, [
+    { id: `ed:${entry.id}:delete`, title: '🗑️ Delete' }, { id: `edit:${entry.id}`, title: '✏️ Edit instead' },
+  ]);
 }
 
 async function autoBill(ctx, name) {
@@ -433,36 +447,29 @@ async function sendExport(ctx, format, text = '') {
   if (/\b(?:logbook|trips?|travel|mileage)\b/i.test(rest)) {
     const range = currentTaxYear(ctx.user);
     const file = await buildLogbook(ctx.user, { ...range, label: `${taxYearOf(ctx.today)} tax year` });
-    return ctx.document({ ...file, caption: `🚗 ${file.count} trips` });
+    return ctx.document({ ...file, caption: `🚗 ${plural(file.count, 'trip')}` });
   }
   const period = periodOf(ctx, rest);
   if (!period) return false;
   const label = period.label === 'this month' ? formatDay(period.start).split(' ').slice(1).join(' ') : period.label;
   const file = await buildExport(ctx.user, format, { ...period, label });
-  return ctx.document({ ...file, caption: `📤 ${label}: ${file.count} entries${format === 'xlsx' ? '. The slips themselves are on your dashboard under Reports.' : ''}` });
+  return ctx.document({ ...file, caption: `📤 ${label}: ${file.count} ${file.count === 1 ? 'entry' : 'entries'}${format === 'xlsx' ? '. The slips themselves are on your dashboard under Reports.' : ''}` });
 }
 
 async function tax(ctx, text) {
-  const year = Number(text?.match(/20\d{2}/)?.[0]) || (/last|previous/i.test(text || '') ? taxYearOf(ctx.today) - 1 : taxYearOf(ctx.today));
-  const range = taxYearRange(year);
-  const [entries, book] = await Promise.all([
-    prisma.receipt.findMany({ where: { userId: ctx.user.id, date: { gte: range.start, lt: range.end }, type: 'expense', OR: [{ taxCategory: { not: null } }, { isBusiness: true }] } }),
-    logbook(ctx.user, range),
-  ]);
-  const business = entries.filter(e => e.isBusiness);
-  const sum = list => round2(list.reduce((n, e) => n + e.homeTotal, 0));
-  const vat = round2(business.reduce((n, e) => n + (e.tax || 0) * (e.fxRate || 1), 0));
-  const noSlip = entries.filter(e => !e.imageUrl).length;
-  const noInvoice = business.filter(e => e.homeTotal > FULL_INVOICE_ABOVE && !(e.vatNumber && e.invoiceNumber)).length;
-  const others = [...Map.groupBy(entries.filter(e => e.taxCategory && e.taxCategory !== 'business'), e => e.taxCategory)];
+  const year = Number(text?.match(/20\d{2}/)?.[0]) || taxYearOf(ctx.today) - (/last|previous/i.test(text || '') ? 1 : 0);
+  const t = await taxYearOverview(ctx.user, year);
   return ctx.reply([
     `🗂️ *${year} tax year* (1 March ${year - 1} to end February ${year})`,
     [
-      `💼 Business: *${money(ctx, sum(business))}* in ${business.length} expenses, VAT ${money(ctx, vat)}`,
-      ...others.map(([key, list]) => `🗂️ ${key.replace('-', ' ').replace(/^./, c => c.toUpperCase())}: ${money(ctx, sum(list))}`),
-      book.businessKm > 0 && `🚗 Travel: ${book.businessKm} km, worth ${formatMoney(book.claimValue)}`,
+      `💼 Business: *${money(ctx, t.business.total)}* in ${plural(t.business.count, 'expense')}, VAT ${money(ctx, t.business.vat)}`,
+      ...t.others.map(o => `🗂️ ${o.label}: ${money(ctx, o.total)}`),
+      t.travel.km > 0 && `🚗 Travel: ${t.travel.km} km, worth ${formatMoney(t.travel.value)}`,
     ].filter(Boolean).join('\n'),
-    [noSlip && `⚠️ ${noSlip} of these have no slip attached.`, noInvoice && `⚠️ ${noInvoice} above ${formatMoney(FULL_INVOICE_ABOVE, 'ZAR', { decimals: 0 })} lack a VAT or invoice number.`].filter(Boolean).join('\n'),
+    [
+      t.withoutSlip && `⚠️ ${t.withoutSlip} of these have no slip attached.`,
+      t.withoutInvoice && `⚠️ ${t.withoutInvoice} above ${formatMoney(t.fullInvoiceAbove, 'ZAR', { decimals: 0 })} lack a VAT or invoice number.`,
+    ].filter(Boolean).join('\n'),
     'Reply *for work* or *tax medical* to an expense to include it. SARS wants records kept for 5 years.',
   ].filter(Boolean).join('\n\n'), [{ id: `cmd:export tax year ${year}`, title: '📤 Excel' }, { id: `cmd:report tax year ${year}`, title: '📄 PDF' }]);
 }
@@ -483,7 +490,7 @@ async function newCategory(ctx, text) {
 async function dropCategory(ctx, name) {
   const removed = await removeCategory(ctx.user.id, name);
   return ctx.reply(removed
-    ? `🗑️ Removed ${categoryLabel(removed.key)}.${removed.moved ? ` ${removed.moved} expenses moved to Other.` : ''}`
+    ? `🗑️ Removed ${categoryLabel(removed.key)}.${removed.moved ? ` ${plural(removed.moved, 'expense')} moved to Other.` : ''}`
     : 'You can only remove categories you added yourself. Send *categories* to see them.');
 }
 
@@ -493,7 +500,7 @@ async function addRule(ctx, merchant, name) {
   const rule = await learnRule(ctx.user.id, findMerchant(merchant, { isName: true })?.name || merchant.charAt(0).toUpperCase() + merchant.slice(1), category);
   if (!rule) return false;
   const count = await applyRuleToPast(ctx.user.id, rule);
-  return ctx.reply(`🧠 Got it: *${rule.merchant}* is always ${categoryLabel(category)}.${count ? ` I moved ${count} older ones too.` : ''}`);
+  return ctx.reply(`🧠 Got it: *${rule.merchant}* is always ${categoryLabel(category)}.${count ? ` I also moved ${plural(count, 'older expense')}.` : ''}`);
 }
 
 async function showRules(ctx) {
@@ -724,7 +731,8 @@ const COMMANDS = [
     return ctx.reply('👍 Cancelled.');
   }],
 
-  [/^(?:stop|cancel|unsubscribe(?:\s+from)?|remove|delete)\s+(.+)$/i, (ctx, m) => stopBill(ctx, m[1])],
+  [/^(?:remove|delete)\s+(.+)$/i, (ctx, m) => deleteByName(ctx, m[1])],
+  [/^(?:stop|cancel|unsubscribe(?:\s+from)?)\s+(.+)$/i, async (ctx, m) => (await stopBill(ctx, m[1])) || ctx.reply(`I don't track a bill called "${m[1]}". Send *bills* to see them.`)],
 
   // A period by itself: "last week", "november", "today"
   [/^.{3,40}$/, (ctx, m) => {

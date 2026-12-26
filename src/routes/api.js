@@ -1,220 +1,434 @@
-import { Router } from 'express';
-import { deleteImage } from '../services/storage.js';
-import { requireAuth } from '../middleware/auth.js';
+// REST API behind the dashboard. Every route needs the person's own token.
+
+import express, { Router } from 'express';
 import prisma from '../db.js';
+import { requireAuth } from '../middleware/auth.js';
+import { settings } from '../config/settings.js';
+import { TAX_CATEGORIES } from '../config/tax.js';
+import { PAYMENT_METHODS } from '../bot/quickAdd.js';
+import { UserError } from '../utils/errors.js';
+import { decodeText } from '../utils/csv.js';
+import { addDays, addMonths, fromYmd, taxYearOf, toYmd, todayIn } from '../utils/dates.js';
+import { round2 } from '../utils/money.js';
+import { buildWhere, byDay, loadEntries, overview, priceHistory } from '../services/analytics.js';
+import { budgetStatus, removeBudget, setBudget } from '../services/budgets.js';
+import { addCategory, listCategories, removeCategory } from '../services/categories.js';
+import { addDebt, deleteDebt, openDebts, settleDebt, splitEntry } from '../services/debts.js';
+import {
+  changeCurrency, createEntry, deleteBatch, deleteEntry, ownEntry, resolveReview, updateEntry, visibleTo,
+} from '../services/expenses.js';
+import { buildPersonalData } from '../services/exporter.js';
+import { contribute, createGoal, deleteGoal, listGoals, updateGoal } from '../services/goals.js';
+import {
+  createHousehold, getHousehold, joinHousehold, leaveHousehold, memberName, removeMember, renameHousehold, renewCode,
+} from '../services/household.js';
+import { commitImport, previewCsv, previewTransactions } from '../services/importer.js';
+import { extractStatement } from '../services/gemini.js';
+import {
+  answerSuggestion, createRecurring, deleteRecurring, dueBetween, listRecurring, monthlyCost, ownRecurring,
+  skipRecurring, suggestRecurring, updateRecurring,
+} from '../services/recurring.js';
+import { applyRuleToPast, deleteRule, learnRule, listRules } from '../services/rules.js';
+import { SLIP_TYPES, processSlip } from '../services/slips.js';
+import { signedUrl } from '../services/storage.js';
+import { taxYearOverview } from '../services/tax.js';
+import { addTrip, deleteTrip, logbook, recordOdometer } from '../services/trips.js';
+import { checkDailyLimit, deleteUser, isAdmin, resetToken } from '../services/userService.js';
+import { createTicket } from './downloads.js';
+import { billJson, entryJson, readFilters, readPage, readPeriod, route } from './helpers.js';
 
 const router = Router();
+const upload = express.raw({ type: () => true, limit: '12mb' });
 
+router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 router.use(requireAuth);
 
-// GET /api/summary?period=month|year&month=&year=
-router.get('/summary', async (req, res) => {
-  try {
-    const now = new Date();
-    const period = req.query.period || 'month';
-    const month = parseInt(req.query.month) || now.getMonth() + 1;
-    const year = parseInt(req.query.year) || now.getFullYear();
+const today = req => todayIn(req.user.timezone);
 
-    let startDate, endDate;
+// ── The person ───────────────────────────────────────────────────────────────
 
-    if (period === 'year') {
-      startDate = new Date(year, 0, 1);
-      endDate = new Date(year, 11, 31, 23, 59, 59);
-    } else {
-      startDate = new Date(year, month - 1, 1);
-      endDate = new Date(year, month, 0, 23, 59, 59);
+async function profile(user) {
+  const [categories, household, review] = await Promise.all([
+    listCategories(user.id), getHousehold(user), prisma.receipt.count({ where: { userId: user.id, needsReview: true } }),
+  ]);
+  const { id, name, currency, timezone, monthlyIncome, summaries, reminders, createdAt } = user;
+  return {
+    user: { id, name, currency, timezone, monthlyIncome, summaries, reminders, createdAt, isAdmin: isAdmin(user) },
+    today: todayIn(timezone),
+    categories,
+    paymentMethods: PAYMENT_METHODS,
+    taxCategories: TAX_CATEGORIES,
+    household: household && householdJson(household, user),
+    review,
+    limits: { slipsPerDay: settings.receiptsPerDay },
+  };
+}
+
+const householdJson = (home, user) => ({
+  id: home.id, name: home.name, inviteCode: home.inviteCode, isOwner: home.ownerId === user.id,
+  members: home.members.map(m => ({ id: m.id, name: memberName(m), isYou: m.id === user.id, isOwner: m.id === home.ownerId })),
+});
+
+router.get('/me', route(req => profile(req.user)));
+
+router.patch('/me', route(async req => {
+  const { name, monthlyIncome, timezone, summaries, reminders, currency } = req.body || {};
+  const data = {};
+  if (name !== undefined) data.name = String(name || '').trim().slice(0, 80) || null;
+  if (monthlyIncome !== undefined) {
+    data.monthlyIncome = monthlyIncome === null || monthlyIncome === '' ? null : Number(monthlyIncome);
+    if (data.monthlyIncome !== null && !(data.monthlyIncome >= 0 && data.monthlyIncome < 100_000_000)) throw new UserError('Please enter a valid income.');
+  }
+  if (timezone !== undefined) {
+    try { new Intl.DateTimeFormat('en', { timeZone: timezone }); } catch { throw new UserError('That time zone is not known.'); }
+    data.timezone = String(timezone);
+  }
+  if (summaries !== undefined) data.summaries = Boolean(summaries);
+  if (reminders !== undefined) data.reminders = Boolean(reminders);
+  let user = req.user;
+  if (currency !== undefined) user = await changeCurrency(user, currency);
+  if (Object.keys(data).length) user = await prisma.user.update({ where: { id: user.id }, data });
+  return profile(user);
+}));
+
+router.post('/me/reset-token', route(async req => ({ token: (await resetToken(req.user)).dashboardToken })));
+
+router.delete('/me', route(async req => {
+  if (req.body?.confirm !== 'delete') throw new UserError('Please confirm that everything should be erased.');
+  await deleteUser(req.user);
+}));
+
+router.get('/me/data', route(async (req, res) => {
+  res.set('Content-Disposition', 'attachment; filename="my-expense-data.json"');
+  return buildPersonalData(req.user);
+}));
+
+// ── Overview ─────────────────────────────────────────────────────────────────
+
+router.get('/overview', route(async req => {
+  const period = readPeriod(req.query, req.user);
+  const { start, end, ...rest } = period;
+  const view = req.query.view === 'me' ? 'me' : 'all';
+  return {
+    period: { ...rest, from: toYmd(start), to: addDays(toYmd(end), -1) },
+    ...await overview(req.user, { period, view, today: today(req) }),
+  };
+}));
+
+/** Spending per day over the past year, for the calendar. */
+router.get('/calendar', route(async req => {
+  const last = addDays(today(req), 1);
+  const first = addMonths(today(req), -12);
+  const entries = await loadEntries(req.user, { start: fromYmd(first), end: fromYmd(last), view: req.query.view, type: 'expense' });
+  return { from: first, to: today(req), days: byDay(entries) };
+}));
+
+router.get('/prices', route(async req => {
+  const item = String(req.query.item || '').trim();
+  if (item.length < 2) throw new UserError('Please type at least two letters.');
+  return { item, prices: await priceHistory(req.user, item) };
+}));
+
+router.get('/tax', route(async req => {
+  const year = Number(req.query.year) || taxYearOf(today(req));
+  const { start, end, ...rest } = await taxYearOverview(req.user, year);
+  return { ...rest, from: toYmd(start), to: addDays(toYmd(end), -1) };
+}));
+
+// ── Entries ──────────────────────────────────────────────────────────────────
+
+const SORTS = {
+  newest: [{ date: 'desc' }, { createdAt: 'desc' }],
+  oldest: [{ date: 'asc' }, { createdAt: 'asc' }],
+  highest: [{ homeTotal: 'desc' }, { date: 'desc' }],
+  lowest: [{ homeTotal: 'asc' }, { date: 'desc' }],
+  merchant: [{ merchant: 'asc' }, { date: 'desc' }],
+  added: [{ createdAt: 'desc' }],
+};
+
+router.get('/receipts', route(async req => {
+  const { page, limit, skip } = readPage(req.query);
+  const where = buildWhere(req.user, readFilters(req.query, req.user));
+  const [entries, groups] = await Promise.all([
+    prisma.receipt.findMany({ where, orderBy: SORTS[req.query.sort] || SORTS.newest, skip, take: limit }),
+    prisma.receipt.groupBy({ by: ['type'], where, _sum: { homeTotal: true }, _count: true }),
+  ]);
+  const group = type => groups.find(g => g.type === type);
+  const total = groups.reduce((n, g) => n + g._count, 0);
+  return {
+    entries: entries.map(e => entryJson(e, req.user)),
+    page, limit, total, pages: Math.max(1, Math.ceil(total / limit)),
+    spent: round2(group('expense')?._sum.homeTotal || 0),
+    received: round2(group('income')?._sum.homeTotal || 0),
+  };
+}));
+
+/** What the filters can offer: tags and payment methods in use. */
+router.get('/filters', route(async req => {
+  const where = visibleTo(req.user);
+  const [tagged, payments] = await Promise.all([
+    prisma.receipt.findMany({ where: { AND: [where, { NOT: { tags: { isEmpty: true } } }] }, select: { tags: true }, take: 5000 }),
+    prisma.receipt.groupBy({ by: ['paymentMethod'], where, _count: true }),
+  ]);
+  const counts = new Map();
+  for (const tag of tagged.flatMap(t => t.tags)) counts.set(tag, (counts.get(tag) || 0) + 1);
+  return {
+    tags: [...counts].sort((a, b) => b[1] - a[1]).slice(0, 50).map(([tag]) => tag),
+    paymentMethods: payments.filter(p => p.paymentMethod).sort((a, b) => b._count - a._count).map(p => p.paymentMethod),
+  };
+}));
+
+const outcome = (req, { entry, duplicate, bill, alerts, learned }) => ({
+  entry: entryJson(entry, req.user),
+  alerts: (alerts || []).map(text => text.replace(/\*/g, '')), // written for WhatsApp, where * is bold
+  ...(duplicate && { duplicate: entryJson(duplicate.entry, req.user) }),
+  ...(bill && { bill: billJson(bill) }),
+  ...(learned && { learned }),
+});
+
+// The dashboard names the category itself, so a learned rule must not overrule it.
+const fromForm = body => ({ ...body, categoryIsExplicit: Boolean(body?.category) });
+
+router.post('/receipts', route(async (req, res) => {
+  const { filePath, fileHash, fileType, rawJson, isUnread, recurringId, ...input } = req.body || {};
+  if (!input.merchant) throw new UserError('Please enter a shop or description.');
+  const result = await createEntry(req.user, fromForm(input), { source: 'web', today: today(req), findDuplicates: req.query.check === 'true' });
+  res.status(201);
+  return outcome(req, result);
+}));
+
+router.post('/receipts/upload', upload, route(async (req, res) => {
+  const mimeType = (req.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (!SLIP_TYPES.has(mimeType)) throw new UserError('Please choose a photo or a PDF.', { status: 415 });
+  if (!Buffer.isBuffer(req.body) || !req.body.length) throw new UserError('That file is empty.');
+  const { allowed, limit } = await checkDailyLimit(req.user, 'slip');
+  if (!allowed) throw new UserError(`You can upload up to ${limit} slips a day. Please try again tomorrow.`, { status: 429 });
+  const result = await processSlip(req.user, {
+    buffer: req.body, mimeType, source: mimeType === 'application/pdf' ? 'pdf' : 'photo', today: today(req),
+  }).catch(err => {
+    if (err.code === 'NOT_A_RECEIPT') throw new UserError("That doesn't look like a slip or invoice.", { status: 422, code: err.code });
+    throw err;
+  });
+  if (result.kind === 'statement') return { kind: 'statement', preview: result.preview };
+  res.status(result.kind === 'same-file' ? 200 : 201);
+  return { kind: result.kind, reason: result.reason, ...outcome(req, result) };
+}));
+
+router.post('/receipts/bulk', route(async req => {
+  const { ids, action, patch } = req.body || {};
+  if (!Array.isArray(ids) || !ids.length || ids.length > 500) throw new UserError('Please choose up to 500 entries.');
+  let changed = 0;
+  for (const id of ids) {
+    try {
+      if (action === 'delete') await deleteEntry(req.user, id);
+      else if (action === 'reviewed') await resolveReview(req.user, id, 'ok');
+      else {
+        const { category, paymentMethod, isBusiness, taxCategory, isPrivate, addTags, date } = patch || {};
+        await updateEntry(req.user, id, { category, paymentMethod, isBusiness, taxCategory, isPrivate, addTags, date }, { learn: false, today: today(req) });
+      }
+      changed++;
+    } catch (err) {
+      if (err.code !== 'NOT_FOUND') throw err; // someone else's entry in a shared list
     }
-
-    const receipts = await prisma.receipt.findMany({
-      where: { userId: req.user.id, date: { gte: startDate, lte: endDate } },
-      include: { items: true },
-      orderBy: { date: 'desc' },
-    });
-
-    const totalSpent = receipts.reduce((sum, r) => sum + r.total, 0);
-
-    const byCategory = receipts.reduce((acc, r) => {
-      acc[r.category] = (acc[r.category] || 0) + r.total;
-      return acc;
-    }, {});
-
-    const byMonth = receipts.reduce((acc, r) => {
-      const d = new Date(r.date);
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      acc[key] = (acc[key] || 0) + r.total;
-      return acc;
-    }, {});
-
-    // Last 6 months for trend chart
-    const monthlyTrend = [];
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      monthlyTrend.push({ month: key, amount: byMonth[key] || 0 });
-    }
-
-    res.json({
-      totalSpent,
-      receiptCount: receipts.length,
-      averagePerReceipt: receipts.length > 0 ? totalSpent / receipts.length : 0,
-      byCategory,
-      byMonth,
-      monthlyTrend,
-      recentReceipts: receipts.slice(0, 5),
-      period,
-      month,
-      year,
-    });
-  } catch (err) {
-    console.error('[API] /summary error:', err);
-    res.status(500).json({ error: 'Failed to fetch summary' });
   }
-});
+  return { changed };
+}));
 
-// POST /api/receipts — Manual expense entry from dashboard
-router.post('/receipts', async (req, res) => {
-  try {
-    const { merchant, total, category, paymentMethod, date } = req.body;
+router.get('/receipts/:id', route(async req => {
+  const entry = await prisma.receipt.findFirst({
+    where: { AND: [{ id: req.params.id }, visibleTo(req.user)] }, include: { items: true, debts: true },
+  });
+  if (!entry) throw new UserError('That expense was not found.', { status: 404 });
+  if (entry.userId !== req.user.id) entry.debts = [];
+  const original = entry.duplicateOfId
+    ? await prisma.receipt.findFirst({ where: { AND: [{ id: entry.duplicateOfId }, visibleTo(req.user)] } })
+    : null;
+  return { ...entryJson(entry, req.user), ...(original && { duplicateOf: entryJson(original, req.user) }) };
+}));
 
-    if (!merchant || !total || !category) {
-      return res.status(400).json({ error: 'merchant, total, and category are required' });
-    }
+router.patch('/receipts/:id', route(async req => {
+  const { learn, ...patch } = req.body || {};
+  return outcome(req, await updateEntry(req.user, req.params.id, patch, { learn: learn !== false, today: today(req) }));
+}));
 
-    const receipt = await prisma.receipt.create({
-      data: {
-        merchant,
-        total: Number(total),
-        category,
-        paymentMethod: paymentMethod || null,
-        currency: 'ZAR',
-        date: date ? new Date(date) : new Date(),
-        userId: req.user.id,
-      },
-    });
+router.delete('/receipts/:id', route(async req => { await deleteEntry(req.user, req.params.id); }));
 
-    res.status(201).json(receipt);
-  } catch (err) {
-    console.error('[API] POST /receipts error:', err);
-    res.status(500).json({ error: 'Failed to create receipt' });
+/** A link to the slip that works for ten minutes. */
+router.get('/receipts/:id/file', route(async req => {
+  const entry = await prisma.receipt.findFirst({ where: { AND: [{ id: req.params.id }, visibleTo(req.user)] }, select: { imageUrl: true, fileType: true } });
+  const url = entry?.imageUrl ? await signedUrl(entry.imageUrl) : null;
+  if (!url) throw new UserError('There is no slip stored for this one.', { status: 404 });
+  return { url, type: entry.fileType || (/\.pdf(?:$|\?)/i.test(entry.imageUrl) ? 'application/pdf' : 'image/jpeg') };
+}));
+
+router.post('/receipts/:id/resolve', route(async req => {
+  const { action } = req.body || {};
+  if (!['ok', 'keep', 'delete'].includes(action)) throw new UserError('Please choose what to do with it.');
+  const entry = await resolveReview(req.user, req.params.id, action);
+  return { entry: entry && entryJson(entry, req.user) };
+}));
+
+router.post('/receipts/:id/split', route(async req => {
+  const entry = await ownEntry(req.user, req.params.id);
+  const people = (Array.isArray(req.body?.people) ? req.body.people : []).map(p => String(p)).slice(0, 20);
+  return splitEntry(req.user, entry, people, req.body?.ways ? Number(req.body.ways) : undefined);
+}));
+
+router.delete('/batches/:id', route(async req => ({ removed: (await deleteBatch(req.user, req.params.id)).length })));
+
+// ── Budgets ──────────────────────────────────────────────────────────────────
+
+router.get('/budgets', route(async req => {
+  const { month } = readPeriod({ month: req.query.month }, req.user);
+  return { month, budgets: await budgetStatus(req.user, today(req), month) };
+}));
+router.put('/budgets', route(async req => {
+  const { category, amount, rollover, shared } = req.body || {};
+  const saved = await setBudget(req.user, { category, amount, rollover, shared });
+  return (await budgetStatus(req.user, today(req))).find(b => b.id === saved.id);
+}));
+router.delete('/budgets/:id', route(async req => { await removeBudget(req.user, req.params.id); }));
+
+// ── Bills ────────────────────────────────────────────────────────────────────
+
+router.get('/bills', route(async req => {
+  const now = today(req);
+  const [bills, suggestions] = await Promise.all([listRecurring(req.user, { includeInactive: true }), suggestRecurring(req.user, now)]);
+  const active = bills.filter(b => b.active);
+  const out = active.filter(b => b.type === 'expense');
+  return {
+    bills: bills.map(b => ({ ...billJson(b), perMonth: monthlyCost(b), overdue: b.active && toYmd(b.nextDue) < now })),
+    perMonth: round2(out.reduce((n, b) => n + monthlyCost(b), 0)),
+    upcoming: dueBetween(active, now, addDays(now, 62)).map(({ bill, date, overdue }) => ({
+      id: bill.id, merchant: bill.merchant, amount: bill.amount, currency: bill.currency, type: bill.type, category: bill.category, date, overdue,
+    })),
+    suggestions: suggestions.map(({ entryIds, lastPaidAt, ...s }) => s),
+  };
+}));
+router.post('/bills', route(async (req, res) => { res.status(201); return billJson(await createRecurring(req.user, req.body || {})); }));
+router.post('/bills/suggestions', route(async req => {
+  const bill = await answerSuggestion(req.user, String(req.body?.key || ''), Boolean(req.body?.accept), today(req));
+  if (!bill) throw new UserError('That suggestion is already sorted.', { status: 404 });
+  return billJson(bill);
+}));
+router.patch('/bills/:id', route(async req => billJson(await updateRecurring(req.user, req.params.id, req.body || {}))));
+router.delete('/bills/:id', route(async req => { await deleteRecurring(req.user, req.params.id); }));
+router.post('/bills/:id/skip', route(async req => billJson(await skipRecurring(req.user, req.params.id))));
+router.post('/bills/:id/pay', route(async req => {
+  const bill = await ownRecurring(req.user, req.params.id);
+  const { amount, date } = req.body || {};
+  return outcome(req, await createEntry(req.user, {
+    type: bill.type, amount: amount ?? bill.amount, currency: bill.currency, merchant: bill.merchant,
+    category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date,
+  }, { source: 'web', today: today(req) }));
+}));
+
+// ── Goals, debts, travel ─────────────────────────────────────────────────────
+
+const goalJson = goal => ({ ...goal, deadline: goal.deadline ? toYmd(goal.deadline) : null });
+const oneGoal = async (req, id) => goalJson((await listGoals(req.user, today(req))).find(g => g.id === id));
+
+router.get('/goals', route(async req => ({ goals: (await listGoals(req.user, today(req))).map(goalJson) })));
+router.post('/goals', route(async (req, res) => { res.status(201); return oneGoal(req, (await createGoal(req.user, req.body || {})).id); }));
+router.patch('/goals/:id', route(async req => oneGoal(req, (await updateGoal(req.user, req.params.id, req.body || {})).id)));
+router.delete('/goals/:id', route(async req => { await deleteGoal(req.user, req.params.id); }));
+router.post('/goals/:id/entries', route(async req => {
+  const { justCompleted, id } = await contribute(req.user, req.params.id, req.body?.amount);
+  return { ...await oneGoal(req, id), justCompleted };
+}));
+
+router.get('/debts', route(async req => ({
+  people: (await openDebts(req.user)).map(p => ({
+    person: p.person, amount: p.amount,
+    entries: p.entries.map(({ id, amount, note, receiptId, createdAt }) => ({ id, amount, note, receiptId, date: toYmd(createdAt) })),
+  })),
+})));
+router.post('/debts', route(async (req, res) => { res.status(201); return addDebt(req.user, req.body || {}); }));
+router.post('/debts/settle', route(req => settleDebt(req.user, req.body?.person, req.body?.amount)));
+router.delete('/debts/:id', route(async req => { await deleteDebt(req.user, req.params.id); }));
+
+router.get('/trips', route(async req => {
+  const year = Number(req.query.year) || taxYearOf(today(req));
+  const { start, end, ...period } = readPeriod({ taxyear: year }, req.user);
+  const book = await logbook(req.user, { start, end });
+  const reading = r => r && { ...r, date: toYmd(r.date) };
+  return {
+    year, ...period, ...book,
+    trips: book.trips.map(t => ({ ...t, date: toYmd(t.date) })).reverse(),
+    readings: book.readings.map(reading), opening: reading(book.opening), closing: reading(book.closing),
+  };
+}));
+router.post('/trips', route(async (req, res) => { res.status(201); return addTrip(req.user, req.body || {}); }));
+router.delete('/trips/:id', route(async req => { await deleteTrip(req.user, req.params.id); }));
+router.post('/odometer', route(req => recordOdometer(req.user, req.body?.reading, req.body?.date || undefined)));
+
+// ── Categories and rules ─────────────────────────────────────────────────────
+
+router.get('/categories', route(async req => ({ categories: await listCategories(req.user.id) })));
+router.post('/categories', route(async (req, res) => {
+  await addCategory(req.user.id, req.body?.name, { emoji: String(req.body?.emoji || '').slice(0, 16) || undefined, color: req.body?.color });
+  res.status(201);
+  return { categories: await listCategories(req.user.id) };
+}));
+router.delete('/categories/:key', route(async req => {
+  const removed = await removeCategory(req.user.id, req.params.key, String(req.query.moveTo || 'other'));
+  if (!removed) throw new UserError('That category was not found.', { status: 404 });
+  return { ...removed, categories: await listCategories(req.user.id) };
+}));
+
+router.get('/rules', route(async req => ({ rules: await listRules(req.user.id) })));
+router.post('/rules', route(async (req, res) => {
+  const { merchant, category, isBusiness, applyToPast } = req.body || {};
+  if (!(await listCategories(req.user.id)).some(c => c.key === category && c.type === 'expense')) throw new UserError('Please choose a spending category.');
+  const rule = await learnRule(req.user.id, String(merchant || '').trim().slice(0, 120), category, { isBusiness });
+  if (!rule) throw new UserError('Please enter the name of a shop.');
+  res.status(201);
+  return { rule, changed: applyToPast ? await applyRuleToPast(req.user.id, rule) : 0 };
+}));
+router.delete('/rules/:id', route(async req => { await deleteRule(req.user.id, req.params.id); }));
+
+// ── Household ────────────────────────────────────────────────────────────────
+
+const currentHousehold = async req => {
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+  const home = await getHousehold(user);
+  return { household: home && householdJson(home, user) };
+};
+router.get('/household', route(currentHousehold));
+router.post('/household', route(async (req, res) => { await createHousehold(req.user, req.body?.name); res.status(201); return currentHousehold(req); }));
+router.patch('/household', route(async req => { await renameHousehold(req.user, req.body?.name); return currentHousehold(req); }));
+router.post('/household/join', route(async req => { await joinHousehold(req.user, req.body?.code); return currentHousehold(req); }));
+router.post('/household/leave', route(async req => { await leaveHousehold(req.user); return currentHousehold(req); }));
+router.post('/household/code', route(async req => { await renewCode(req.user); return currentHousehold(req); }));
+router.delete('/household/members/:id', route(async req => { await removeMember(req.user, req.params.id); return currentHousehold(req); }));
+
+// ── Import and export ────────────────────────────────────────────────────────
+
+router.post('/import/preview', upload, route(async req => {
+  if (!Buffer.isBuffer(req.body) || !req.body.length) throw new UserError('That file is empty.');
+  const type = (req.get('content-type') || '').split(';')[0].trim();
+  if (type === 'application/pdf') {
+    const { allowed, limit } = await checkDailyLimit(req.user, 'slip');
+    if (!allowed) throw new UserError(`You can upload up to ${limit} documents a day. Please try again tomorrow.`, { status: 429 });
+    const { transactions } = await extractStatement({ base64: req.body.toString('base64'), mimeType: type, today: today(req) });
+    return previewTransactions(req.user, transactions);
   }
-});
+  const flip = req.query.flip === undefined ? undefined : req.query.flip === 'true';
+  return previewCsv(req.user, decodeText(req.body), { flipSigns: flip });
+}));
+router.post('/import/commit', route(async (req, res) => {
+  res.status(201);
+  return commitImport(req.user, req.body?.rows, { isPrivate: Boolean(req.body?.isPrivate) });
+}));
 
-// GET /api/receipts?page=1&limit=20&category=&search=&sort=date
-router.get('/receipts', async (req, res) => {
-  try {
-    const page = Math.max(1, parseInt(req.query.page) || 1);
-    const limit = Math.min(100, parseInt(req.query.limit) || 20);
-    const { category, search, sort = 'date' } = req.query;
-
-    const where = { userId: req.user.id };
-    if (category) where.category = category;
-    if (search) {
-      where.OR = [
-        { merchant: { contains: search } },
-        { items: { some: { name: { contains: search } } } },
-      ];
-    }
-
-    const validSorts = { date: 'date', total: 'total', merchant: 'merchant', createdAt: 'createdAt' };
-    const orderBy = { [validSorts[sort] || 'date']: 'desc' };
-
-    const [receipts, total] = await Promise.all([
-      prisma.receipt.findMany({
-        where,
-        include: { items: true },
-        orderBy,
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-      prisma.receipt.count({ where }),
-    ]);
-
-    res.json({ receipts, total, page, pages: Math.ceil(total / limit) });
-  } catch (err) {
-    console.error('[API] /receipts error:', err);
-    res.status(500).json({ error: 'Failed to fetch receipts' });
-  }
-});
-
-// GET /api/receipts/:id
-router.get('/receipts/:id', async (req, res) => {
-  try {
-    const receipt = await prisma.receipt.findFirst({
-      where: { id: req.params.id, userId: req.user.id },
-      include: { items: true },
-    });
-    if (!receipt) return res.status(404).json({ error: 'Receipt not found' });
-    res.json(receipt);
-  } catch (err) {
-    res.status(500).json({ error: 'Failed to fetch receipt' });
-  }
-});
-
-// PUT /api/receipts/:id
-router.put('/receipts/:id', async (req, res) => {
-  try {
-    const { merchant, total, date, category, paymentMethod, tax, tip } = req.body;
-    const data = {};
-    if (merchant !== undefined) data.merchant = merchant;
-    if (total !== undefined) data.total = Number(total);
-    if (date !== undefined) data.date = new Date(date);
-    if (category !== undefined) data.category = category;
-    if (paymentMethod !== undefined) data.paymentMethod = paymentMethod;
-    if (tax !== undefined) data.tax = Number(tax);
-    if (tip !== undefined) data.tip = Number(tip);
-
-    // Verify ownership
-    const existing = await prisma.receipt.findFirst({ where: { id: req.params.id, userId: req.user.id } });
-    if (!existing) return res.status(404).json({ error: 'Receipt not found' });
-
-    const receipt = await prisma.receipt.update({
-      where: { id: req.params.id },
-      data,
-      include: { items: true },
-    });
-    res.json(receipt);
-  } catch (err) {
-    console.error('[API] PUT /receipts error:', err);
-    res.status(500).json({ error: 'Failed to update receipt' });
-  }
-});
-
-// DELETE /api/receipts/:id
-router.delete('/receipts/:id', async (req, res) => {
-  try {
-    const receipt = await prisma.receipt.findFirst({ where: { id: req.params.id, userId: req.user.id } });
-    if (!receipt) return res.status(404).json({ error: 'Receipt not found' });
-
-    // Delete associated image from Supabase Storage
-    if (receipt.imageUrl) await deleteImage(receipt.imageUrl);
-
-    await prisma.receipt.delete({ where: { id: req.params.id } });
-    res.json({ success: true });
-  } catch (err) {
-    console.error('[API] DELETE /receipts error:', err);
-    res.status(500).json({ error: 'Failed to delete receipt' });
-  }
-});
-
-// GET /api/categories
-router.get('/categories', async (req, res) => {
-  try {
-    const receipts = await prisma.receipt.findMany({
-      where: { userId: req.user.id },
-      select: { category: true, total: true },
-    });
-
-    const categories = receipts.reduce((acc, r) => {
-      if (!acc[r.category]) acc[r.category] = { count: 0, total: 0 };
-      acc[r.category].count++;
-      acc[r.category].total += r.total;
-      return acc;
-    }, {});
-
-    res.json(categories);
-  } catch (err) {
-    res.status(500).json({ error: 'Failed to fetch categories' });
-  }
-});
+/** Prepare a download. The address works once, for a minute, and holds no token. */
+router.post('/exports', route(async (req, res) => {
+  const { format, what, ...query } = req.body || {};
+  if (!['xlsx', 'csv', 'pdf', 'zip'].includes(format)) throw new UserError('Please choose a file type.');
+  const period = readPeriod(query, req.user);
+  const filters = readFilters({ ...query, from: undefined, to: undefined, month: undefined, year: undefined, taxyear: undefined, week: undefined }, req.user);
+  res.status(201);
+  return { url: createTicket({ user: req.user, format, what: what === 'logbook' ? 'logbook' : 'entries', period, filters }) };
+}));
 
 export default router;

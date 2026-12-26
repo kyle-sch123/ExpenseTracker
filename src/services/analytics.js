@@ -9,6 +9,7 @@ import {
 import { categoryLabel } from '../config/categories.js';
 import { findMerchant, merchantKey } from '../config/merchants.js';
 import { visibleTo } from './expenses.js';
+import { getHousehold, memberName } from './household.js';
 import { dueBetween, listRecurring } from './recurring.js';
 import { budgetStatus } from './budgets.js';
 
@@ -120,9 +121,8 @@ export function previousPeriod({ start, end }, kind, today) {
   if (kind === 'month') {
     const previousStart = addMonths(startYmd, -1);
     const running = today >= startYmd && today < endYmd;
-    const days = running ? Number(today.slice(8)) : Infinity;
-    const stop = addDays(previousStart, days);
-    return { start: fromYmd(previousStart), end: fromYmd(stop < startYmd ? stop : startYmd), partial: running };
+    const sameDays = addDays(previousStart, Number(today.slice(8)));
+    return { start: fromYmd(previousStart), end: fromYmd(running && sameDays < startYmd ? sameDays : startYmd), partial: running };
   }
   if (kind === 'year' || kind === 'taxyear') {
     const running = today >= startYmd && today < endYmd;
@@ -209,7 +209,8 @@ export async function insights(user, { today, view }) {
     if (down) notes.push({ kind: 'down', text: `${down.label} is ${money(-down.difference)} below your usual. Nice.` });
   }
 
-  const biggest = [...current].sort((a, b) => b.homeTotal - a.homeTotal)[0];
+  // Rent is the biggest every month, so bills are left out here.
+  const biggest = current.filter(e => !e.recurringId).sort((a, b) => b.homeTotal - a.homeTotal)[0];
   const spent = sum(current);
   if (biggest && spent > 0 && current.length >= 5) {
     notes.push({
@@ -221,7 +222,7 @@ export async function insights(user, { today, view }) {
   const [top] = byMerchant(current).filter(m => m.count >= 3).sort((a, b) => b.count - a.count);
   if (top) notes.push({ kind: 'frequent', text: `You went to ${top.label} ${top.count} times, ${money(top.total / top.count)} on average.` });
 
-  if (day >= 7) {
+  if (day >= 7 && monthsWithData >= 1) {
     const daysWithSpending = new Set(current.map(e => toYmd(e.date))).size;
     const free = day - daysWithSpending;
     if (free >= 3 && current.length) notes.push({ kind: 'free-days', text: `${free} days without spending so far this month.` });
@@ -260,13 +261,15 @@ export async function overview(user, { period, view, today }) {
   const thisMonth = today.slice(0, 7);
   const month = kind === 'month' ? toYmd(start).slice(0, 7) : thisMonth;
   const isCurrentMonth = kind === 'month' && month === thisMonth;
-  const [entries, before, trend, bills, budgets] = await Promise.all([
+  const [entries, before, trend, bills, budgets, household] = await Promise.all([
     loadEntries(user, { start, end, view }),
     loadEntries(user, { start: previous.start, end: previous.end, view }),
     monthlyTrend(user, { months: 6, endMonth: month, view }),
     listRecurring(user),
     budgetStatus(user, today, month),
+    view === 'me' ? null : getHousehold(user),
   ]);
+  const nameOf = id => household.members.find(m => m.id === id);
   const previousByCategory = new Map(byCategory(before).map(c => [c.key, c.total]));
   return {
     totals: totals(entries),
@@ -274,7 +277,7 @@ export async function overview(user, { period, view, today }) {
     byCategory: byCategory(entries).map(c => ({ ...c, previous: previousByCategory.get(c.key) || 0 })),
     byMerchant: byMerchant(entries).slice(0, 8),
     byPayment: byPayment(entries),
-    byMember: user.householdId && view !== 'me' ? groupTotals(spending(entries), e => e.userId) : [],
+    byMember: household ? groupTotals(spending(entries), e => e.userId, id => memberName(nameOf(id))) : [],
     days: byDay(entries),
     previousDays: kind === 'month' ? byDay(before) : {},
     trend,

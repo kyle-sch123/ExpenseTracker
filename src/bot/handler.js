@@ -1,0 +1,162 @@
+// Works out what one incoming WhatsApp message wants, and answers it.
+//
+// The cheap and certain readings come first: an open question, a command, a
+// correction, a typed expense. Only what none of them understands goes to AI.
+
+import { settings } from '../config/settings.js';
+import { decodeText } from '../utils/csv.js';
+import { UserError } from '../utils/errors.js';
+import { interpretText, interpretVoice } from '../services/gemini.js';
+import { previewCsv } from '../services/importer.js';
+import { answerQuestion, parseQuestion, queryFromAi } from '../services/questions.js';
+import { SLIP_TYPES, processSlip } from '../services/slips.js';
+import { checkDailyLimit, isAdmin } from '../services/userService.js';
+import { downloadMedia } from '../services/whatsapp.js';
+import { runAdminCommand } from './admin.js';
+import { runCommand } from './commands.js';
+import { createContext } from './context.js';
+import { isUndo } from './corrections.js';
+import { askWhatFor, replyWithSlip, saveEntries, tryCorrection } from './entries.js';
+import { continueFlow, handleAction, offerImport } from './flows.js';
+import { looksLikeQuestion, parseQuickAdd } from './quickAdd.js';
+
+const HINT = "🤔 I didn't get that. Tell me what you spent (*coffee 45*), send a slip, or ask *how much on groceries this month?*\n\nSend *help* to see everything.";
+const NUMBER_WORDS = /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|honderd|duisend|vyftig|twintig|tien)\b/i;
+
+/** Answer one message from an active user. Never throws. */
+export async function handleMessage(user, message) {
+  const ctx = await createContext(user, message);
+  try {
+    await respond(ctx, message);
+  } catch (err) {
+    if (!(err instanceof UserError)) console.error(`[Bot] ${message.type} message failed:`, err);
+    await ctx.reply(explain(err)).catch(e => console.error('[Bot] Could not send the error reply:', e.message));
+  }
+  await ctx.finish();
+}
+
+function explain(err) {
+  if (err instanceof UserError) return `⚠️ ${err.message}`;
+  switch (err.code) {
+    case 'NOT_A_RECEIPT': return "🤔 That doesn't look like a slip or invoice. Send a photo that shows the whole slip, or type it, like *lunch 120*.";
+    case 'TOO_LARGE': return '📦 That file is too big for me. The limit is 20 MB.';
+    case 'QUOTA_EXCEEDED':
+    case 'NOT_CONFIGURED':
+    case 'AI_ERROR': return "⏳ I can't read that right now. Short messages like *coffee 45* always work, or try again later.";
+    default: return '❌ Something went wrong on my side. Please try again in a minute.';
+  }
+}
+
+async function respond(ctx, message) {
+  switch (message.type) {
+    case 'text': return handleText(ctx, message.text?.body);
+    case 'button': return handleText(ctx, message.button?.text);
+    case 'interactive': {
+      const choice = message.interactive?.button_reply || message.interactive?.list_reply;
+      if (choice && !(await handleAction(ctx, choice.id))) await ctx.reply(HINT);
+      return;
+    }
+    case 'image': return handleSlip(ctx, message.image, 'photo');
+    case 'document': return handleDocument(ctx, message.document);
+    case 'audio': return handleVoice(ctx, message.audio);
+    case 'reaction':
+    case 'sticker':
+    case 'system': return; // nothing to answer
+    default: await ctx.reply('🙈 I can read text, photos of slips, PDFs, bank statements (CSV) and voice notes.');
+  }
+}
+
+/**
+ * @param {Object} [heard] - what Gemini made of a voice note; its transcript is the text
+ */
+async function handleText(ctx, input, heard) {
+  const text = String(input || '').trim();
+  const { user } = ctx;
+  if (!text) return;
+  if (await continueFlow(ctx, text)) return;
+  if (!heard && isAdmin(user) && await runAdminCommand(ctx, text)) return;
+  // Someone who replies to a message, or says "undo", means an earlier expense.
+  if ((ctx.replyTo || isUndo(text)) && await tryCorrection(ctx, text)) return;
+  if (await runCommand(ctx, text)) return;
+  if (await tryCorrection(ctx, text)) return;
+
+  if (heard && await useInterpretation(ctx, heard, 'voice')) return;
+  const entries = parseQuickAdd(text, ctx);
+  if (entries) {
+    if (entries.length === 1 && !entries[0].merchant) await askWhatFor(ctx, entries[0]);
+    else await saveEntries(ctx, entries, { source: heard ? 'voice' : 'text' });
+    return;
+  }
+  const query = parseQuestion(text, ctx);
+  if (query) { await ctx.reply(await answerQuestion(user, query, ctx)); return; }
+
+  const worthAsking = /\d/.test(text) || looksLikeQuestion(text) || NUMBER_WORDS.test(text) || text.split(/\s+/).length >= 5;
+  if (!heard && worthAsking) {
+    const { allowed } = await checkDailyLimit(user, 'message');
+    if (allowed) {
+      ctx.typing();
+      const read = await interpretText(text, { today: ctx.today, currency: user.currency, custom: ctx.custom });
+      if (await useInterpretation(ctx, read, 'text')) return;
+    }
+  }
+  await ctx.reply(HINT);
+}
+
+/** Act on what Gemini understood. Returns false when that was nothing. */
+async function useInterpretation(ctx, read, source) {
+  const entries = read.entries.filter(e => Number.isFinite(Number(e.amount)) && Number(e.amount) !== 0);
+  if (entries.length) {
+    await saveEntries(ctx, entries.map(({ payment_method: paymentMethod, ...e }) => ({
+      ...e, merchant: e.merchant || e.note, paymentMethod, date: e.date && e.date <= ctx.today ? e.date : ctx.today,
+    })), { source });
+    return true;
+  }
+  if (read.query?.metric === 'left') return runCommand(ctx, 'left');
+  const query = queryFromAi(read.query, ctx);
+  if (!query) return false;
+  await ctx.reply(await answerQuestion(ctx.user, query, ctx));
+  return true;
+}
+
+async function handleSlip(ctx, media, source) {
+  const { allowed, limit } = await checkDailyLimit(ctx.user, 'slip');
+  if (!allowed) { await ctx.reply(`📷 That's ${limit} slips today, which is the most I can read in a day. Please send the rest tomorrow, or type them.`); return; }
+  ctx.typing();
+  const file = await downloadMedia(media.id);
+  const result = await processSlip(ctx.user, { ...file, caption: media.caption?.trim(), source, today: ctx.today });
+  if (result.kind === 'statement') await offerImport(ctx, result.preview);
+  else await replyWithSlip(ctx, result);
+}
+
+async function handleDocument(ctx, doc) {
+  const name = doc?.filename || '';
+  const type = (doc?.mime_type || '').split(';')[0].trim();
+  if (/\.csv$/i.test(name) || /csv|comma-separated/i.test(type)) {
+    ctx.typing();
+    const { buffer } = await downloadMedia(doc.id);
+    await offerImport(ctx, await previewCsv(ctx.user, decodeText(buffer)));
+  } else if (SLIP_TYPES.has(type)) {
+    await handleSlip(ctx, doc, type === 'application/pdf' ? 'pdf' : 'photo');
+  } else if (/\.(?:xlsx?|ofx|qif)$/i.test(name)) {
+    await ctx.reply('📄 I can read bank statements as *CSV* or *PDF*. Please download it in one of those formats and send it again.');
+  } else {
+    await ctx.reply('📄 I can read photos, PDFs, and bank statements as CSV.');
+  }
+}
+
+async function handleVoice(ctx, audio) {
+  const { allowed } = await checkDailyLimit(ctx.user, 'message');
+  if (!allowed) { await ctx.reply(`🎙️ I can listen to ${settings.aiMessagesPerDay} voice notes a day, and that's the limit for today. Typing still works.`); return; }
+  ctx.typing();
+  const { buffer, mimeType } = await downloadMedia(audio.id);
+  const heard = await interpretVoice({
+    base64: buffer.toString('base64'), mimeType, today: ctx.today, currency: ctx.user.currency, custom: ctx.custom,
+  });
+  if (!heard.transcript && !heard.entries.length && !heard.query) {
+    await ctx.reply("🎙️ I couldn't make out what you said. Please try again, a bit closer to the phone.");
+    return;
+  }
+  const transcript = (heard.transcript || '').replace(/[*_~`]+/g, ' ').trim();
+  if (transcript) ctx.prefix = `🎙️ _${transcript.slice(0, 200)}_`;
+  await handleText(ctx, transcript || 'voice note', heard);
+}

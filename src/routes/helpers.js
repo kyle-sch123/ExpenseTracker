@@ -1,0 +1,98 @@
+import { UserError } from '../utils/errors.js';
+import {
+  addDays, formatDay, fromYmd, isYmd, monthRange, taxYearOf, taxYearRange, toYmd, todayIn, weekStart, yearRange,
+} from '../utils/dates.js';
+
+/** Send what the handler returns as JSON, and pass errors on. */
+export const route = handler => async (req, res, next) => {
+  try {
+    const result = await handler(req, res);
+    if (!res.headersSent && !res.writableEnded) res.json(result ?? { ok: true });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const whole = (value, fallback, min, max) => {
+  const n = Number.parseInt(value, 10);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+};
+
+/**
+ * Read a period from the query: month=2026-12, year=2026, taxyear=2027,
+ * week=this|last, or from=…&to=… (both included). Defaults to this month.
+ * @returns {{ start: Date, end: Date, kind: string, label: string }}
+ */
+export function readPeriod(query, user) {
+  const today = todayIn(user.timezone);
+  if (query.from || query.to) {
+    const from = isYmd(query.from) ? query.from : '2000-01-01';
+    const to = isYmd(query.to) ? query.to : today;
+    if (from > to) throw new UserError('The first day has to come before the last.');
+    const label = query.from ? `${formatDay(from)} – ${formatDay(to)}` : 'All time';
+    return { start: fromYmd(from), end: fromYmd(addDays(to, 1)), kind: query.from ? 'custom' : 'all', label };
+  }
+  if (query.taxyear) {
+    const year = whole(query.taxyear, taxYearOf(today), 2000, 2100);
+    return { ...taxYearRange(year), kind: 'taxyear', label: `${year} tax year` };
+  }
+  if (query.year) {
+    const year = whole(query.year, Number(today.slice(0, 4)), 2000, 2100);
+    return { ...yearRange(year), kind: 'year', label: String(year) };
+  }
+  if (query.week) {
+    const monday = addDays(weekStart(today), query.week === 'last' ? -7 : 0);
+    return { start: fromYmd(monday), end: fromYmd(addDays(monday, 7)), kind: 'week', label: query.week === 'last' ? 'Last week' : 'This week' };
+  }
+  const month = /^\d{4}-(?:0[1-9]|1[0-2])$/.test(query.month || '') ? query.month : today.slice(0, 7);
+  const [y, m] = month.split('-').map(Number);
+  const range = monthRange(y, m);
+  return { ...range, kind: 'month', month, label: formatDay(range.start).split(' ').slice(1).join(' ') };
+}
+
+const flag = value => (value === undefined || value === '' ? undefined : value === 'true' || value === '1' || value === true);
+
+/** Filters for a list of entries. Without a period it covers everything. */
+export function readFilters(query, user) {
+  const hasPeriod = ['from', 'to', 'month', 'year', 'taxyear', 'week'].some(key => query[key]);
+  const { start, end } = hasPeriod ? readPeriod(query, user) : {};
+  const text = value => (value ? String(value).slice(0, 100) : undefined);
+  return {
+    start, end,
+    view: query.view === 'me' ? 'me' : 'all',
+    type: ['expense', 'income'].includes(query.type) ? query.type : undefined,
+    category: query.category ? String(query.category).split(',').slice(0, 60) : undefined,
+    merchant: text(query.merchant), item: text(query.item), search: text(query.search),
+    paymentMethod: text(query.payment), tag: text(query.tag), member: text(query.member), source: text(query.source),
+    business: flag(query.business), review: flag(query.review),
+  };
+}
+
+const day = date => (date ? toYmd(date) : null);
+
+/** An entry as the dashboard sees it. File addresses and raw AI output stay here. */
+export function entryJson(entry, user) {
+  const {
+    imageUrl, rawJson, fileHash, householdId, recurring, messageRefs, date, warrantyUntil, returnBy, items, debts, user: owner, ...rest
+  } = entry;
+  return {
+    ...rest,
+    date: day(date),
+    warrantyUntil: day(warrantyUntil),
+    returnBy: day(returnBy),
+    hasFile: Boolean(imageUrl),
+    isShared: Boolean(householdId),
+    isMine: entry.userId === user.id,
+    ...(items && { items: items.map(({ name, quantity, unitPrice, total }) => ({ name, quantity, unitPrice, total })) }),
+    ...(debts && { debts: debts.map(d => ({ id: d.id, person: d.person, amount: d.amount, settled: Boolean(d.settledAt) })) }),
+  };
+}
+
+export const billJson = bill => ({ ...bill, nextDue: day(bill.nextDue), lastPaidAt: day(bill.lastPaidAt) });
+
+/** Paging: page=1&limit=50 */
+export function readPage(query) {
+  const page = whole(query.page, 1, 1, 100_000);
+  const limit = whole(query.limit, 50, 1, 200);
+  return { page, limit, skip: (page - 1) * limit };
+}

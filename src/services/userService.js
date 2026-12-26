@@ -31,6 +31,11 @@ export async function findSender({ phone, waUserId }) {
   return user;
 }
 
+export function findByAddress(address) {
+  const known = normalizeAddress(address);
+  return prisma.user.findFirst({ where: { OR: [{ phone: known }, { waUserId: known }] } });
+}
+
 export function getUserByToken(token) {
   return token ? prisma.user.findUnique({ where: { dashboardToken: String(token) } }) : null;
 }
@@ -46,17 +51,25 @@ export async function registerPending({ phone, waUserId, name }) {
 
 /** Set someone's status, creating them if needed (for "invite"). */
 export async function setStatus(address, status, name) {
-  const phone = normalizeAddress(address);
-  return prisma.user.upsert({
-    where: { phone },
-    update: { status, ...(name && { name }) },
-    create: { phone, status, name: name || null },
-  });
+  const known = await findByAddress(address);
+  const data = { status, ...(name && { name: name.slice(0, 80) }) };
+  if (known) return prisma.user.update({ where: { id: known.id }, data });
+  return prisma.user.create({ data: { phone: normalizeAddress(address), ...data } });
 }
 
 /** Note that someone wrote to us, which opens WhatsApp's 24-hour window. */
 export function touchInbound(user, at) {
+  if (user.lastInboundAt >= at) return user; // delivered late
   return prisma.user.update({ where: { id: user.id }, data: { lastInboundAt: at } });
+}
+
+/** WhatsApp tells us when someone moves to another number. */
+export async function changeAddress(sender, notice) {
+  const next = normalizeAddress(notice?.wa_id || notice?.new_wa_id);
+  const user = notice?.type === 'user_changed_number' && next ? await findSender(sender) : null;
+  if (!user || await findByAddress(next)) return;
+  await prisma.user.update({ where: { id: user.id }, data: { phone: next } });
+  console.log(`[Users] ${user.id} moved to another number.`);
 }
 
 export function markWelcomed(user) {
@@ -77,7 +90,7 @@ export async function deleteUser(user) {
   await prisma.$transaction([
     prisma.receipt.deleteMany({ where: { userId: user.id } }),
     prisma.session.deleteMany({ where: { phone: user.phone } }),
-    prisma.usageDaily.deleteMany({ where: { phone: { in: [user.phone, `msg:${user.phone}`] } } }),
+    prisma.usageDaily.deleteMany({ where: { phone: { in: [user.phone, `msg:${user.phone}`, `ask:${user.phone}`, `wait:${user.phone}`] } } }),
     prisma.user.delete({ where: { id: user.id } }), // the rest goes with it
   ]);
   await deleteFiles(slips.map(s => s.imageUrl));
@@ -103,6 +116,12 @@ export async function ensureAdmin() {
     update: { role: 'admin', status: 'active' },
     create: { phone, role: 'admin', status: 'active', name: 'Admin' },
   });
+}
+
+/** True the first time it is called for a key on a day. */
+export async function checkOnce(key, date) {
+  const { count } = await prisma.usageDaily.createMany({ data: [{ phone: key, date, count: 1 }], skipDuplicates: true });
+  return count === 1;
 }
 
 /**

@@ -13,6 +13,8 @@ const UNDO = /^(?:undo|undo (?:that|last|it)|(?:delete|remove|scrap|cancel|erase
 const LEAD = /^(?:no|nope|sorry|oops|ag|actually|wait|correction|fix|change|edit)\b[\s,:]*(?:that|it|last)?\s*(?:to|was|is|should be)?\s*/i;
 const NAMES = /\s*(?:,|&|\+|\band\b|\ben\b)\s*/i;
 
+export const isUndo = text => UNDO.test(String(text).trim().replace(/[.!]+$/, ''));
+
 const people = text => text.split(NAMES).map(s => s.trim().replace(/^(?:my|with)\s+/i, '')).filter(Boolean);
 
 /** "2 years", "6 months", "until 3 march 2028", "90 days" → "YYYY-MM-DD" */
