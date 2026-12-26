@@ -140,7 +140,9 @@ export async function seed(prisma, state) {
   await addTransfer(user, { from: bank.id, to: savings.id, amount: 2000, date: addDays(today, -1), note: 'Monthly saving' });
   await addTransfer(user, { from: bank.id, to: cash.id, amount: 1000, date: addDays(today, -5), note: 'ATM' });
   await addTransfer(user, { from: bank.id, to: card.id, amount: 900, date: addDays(today, -2) });
-  await createEntry(user, { amount: 640, merchant: 'Dr Naidoo', category: 'health', taxCategory: 'medical', date: addDays(today, -12) }, { source: 'pdf', today });
+  // Paid by Thandi, but not hers to carry: the medical aid pays most of the doctor, her employer the flight.
+  await createEntry(user, { amount: 640, merchant: 'Dr Naidoo', category: 'health', taxCategory: 'medical', date: addDays(today, -12), claimFrom: 'Medical aid', claimAmount: 480 }, { source: 'pdf', today });
+  await createEntry(user, { amount: 2450, merchant: 'FlySafair', category: 'travel', paymentMethod: 'Credit card', date: addDays(today, -6), note: 'Flight to the Cape Town office', claimFrom: 'Khanya Consulting' }, { source: 'photo', today });
   await createEntry(user, { amount: 389.9, merchant: 'Spar', category: 'groceries', date: addDays(today, -1), reviewReasons: ['items-total', 'date'] }, { source: 'photo', today });
   await createEntry(user, { amount: 215, merchant: "Nando's", category: 'dining', date: addDays(today, -2) }, { source: 'text', today });
   await createEntry(user, { amount: 215, merchant: "Nando's", category: 'dining', date: addDays(today, -2) }, { source: 'photo', today, findDuplicates: true });

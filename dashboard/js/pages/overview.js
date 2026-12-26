@@ -118,6 +118,7 @@ function hero(data, period, to) {
       h('p', { class: 'stat-label', text: spentIn }),
       h('a', { class: 'hero-figure num', href: to({ type: 'expense' }), text: money(totals.spent) }),
       compare,
+      totals.getBack > 0 && h('p', { class: 'muted' }, `${money(totals.getBack)} more was paid, but others pay that back, so it is not counted. `, h('a', { href: '/plan?tab=owed', text: 'Who owes what' })),
       forecast && h('p', { class: 'muted' }, 'Heading for ', h('strong', { text: rands(forecast.projected) }), ' by month end',
         h('span', { class: 'small', text: ` (${rands(forecast.comingBills)} in bills to come, then about ${rands(forecast.perDay)} a day)` }), '.')),
     h('hr', { class: 'till' }),

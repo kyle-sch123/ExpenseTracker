@@ -14,7 +14,7 @@ import { actionButton, checkbox, confirmDialog, empty, field, formDialog, loadIn
 const SORTS = [['newest', 'Newest first'], ['oldest', 'Oldest first'], ['highest', 'Largest amount'], ['lowest', 'Smallest amount'], ['merchant', 'Shop, A to Z'], ['added', 'Last added']];
 const SOURCES = { photo: 'Photo of a slip', pdf: 'PDF', text: 'Typed in chat', voice: 'Voice note', web: 'Added here', import: 'Bank import', recurring: 'Bill, logged by itself', manual: 'Added by hand' };
 const OVERLAYS = ['entry', 'new', 'import', 'upload'];
-const FILTERS = ['search', 'type', 'category', 'payment', 'tag', 'member', 'source', 'business', 'review', 'view', 'merchant', 'item', 'taxCategory', 'slip', 'invoice', 'account'];
+const FILTERS = ['search', 'type', 'category', 'payment', 'tag', 'member', 'source', 'business', 'review', 'view', 'merchant', 'item', 'taxCategory', 'slip', 'invoice', 'account', 'owedBy'];
 
 let listRegion;
 let shownList = null;   // the query the list on screen was loaded for
@@ -136,6 +136,7 @@ function chips(url, period) {
     q.get('taxCategory') && chip(q.get('taxCategory') === 'any' ? 'Kept for tax' : `Tax: ${app.taxCategories.find(t => t.key === q.get('taxCategory'))?.label || q.get('taxCategory')}`, { taxCategory: '' }),
     q.get('slip') && chip(q.get('slip') === 'false' ? 'Without a slip' : 'With a slip', { slip: '' }),
     q.get('invoice') && chip(q.get('invoice') === 'false' ? 'Invoice details missing' : 'Invoice details complete', { invoice: '' }),
+    q.get('owedBy') && chip(q.get('owedBy') === 'any' ? 'Still to be paid back' : `Still to be paid back by ${q.get('owedBy')}`, { owedBy: '' }),
     q.get('view') === 'me' && app.household && chip('Just mine', { view: '' }),
   ].filter(Boolean);
   if (!list.length) return null;
@@ -192,7 +193,8 @@ function renderList(data, url) {
     h('p', { role: 'status' }, h('strong', { text: plural(data.total, 'entry', 'entries') }), filtered ? ` · ${periodLabel(readPeriod(q, 'all'))}` : ''),
     h('p', { class: 'row muted' },
       h('span', null, 'Spent ', h('strong', { class: 'num tx-total', text: money(data.spent) })),
-      data.received > 0 && h('span', null, 'Received ', h('strong', { class: 'num tx-total', text: money(data.received) }))));
+      data.received > 0 && h('span', null, 'Received ', h('strong', { class: 'num tx-total', text: money(data.received) })),
+      data.getBack > 0 && h('span', null, 'Others pay back ', h('strong', { class: 'num tx-total', text: money(data.getBack) }), h('span', { class: 'small', text: ' (not in Spent)' }))));
 
   if (!data.entries.length) {
     const onlyToCheck = q.get('review') === 'true' && FILTERS.every(k => k === 'review' || k === 'view' || !q.get(k)) && readPeriod(q, 'all').kind === 'all';
@@ -241,6 +243,7 @@ function renderList(data, url) {
             !e.isMine && h('span', { text: memberName(e.userId) }))),
         h('span', { class: 'tx-flags' },
           e.needsReview && e.isMine && h('span', { class: 'badge badge-warn' }, icon('alert', { size: 13 }), e.reviewReasons.includes('duplicate') ? 'Duplicate?' : 'Check'),
+          e.getBack > 0 && h('span', { class: 'badge', title: backText(e) }, icon('undo', { size: 13 }), h('span', { class: 'flag-text', text: backText(e) })),
           e.isBusiness && h('span', { class: 'badge', title: 'Business' }, icon('briefcase', { size: 13 }), h('span', { class: 'flag-text', text: 'Business' })),
           app.household && e.isMine && !e.isShared && h('span', { class: 'badge', title: 'Only you can see this' }, icon('lock', { size: 13 }), h('span', { class: 'flag-text', text: 'Private' })),
           e.hasFile && h('span', { class: 'flag-icon', title: 'Has a slip' }, icon('slip', { size: 16, label: 'Has a slip' }))),
@@ -257,6 +260,14 @@ function renderList(data, url) {
       h('span', { class: 'small muted', text: mine.length ? 'Select all on this page' : '' })),
     h('ul', { class: 'tx-list' }, rows),
     pager(data, url)];
+}
+
+/** "Acme pays back R 2,450.00": who, when the entry is the person's own and one name covers it. */
+function backText(e) {
+  const open = (e.debts || []).filter(d => !d.settled);
+  const who = open.length === 1 ? open[0].person : (e.debts || []).length === 1 ? e.debts[0].person : 'Others';
+  const all = e.getBack >= Math.abs(e.homeTotal);
+  return open.length || !(e.debts || []).length ? `${who} ${who === 'Others' ? 'pay' : 'pays'} back ${all ? 'all of it' : money(e.getBack)}` : `${who} paid back ${all ? 'all of it' : money(e.getBack)}`;
 }
 
 function pager(data, url) {
@@ -386,6 +397,10 @@ function openNew(startType, onClose) {
   const cat = field({ label: 'Category', type: 'select', value: draft.category || '', options: [['', 'Choose for me'], ...catOptions()] });
   const payment = field({ label: 'Paid by', type: 'select', value: draft.paymentMethod || '', options: [['', 'Not set'], ...app.paymentMethods.map(p => [p, p])], class: 'half' });
   const account = app.accounts.length > 0 && field({ label: 'Account', type: 'select', value: draft.account ?? AUTO, options: [[AUTO, 'By how you paid'], ...app.accounts.map(a => [a.id, a.name]), ['', 'No account']], hint: 'Its balance moves with this entry.' });
+  const claimFrom = field({ label: 'Someone pays it back', optional: true, value: draft.claimFrom || '', hint: 'An employer, a client, the medical aid. That part is then not counted as your spending.', attrs: { maxlength: 40, autocomplete: 'off' } });
+  const claimAmount = field({ label: 'How much of it', type: 'money', optional: true, value: draft.claimAmount || '', hint: 'Leave empty if they pay all of it.', validate: v => (!(parseMoney(v) > 0) ? 'Use numbers only, for example 480.' : null) });
+  const showClaim = () => { claimFrom.hidden = isIncome(); claimAmount.hidden = isIncome() || !claimFrom.value; };
+  claimFrom.input.addEventListener('input', showClaim);
   const tags = field({ label: 'Tags', optional: true, value: draft.tags || '', hint: 'Separate with spaces.', attrs: { autocapitalize: 'off' }, class: 'wide' });
   const note = field({ label: 'Note', type: 'textarea', optional: true, value: draft.note || '', attrs: { maxlength: 500, rows: 2 }, class: 'wide' });
   const business = checkbox({ label: 'This is a business expense', hint: 'It is kept for your tax-year report.', checked: draft.isBusiness });
@@ -395,18 +410,19 @@ function openNew(startType, onClose) {
     type = typeField.value;
     replace(cat.input, [['', 'Choose for me'], ...catOptions()].map(([value, text]) => h('option', { value, text })));
     business.hidden = isIncome();
+    showClaim();
     dialog.setTitle(isIncome() ? 'Add money in' : 'Add an expense');
   });
 
   const values = () => ({
     type, amount: amount.value, currency: currency.value, merchant: merchant.value, date: date.value, category: cat.value,
-    paymentMethod: payment.value, account: account ? account.value : AUTO, tags: tags.value, note: note.value, isBusiness: business.checked && !isIncome(), isPrivate: Boolean(isPrivate?.checked),
+    paymentMethod: payment.value, account: account ? account.value : AUTO, claimFrom: isIncome() ? '' : claimFrom.value, claimAmount: claimAmount.hidden ? '' : claimAmount.value, tags: tags.value, note: note.value, isBusiness: business.checked && !isIncome(), isPrivate: Boolean(isPrivate?.checked),
   });
   let saved = false;
   const dialog = formDialog({
     title: type === 'income' ? 'Add money in' : 'Add an expense', submitLabel: 'Save',
     guard: false,
-    fields: [amount, currency, merchant, date, payment, account, typeField, cat, tags, note],
+    fields: [amount, currency, merchant, date, payment, account, typeField, cat, claimFrom, claimAmount, tags, note],
     extra: h('div', null, business, isPrivate),
     onClose: () => {
       // Closing by accident (or a reload) should not cost what was typed.
@@ -420,6 +436,7 @@ function openNew(startType, onClose) {
         body: {
           ...v, amount: parseMoney(v.amount), category: v.category || undefined, paymentMethod: v.paymentMethod || undefined, tags: v.tags.split(/[\s,]+/).filter(Boolean),
           account: undefined, ...(v.account !== AUTO && { accountId: v.account || null }),
+          claimFrom: v.claimFrom || undefined, claimAmount: v.claimFrom && v.claimAmount ? parseMoney(v.claimAmount) : undefined,
         },
       });
       saved = true;
@@ -429,6 +446,7 @@ function openNew(startType, onClose) {
     },
   });
   business.hidden = isIncome();
+  showClaim();
   dialog.el.addEventListener('input', () => visit.setJson(DRAFT, values()));
   if (draft.amount || draft.merchant) toast('Picked up where you left off.', { action: 'Start again', onAction: () => {
     visit.remove(DRAFT);

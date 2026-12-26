@@ -8,6 +8,7 @@ import { dueText, formatDay, monthName, shiftMonth } from '../dates.js';
 import { link } from '../router.js';
 import { bar } from '../charts.js';
 import { actionButton, checkbox, confirmDialog, empty, field, formDialog, loadInto, skeletonRows, toast } from '../ui.js';
+import { download } from '../download.js';
 import { budgetBadge } from './overview.js';
 import { accounts } from './accounts.js';
 
@@ -340,7 +341,7 @@ function owed(url) {
           h('span', { class: 'row' }, h('span', { class: `badge ${theyOwe ? 'badge-good' : 'badge-warn'}`, text: theyOwe ? 'Owes you' : 'You owe' }), h('strong', { class: 'num', text: money(Math.abs(p.amount)) }))),
         h('ul', { class: 'list' }, p.entries.map(e => h('li', { class: 'list-row' },
           h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: e.note || (e.amount > 0 ? 'Lent' : 'Borrowed') }),
-            h('span', { class: 'list-sub' }, formatDay(e.date, { today: app.today }), e.receiptId && [' · ', h('a', { href: link('/transactions', { entry: e.receiptId }), text: 'the expense' })])),
+            h('span', { class: 'list-sub' }, formatDay(e.date, { today: app.today }), e.receiptId && [' · ', h('a', { href: link('/transactions', { entry: e.receiptId }), text: 'the expense' })], e.isClaim && ' · pays it back')),
           h('span', { class: 'num', text: `${e.amount > 0 ? '+' : '−'}${money(Math.abs(e.amount))}` }),
           h('button', {
             type: 'button', class: 'icon-btn', 'aria-label': `Remove ${e.note || 'this line'}, ${money(Math.abs(e.amount))}`, onclick: () => confirmDialog({
@@ -354,7 +355,13 @@ function owed(url) {
             toast(`Settled ${money(r.settled)} with ${r.person}.`);
             reload();
           }, { iconName: 'check' }),
-          h('button', { type: 'button', class: 'btn btn-quiet', text: 'Part of it…', onclick: () => settlePart(p) })));
+          h('button', { type: 'button', class: 'btn btn-quiet', text: 'Part of it…', onclick: () => settlePart(p) })),
+        p.claims > 0 && h('div', { class: 'stack-sm claim-send' },
+          h('p', { class: 'small muted', text: `To send to ${p.person}: ${plural(p.claims, 'expense')} they still have to pay back, with the slips.` }),
+          h('div', { class: 'row' },
+            h('a', { class: 'btn btn-quiet', href: link('/transactions', { owedBy: p.person }), dataset: { focus: `entries ${p.person}` }, text: 'See the entries' }),
+            [['pdf', 'PDF'], ['xlsx', 'Excel'], ['zip', 'Slips (ZIP)']].map(([format, label]) =>
+              actionButton(label, () => download({ format, owedBy: p.person }), { iconName: 'download', title: `Download ${label} of what ${p.person} still pays back` })))));
     }))];
   }, { skeleton: () => skeletonRows(4) });
   reload().then(() => openIfAsked(url, () => debtForm()));
