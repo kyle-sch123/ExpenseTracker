@@ -29,8 +29,11 @@ export function formatMoney(amount, currency = 'ZAR', { decimals = 2 } = {}) {
  * Turn a typed number into a Number. Handles the formats people use in South
  * Africa: "1 299,50", "1,299.50", "1299.5", "45,50", "2k", "1.5k".
  * Returns null when the text is not a number.
+ *
+ * `dotThousands` is for typed messages, where "8.500" means 8,500. A bank file
+ * keeps the strict reading: there "1.250" is one rand and 25 cents.
  */
-export function parseNumber(raw) {
+export function parseNumber(raw, { dotThousands = false } = {}) {
   let s = String(raw ?? '').trim().toLowerCase();
   if (!s) return null;
 
@@ -54,7 +57,7 @@ export function parseNumber(raw) {
   } else if (lastComma >= 0) {
     // "1,299" groups thousands, "45,50" and "45,5" are decimals.
     s = /^\d{1,3}(,\d{3})+$/.test(s) ? s.replace(/,/g, '') : s.replace(',', '.');
-  } else if (/^\d{1,3}(\.\d{3}){2,}$/.test(s)) {
+  } else if (/^\d{1,3}(\.\d{3}){2,}$/.test(s) || (dotThousands && /^[1-9]\d{0,2}\.\d{3}$/.test(s))) {
     s = s.replace(/\./g, '');
   }
 

@@ -64,6 +64,18 @@ test('dates in a sentence', () => {
     'middagete 90 gister': ['2026-12-25', 'middagete 90'],
     'lunch 90': [null, 'lunch 90'],
     'lunch 90 on 31/02/2026': [null, 'lunch 90 on 31/02/2026'],
+    'nandos 1/4 chicken 79': [null, 'nandos 1/4 chicken 79'], // a quarter, not 1 April
+    'gift 300 on 25-12': ['2026-12-25', 'gift 300'],
+    'taxi 20 mon': ['2026-12-21', 'taxi 20'],
+    'taxi 20 last fri': ['2026-12-25', 'taxi 20'],
+    'lunch with mon cheri 90': [null, 'lunch with mon cheri 90'],
+    'groceries 800 last week': ['2026-12-19', 'groceries 800'],
+    'taxi fare 18 izolo': ['2026-12-25', 'taxi fare 18'],
+    'petrol 800 eergister': ['2026-12-24', 'petrol 800'],
+    'drinks 320 eergisteraand': ['2026-12-24', 'drinks 320'],
+    'braai meat 450 last friday night': ['2026-12-25', 'braai meat 450'],
+    'lunch 120 12th': ['2026-12-12', 'lunch 120'],
+    'licence 700 on 29 feb': ['2026-02-28', 'licence 700'], // no 29th this year
   };
   for (const [text, [date, rest]] of Object.entries(cases)) assert.deepEqual(extractDate(text, TODAY), { date, rest }, text);
   assert.equal(extractDate('due 3 march', TODAY, { future: true }).date, '2027-03-03');
@@ -79,6 +91,8 @@ test('periods in a sentence', () => {
     'last 7 days': ['2026-12-20', '2026-12-27'], 'last 3 months': ['2026-09-26', '2026-12-27'],
     'this tax year': ['2026-03-01', '2027-03-01'], 'tax year 2026': ['2025-03-01', '2026-03-01'], 'last tax year': ['2025-03-01', '2026-03-01'],
     'from 1 nov to 15 nov': ['2026-11-01', '2026-11-16'], yesterday: ['2026-12-25', '2026-12-26'],
+    'from 1 to 15 december': ['2026-12-01', '2026-12-16'], 'on 3 dec': ['2026-12-03', '2026-12-04'], 'on monday': ['2026-12-21', '2026-12-22'],
+    'since monday': ['2026-12-21', '2026-12-27'], 'since the 1st': ['2026-12-01', '2026-12-27'], 'since 1 nov': ['2026-11-01', '2026-12-27'],
   };
   for (const [text, [start, end]] of Object.entries(cases)) {
     const period = extractPeriod(text, TODAY);
@@ -105,6 +119,10 @@ test('amounts the way people type them', () => {
   };
   for (const [text, value] of Object.entries(cases)) assert.equal(parseNumber(text), value, text);
   for (const bad of ['', 'abc', 'R', '12abc', '1.2.3', '-5', null, '1,,2', '.5.']) assert.equal(parseNumber(bad), null, String(bad));
+  // A dot before three digits is a decimal point in a bank file, and thousands in a typed amount.
+  assert.equal(parseNumber('8.500'), 8.5);
+  const typed = { '8.500': 8500, '12.999': 12999, '1.299,50': 1299.5, '1.234,56': 1234.56, '0.750': 0.75, '45.50': 45.5, '1.5': 1.5, '2.5k': 2500 };
+  for (const [text, value] of Object.entries(typed)) assert.equal(parseNumber(text, { dotThousands: true }), value, text);
 });
 
 test('cents add up', () => {

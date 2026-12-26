@@ -271,7 +271,7 @@ export function findMerchant(text, { isName = false } = {}) {
   return ALIASES.find(({ alias }) => {
     if (!haystack.includes(` ${alias} `)) return false;
     if (isName || !EVERYDAY_WORDS.has(alias)) return true;
-    return [' at ', ' from ', ' @ '].some(cue => haystack.includes(`${cue}${alias} `));
+    return [' at ', ' from ', ' @ ', ' by '].some(cue => haystack.includes(`${cue}${alias} `));
   }) || null;
 }
 
