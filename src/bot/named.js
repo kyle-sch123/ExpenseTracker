@@ -1,0 +1,82 @@
+// A change to something that is mentioned by its name: "change coffee to 50", "the
+// spar one was 320". Mostly an expense, but a bill, a goal and a budget have names too.
+
+import { diffDays, relativeDay, toYmd } from '../utils/dates.js';
+import { formatMoney } from '../utils/money.js';
+import { setSession } from '../services/conversationState.js';
+import { latestEntry } from '../services/expenses.js';
+import { changeBill } from './bills.js';
+import { changePlan } from './commands.js';
+import { parseCorrection, parseNamedChange } from './corrections.js';
+import { applyChange, findNamed, notOnSlip, repliedEntries } from './entries.js';
+import { entryLine } from './messages.js';
+
+const RECENT_DAYS = 14; // for what sounds like a correction, but need not be one
+const JUST_NOW_DAYS = 3; // "netflix should be 229" is about the payment, and later on about the bill
+
+/** What must change, as if they had replied to the entry. Null when it says something else. */
+function readChange(ctx, { said, isRename }) {
+  const change = parseCorrection(said, { ...ctx, replying: true }) || (isRename && parseCorrection(`shop: ${said}`, ctx));
+  return change && change.action !== 'undo' ? change : null;
+}
+
+/** "Lunch was 90", with a lunch of 120 on the same day: that one, or a second lunch? Asks, and returns whether it did. */
+async function askWhichOne(ctx, named, change, text) {
+  const { total, date } = change.patch || {};
+  if (!total || !named.name) return false;
+  const found = await findNamed(ctx, { ...named, date: named.date || date || ctx.today }, { days: RECENT_DAYS });
+  if (found?.by !== 'name') return false;
+  const { entry } = found;
+  if (Math.abs(entry.total) === total) return Boolean(named.isAsked) && applyChange(ctx, entry, change, named.said);
+  await setSession(ctx.user.phone, 'which', { id: entry.id, said: named.said, text });
+  await ctx.reply(`🤔 You have this one already:\n${entryLine(entry, ctx.user, ctx.today, ctx.custom)}\n\nShould it be *${formatMoney(total, change.patch.currency || entry.currency)}*, or is this another one?`, [
+    { id: `as:${entry.id}:${named.said}`, title: '✏️ Change it' }, { id: `log:${text}`, title: '➕ Another one' },
+  ]);
+  return true;
+}
+
+/** Say that it is not there. What it would cost is not lost: one tap adds it as a new expense. */
+async function notThere(ctx, { name, date, amount, said }, change) {
+  const { user, today } = ctx;
+  const what = [name ? `an expense called *${name}*` : `an expense${amount ? ` of *${formatMoney(amount, user.currency)}*` : ''}`, date && `(${relativeDay(date, today, { inline: true })})`].filter(Boolean).join(' ');
+  if (change.patch?.total && name) {
+    await ctx.refuse(`🤔 I can't find ${what}, so I changed nothing. Is it a new one?`, [
+      { id: `log:${name} ${said}`, title: '➕ Add it' }, { id: 'cmd:recent', title: '🕐 Show latest' },
+    ]);
+  } else await ctx.refuse(`🤔 I can't find ${what}. Send *recent* to see the latest ones, or reply to the message about it.`);
+}
+
+/**
+ * Change what is mentioned by its name.
+ * @returns {Promise<boolean>} false when the message is about something else, such as a new expense
+ */
+export async function changeByName(ctx, text) {
+  const named = parseNamedChange(text, ctx);
+  const change = named && readChange(ctx, named);
+  if (!change) return false;
+  const { name, said, certainty } = named;
+  if (certainty === 'maybe') return askWhichOne(ctx, named, change, text);
+
+  const replied = await repliedEntries(ctx);
+  let found;
+  if (!name && !named.date && !named.amount) { // "the last one was 50"
+    const entry = replied ? replied[0] : await latestEntry(ctx.user);
+    found = entry && { entry, by: 'name' };
+  } else {
+    found = (replied && await findNamed(ctx, named, { among: replied }))
+      || await findNamed(ctx, named, { days: certainty === 'sure' ? undefined : RECENT_DAYS })
+      || (replied?.length === 1 && { entry: replied[0], by: 'name' });
+  }
+  const isNamed = found && found.by !== 'category';
+  if (certainty !== 'sure') return Boolean(isNamed) && applyChange(ctx, found.entry, change, said);
+
+  if (name && change.patch?.total) {
+    const isJustNow = isNamed && diffDays(ctx.today, toYmd(found.entry.createdAt)) <= JUST_NOW_DAYS;
+    if (!isJustNow && !replied && await changeBill(ctx, name, said, { exact: isNamed })) return true;
+    if (!isNamed && await changePlan(ctx, name, said)) return true;
+  }
+  if (found && await applyChange(ctx, found.entry, change, said)) return true;
+  if (named.place) await ctx.refuse(notOnSlip({ item: name, ...named.place }));
+  else await notThere(ctx, named, change);
+  return true;
+}

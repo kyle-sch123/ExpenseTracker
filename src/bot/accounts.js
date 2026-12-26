@@ -6,7 +6,7 @@ import { normalizeMerchant } from '../config/merchants.js';
 import { UserError } from '../utils/errors.js';
 import { cut } from '../utils/text.js';
 import {
-  accountKind, addTransfer, createAccount, deleteAccount, deleteTransfer, findAccount, kindNamed, listAccounts, ownAccounts, payOff, setBalance, together,
+  accountKind, addTransfer, createAccount, deleteAccount, deleteTransfer, findAccount, kindNamed, listAccounts, onlyOneOfKind, ownAccounts, payOff, setBalance, together,
   withCards,
 } from '../services/accounts.js';
 import { hasPaidBy } from '../services/expenses.js';
@@ -298,7 +298,7 @@ async function paidOff(ctx, text) {
   const owed = accounts.filter(isOwed);
   const called = key ? owed.filter(a => own(a) === key || own(a).startsWith(`${key} `)) : [];
   const ofKind = owed.filter(a => [a.kind, normalizeMerchant(accountKind(a.kind).label)].includes(key));
-  const fitting = called.length ? called : ofKind;
+  const fitting = called.length ? called : ofKind.length ? ofKind : [onlyOneOfKind(accounts, key)].filter(Boolean);
   if (!fitting.length) return false;
   if (fitting.length > 1) throw new UserError(`Which one do you mean: ${fitting.map(a => `*${a.name}*`).join(' or ')}?`);
   const [account] = fitting;

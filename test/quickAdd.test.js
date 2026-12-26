@@ -497,6 +497,54 @@ test('words that look like somebody paying it back are still what was bought', (
   assert.deepEqual(parse('lunch 120 paid by capitec pay').map(e => [e.paymentMethod, e.claimFrom]), [['Capitec Pay', undefined]]);
 });
 
+// [the message, what was bought, warranty until, return by, who pays it back, how much of it when not all]
+const WITH_PROMISES = [
+  ['tv 8000 at Makro, 3 year warranty', 'Makro', '2029-12-26'],
+  ['fridge 12000 at Hirschs with 2 years warranty', 'Hirschs', '2028-12-26'],
+  ['kettle 400 (2 year guarantee)', 'Kettle', '2028-12-26'],
+  ['kettle 400 yesterday, warranty 24 months', 'Kettle', '2028-12-25'], // from the day it was bought
+  ['laptop 15000 warranty until 3 march 2028', 'Laptop', '2028-03-03'],
+  ['phone 8000, return by 15 jan', 'Phone', undefined, '2027-01-15'],
+  ['shoes 900 at Zara, can return within 30 days', 'Zara', undefined, '2027-01-25'],
+  ['iphone 18000 at istore on 3 dec, 1 year warranty, return by 5 jan', 'iStore', '2027-12-03', '2027-01-05'],
+  ['laptop 15000 at Incredible, claim from Acme, warranty 1 year, for work, card', 'Incredible Connection', '2027-12-26', undefined, 'Acme'],
+  ['fridge 12000 at hirschs, 2 year warranty, claim 5000 from Acme', 'Hirschs', '2028-12-26', undefined, 'Acme', 5000],
+  ['flight 2450, claim from Acme, for work', 'Flight', undefined, undefined, 'Acme'],
+  ['flight 2450 claim from Acme for work', 'Flight', undefined, undefined, 'Acme'],
+];
+for (const [message, name, warrantyUntil, returnBy, claimFrom, claimAmount] of WITH_PROMISES) {
+  test(`a purchase with all that belongs to it: "${message}"`, () => {
+    const [entry, ...more] = parse(message);
+    assert.deepEqual([more.length, entry.merchant, entry.warrantyUntil, entry.returnBy, entry.claimFrom, entry.claimAmount, entry.unsure], [0, name, warrantyUntil, returnBy, claimFrom, claimAmount, undefined]);
+    assert.equal(entry.isBusiness, / work/.test(message));
+  });
+}
+
+test('several purchases keep what belongs to each of them', () => {
+  const read = text => parse(text).map(e => [e.merchant, e.amount, e.warrantyUntil, e.claimFrom, e.isBusiness, e.isPrivate]);
+  assert.deepEqual(read('tv 8000, 3 year warranty, kettle 400'), [['Tv', 8000, '2029-12-26', undefined, false, undefined], ['Kettle', 400, undefined, undefined, false, undefined]]);
+  assert.deepEqual(read('hotel 1800, claim from acme, breakfast 90'), [['Hotel', 1800, undefined, 'Acme', false, undefined], ['Breakfast', 90, undefined, undefined, false, undefined]]);
+  assert.deepEqual(read('lunch 120, for work, coffee 45'), [['Lunch', 120, undefined, undefined, true, undefined], ['Coffee', 45, undefined, undefined, false, undefined]]);
+  assert.deepEqual(read('gift 350, private, coffee 45'), [['Gift', 350, undefined, undefined, false, true], ['Coffee', 45, undefined, undefined, false, undefined]]);
+});
+
+test('a warranty or a return can also be what was paid for', () => {
+  const read = text => parse(text).map(e => [e.merchant, e.amount, e.warrantyUntil, e.returnBy]);
+  assert.deepEqual(read('extended warranty 1200'), [['Extended Warranty', 1200, undefined, undefined]]);
+  assert.deepEqual(read('return ticket 500'), [['Return Ticket', 500, undefined, undefined]]);
+  assert.equal(parse('car warranty 350 monthly')[0].recurring.frequency, 'monthly');
+});
+
+test('everyday names with a word that could mean something else', () => {
+  const read = text => { const [e] = parse(text); return [e.merchant, e.amount, Boolean(e.unsure)]; };
+  assert.deepEqual(read('half chicken 90'), ['Half Chicken', 90, false]);
+  assert.deepEqual(read('double cheeseburger 120'), ['Double Cheeseburger', 120, false]);
+  assert.deepEqual(read('paid off the couch 3000'), ['Couch', 3000, false]);
+  assert.deepEqual(read("yesterday's lunch 90"), ['Lunch', 90, false]);
+  assert.deepEqual(read('lunch was actually 90'), ['Lunch', 90, false]);
+  assert.equal(parse('half of 900 at spar')[0].unsure, true, 'how much was it?');
+});
+
 // [the message, one payment, every how many months, how many payments when it ends]
 const A_YEAR_IN_PARTS = [
   ['school fees 18000 a year in 4 parts', 4500, 3],

@@ -24,6 +24,10 @@ const earlyDays = ({ frequency, interval = 1, ...bill }) => (isOnce(bill) ? 30 :
 const AMOUNT_TOLERANCE = 0.35;
 // Part payments that come this close add up to the whole bill.
 const ENOUGH = 0.99;
+// Half of the rent is a part of it. Much less than this is likely to be something else with the
+// same name, and nobody pays a part of Netflix or a phone contract: that is a gift card, or airtime.
+const SMALLEST_PART = 0.2;
+const PAID_WHOLE = new Set(['subscriptions', 'airtime', 'insurance']);
 
 /** The due date after (or, with step -1, before) a given one. */
 export function shiftDue({ frequency, interval = 1, anchorDay }, ymd, step = 1) {
@@ -223,16 +227,18 @@ const isNear = (total, amount, tolerance = AMOUNT_TOLERANCE) => Math.abs(total -
 const startsAlike = (a, b) => a === b || a.startsWith(`${b} `) || b.startsWith(`${a} `);
 
 /**
- * The bill an entry pays, if any: the same name, about the same amount, and not
- * long before it is due.
+ * The bill an entry pays, if any: the same name, about the same amount or a fair
+ * part of it, and not long before it is due.
  * @param {Object[]} bills
  * @param {{ type, merchant, note, category, total, currency, ymd }} entry
  * @param {{ fromBank?: boolean }} options - on a bank statement names differ, but amounts are exact
  */
 export function matchBill(bills, { type, merchant, note, category, total, currency, ymd }, { fromBank = false } = {}) {
   if (!(total > 0)) return null;
+  const isExactly = b => [merchant, `${merchant} ${note}`].some(name => billKey(name) === billKey(b.merchant));
   const isAbout = b => isNear(total, toPay(b)) || isNear(total, b.amount) || (b.paidSoFar > 0 && total <= toPay(b))
-    || (b.planLeft > 0 && isNear(total, b.planLeft, 1 - ENOUGH)); // all that is left of a plan, at once
+    || (b.planLeft > 0 && isNear(total, b.planLeft, 1 - ENOUGH)) // all that is left of a plan, at once
+    || (!fromBank && type === 'expense' && total < toPay(b) && total >= b.amount * SMALLEST_PART && !PAID_WHOLE.has(b.category) && isExactly(b));
   const daysEarly = b => diffDays(toYmd(b.nextDue), ymd);
   // Comparing names takes the most time, so it comes last: a statement has thousands of rows.
   const likely = bills.filter(b => b.active && b.type === type && b.currency === currency && isAbout(b) && daysEarly(b) <= earlyDays(b));
@@ -240,7 +246,6 @@ export function matchBill(bills, { type, merchant, note, category, total, curren
   if (!key) return null;
 
   const isNamed = b => (fromBank ? startsAlike(merchantKey(b.merchant), key) : merchantKey(b.merchant) === key);
-  const isExactly = b => [merchant, `${merchant} ${note}`].some(name => billKey(name) === billKey(b.merchant));
   const apart = b => Math.abs(total - toPay(b));
   const [named] = likely.filter(isNamed).sort((a, b) => isExactly(b) - isExactly(a) || apart(a) - apart(b));
   if (named) return named;

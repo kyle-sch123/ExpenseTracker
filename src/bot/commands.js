@@ -22,7 +22,7 @@ import { listAccounts, together } from '../services/accounts.js';
 import { openDebts } from '../services/debts.js';
 import { changeCurrency } from '../services/expenses.js';
 import { MIME, buildExport, buildLogbook } from '../services/exporter.js';
-import { contribute, createGoal, deleteGoal, findGoal, listGoals } from '../services/goals.js';
+import { contribute, createGoal, deleteGoal, findGoal, listGoals, updateGoal } from '../services/goals.js';
 import {
   createHousehold, getHousehold, joinHousehold, leaveHousehold, memberName,
 } from '../services/household.js';
@@ -33,12 +33,12 @@ import { addTrip, currentTaxYear, logbook, recordOdometer } from '../services/tr
 import { resetToken, updateUser } from '../services/userService.js';
 import { answerQuestion, findCategories } from '../services/questions.js';
 import { inOwnMoney, typed } from './amounts.js';
-import { goalDeadline, nameOfPlace } from './corrections.js';
+import { goalDeadline, nameOfPlace, readName } from './corrections.js';
 import { extractAmount } from './quickAdd.js';
 import { ACCOUNT_COMMANDS, moved, showAccounts } from './accounts.js';
 import { BILL_COMMANDS, stopBill } from './bills.js';
 import { CARD_COMMANDS } from './cards.js';
-import { showReview } from './entries.js';
+import { findNamed, showReview } from './entries.js';
 import { HELP, HELP_MENU, HELP_TOPIC_MENU, accountLine, clean, entryLine, helpAbout, money, plural } from './messages.js';
 import { NAME, PEOPLE_COMMANDS } from './people.js';
 
@@ -283,6 +283,21 @@ export async function ownBudget(ctx, { id }) {
   return ctx.reply(`🔒 *Budget set, only for you*\n${describeBudget(status, user.currency, custom)}\nThe household no longer has one for ${shared.label}. Send ${again} to share it again.`);
 }
 
+/**
+ * "Change holiday to 20000", "groceries should be 4000": a goal or a budget with that name gets another amount.
+ * @returns {Promise<boolean>} false when there is none
+ */
+export async function changePlan(ctx, name, amount) {
+  if (/^(?:income|salary|pay)$/i.test(name)) await setIncome(ctx, amount);
+  else if (await findGoal(ctx.user, name, { exact: true })) await goal(ctx, `${name} ${amount}`);
+  else {
+    const category = matchCategory(name, ctx.custom, { exact: true });
+    if (!category || !(await budgetStatus(ctx.user, ctx.today)).some(b => b.category === category)) return false;
+    await budget(ctx, `${name} ${amount}`);
+  }
+  return true;
+}
+
 async function dropBudget(ctx, text) {
   const category = budgetCategory(ctx, text);
   const match = category && (await budgetStatus(ctx.user, ctx.today)).find(b => b.category === category);
@@ -295,21 +310,22 @@ async function dropBudget(ctx, text) {
 // ── Deleting by name ─────────────────────────────────────────────────────────
 
 /** "delete coffee", "remove 45": show the latest one and ask, because names and amounts are easily mixed up. */
-async function deleteByName(ctx, name) {
-  const amount = /^(?:r\s?)?\d[\d\s.,]*$/i.test(name) ? extractAmount(name)?.amount : null;
-  const key = merchantKey(name.replace(/^(?:the|my)\s+(?:last\s+)?|\s+one$/gi, ''));
-  if (!key && !amount) return false;
-  const recentOnes = await prisma.receipt.findMany({ where: { userId: ctx.user.id }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }], take: 200 });
-  const entry = amount
-    ? recentOnes.find(e => Math.abs(e.total) === amount)
-    : recentOnes.find(e => merchantKey(e.merchant) === key) || recentOnes.find(e => merchantKey(e.merchant).includes(key))
-      || recentOnes.find(e => e.note && merchantKey(e.note) === key); // "delete lunch" for "lunch at Nando's"
-  if (!entry) return amount ? ctx.refuse(`I could not find an entry of ${money(ctx, amount)}. Send *recent* to see the latest ones.`) : stopBill(ctx, name);
+async function deleteByName(ctx, said) {
+  const named = readName(said, ctx.today);
+  if (!named || !(named.name || named.amount || named.date)) return false;
+  const { entry } = await findNamed(ctx, named) || {};
+  if (!entry) {
+    const stopped = named.name ? await stopBill(ctx, said) : false;
+    if (stopped !== false) return stopped;
+    if (named.name.split(' ').length > 4) return false; // a sentence, and no name
+    const what = named.name ? `an expense or a bill called *${cut(named.name, 60)}*` : `an expense ${named.amount ? `of ${money(ctx, named.amount)}` : 'of that day'}`;
+    const answer = `🤔 I can't find ${what}, so nothing was removed. Send *recent* to see the latest ones.`;
+    return named.amount ? ctx.refuse(answer) : ctx.reply(answer); // "it was 54" can then be about that amount
+  }
   return ctx.reply(`Delete this one?\n${entryLine(entry, ctx.user, ctx.today, ctx.custom)}`, [
     { id: `ed:${entry.id}:delete`, title: '🗑️ Delete' }, { id: `edit:${entry.id}`, title: '✏️ Edit instead' },
   ]);
 }
-
 
 // ── Goals ────────────────────────────────────────────────────────────────────
 
@@ -337,6 +353,13 @@ async function goal(ctx, text) {
   const deadline = by ? goalDeadline(by[1], ctx.today) : null;
   const amount = extractAmount(deadline ? text.slice(0, by.index) : text);
   const name = clean(amount?.rest).replace(/^(?:(?:for|a|an|my|of|the)\s+)+|\s+(?:for|of)$/gi, '');
+  const dated = !amount && deadline && await findGoal(ctx.user, text.slice(0, by.index), { exact: true });
+  if (dated) { // "goal holiday by june": another date for the one that is there
+    await updateGoal(ctx.user, dated.id, { deadline });
+    await ctx.done('final', { text: dated.deadline ? `Send *goal ${dated.name.toLowerCase()} by ${formatDay(dated.deadline)}* to set it back.` : 'That goal had no date before.' });
+    const [status] = (await listGoals(ctx.user, ctx.today)).filter(g => g.id === dated.id);
+    return ctx.reply(`🎯 *Goal set*\n${goalLine(ctx, status)}`);
+  }
   if (!amount || !name) {
     const existing = amount ? null : await findGoal(ctx.user, text);
     if (existing) return showGoals(ctx);
@@ -348,6 +371,14 @@ async function goal(ctx, text) {
   await (known ? ctx.done('final', { text: `Send *goal ${name} ${known.target}* to set it back.`, redo: true }) : ctx.done('goal', { id: saved.id }));
   const [status] = (await listGoals(ctx.user, ctx.today)).filter(g => g.id === saved.id);
   return ctx.reply(`🎯 *Goal set*\n${goalLine(ctx, status)}${own.note ? `\n${own.note}` : ''}\n\n_Add to it with *save 500 ${saved.name.toLowerCase()}*._`);
+}
+
+/** "Change the holiday goal to 20000", or "to june next year". */
+async function changeGoal(ctx, name, to) {
+  const goals = await listGoals(ctx.user, ctx.today);
+  const found = name ? await findGoal(ctx.user, name) : goals.length === 1 ? goals[0] : null;
+  if (!found) return ctx.refuse(goals.length ? `Which goal? You have ${goals.slice(0, 5).map(g => `*${g.name}*`).join(', ')}.` : '🐖 No savings goals yet. Start one like this: *goal holiday 10000 by december*');
+  return goal(ctx, extractAmount(to) && !goalDeadline(to, ctx.today) ? `${found.name} ${to}` : `${found.name} by ${to}`);
 }
 
 /** Put money into a goal, or take it out. `loose` wording ("put 200 petrol") only counts when the goal exists. */
@@ -690,6 +721,8 @@ async function topShops(ctx) {
 /** "stop reminders", "turn off reminders", "no more reminders", "reminders off". Group 1 or 2 is there when it goes off. */
 const onOrOff = what => new RegExp(`^(?:(stop|no(?:\\s+more)?|(?:turn|switch)\\s+off)|start|resume|(?:turn|switch)\\s+on)\\s+(?:the\\s+|my\\s+|all\\s+)?${what}$|^(?:(?:turn|switch)\\s+)?(?:the\\s+|my\\s+)?${what}\\s+(?:(off)|on)$`, 'i');
 
+const CHANGE = '(?:change|update|set|edit|fix|make|raise|increase|lower|reduce|decrease)';
+
 const COMMANDS = [
   [/^(?:hi|hello|hey|hallo|start|menu|sawubona|molo|howzit)$/i, ctx => ctx.list(`👋 Hi${ctx.user.name ? ` ${ctx.user.name}` : ''}! Tell me what you spent (*coffee 45*), send a slip, or pick something here.`, 'Menu', HELP_MENU)],
   [/^(?:help|commands|\?|hulp)$/i, ctx => ctx.list(HELP, 'More', HELP_TOPIC_MENU)],
@@ -713,6 +746,7 @@ const COMMANDS = [
 
   [/^budgets?$/i, ctx => showBudgets(ctx)],
   [/^(?:remove|delete|stop|clear|cancel)\s+(?:(.+?)\s+budget|budget\s+(?:for\s+)?(.+))$/i, (ctx, m) => dropBudget(ctx, m[1] || m[2])],
+  [new RegExp(`^(?:${CHANGE}\\s+)?(?:the\\s+|our\\s+)?(?:(.+?)\\s+)?budget(?:\\s+(?:for|of|on)\\s+(.+?))?\\s+(?:to|should\\s+be|must\\s+be)\\s+(\\S*\\d.*)$`, 'i'), (ctx, m) => budget(ctx, `${m[1] || ''} ${m[2] || ''} ${m[3]}`.trim())],
   [/^(?:set\s+)?(?:a\s+)?(?:(my|personal)\s+)?budget\s+(.+)$/i, (ctx, m) => budget(ctx, `${m[1] || ''} ${m[2]}`.trim())],
   [/^(?:set\s+)?((?:my\s+)?[\p{L} &-]+?)\s+budget\s+(?:to\s+|of\s+|is\s+)?(\S.*)$/iu, (ctx, m) => (extractAmount(m[2]) ? budget(ctx, `${m[1]} ${m[2]}`) : false)],
 
@@ -727,6 +761,7 @@ const COMMANDS = [
   [/^(?:goals?|how much have i saved(?: so far| up)?)\??$/i, showGoals],
   [/^(?:my\s+)?(?:savings|spaargeld)$/i, showSavings],
   [/^(?:remove|delete|cancel|stop)\s+(?:goal\s+(.+)|(.+?)\s+goal)$/i, (ctx, m) => dropGoal(ctx, m[1] || m[2])],
+  [new RegExp(`^(?:${CHANGE}\\s+)?(?:the\\s+|my\\s+|our\\s+)?(?:(.+?)\\s+)?goal(?:\\s+(?:for|of)\\s+(.+?))?\\s+(?:to|should\\s+be|must\\s+be)\\s+(.+)$`, 'i'), (ctx, m) => changeGoal(ctx, m[1] || m[2] || '', m[3])],
   [/^(?:new\s+|add\s+|set\s+)?(?:a\s+)?(?:savings?\s+)?goal\s*:?\s+(.+)$/i, (ctx, m) => goal(ctx, m[1])],
   // Plans are goals and budgets, not spending: "i want to save 10000 for a holiday by december".
   [/^(?:i\s+)?(?:want|would like|need|plan|hope|am trying|'m trying)\s+to\s+save\s+(?:up\s+)?(.*\d.*)$/i, (ctx, m) => goal(ctx, m[1])],
@@ -788,6 +823,7 @@ const COMMANDS = [
   [/^settings$/i, settingsText],
   [/^(?:(?:my|expected|monthly)\s+)+(?:income|salary|pay)\s*(?:is|=|:)?\s*(.+)$/i, (ctx, m) => setIncome(ctx, m[1])],
   [/^(?:income|salary)\s+is\s+(.+)$/i, (ctx, m) => setIncome(ctx, m[1])],
+  [new RegExp(`^${CHANGE}\\s+(?:my\\s+|the\\s+)?(?:(?:monthly|expected)\\s+)*income\\s+to\\s+(\\S*\\d.*)$`, 'i'), (ctx, m) => setIncome(ctx, m[1])],
   [/^i\s+(?:earn|make|get paid)\s+(\S*\d.*?)\s+(?:a|per|every|each)\s+month$/i, (ctx, m) => setIncome(ctx, m[1])],
   [/^(?:set\s+|change\s+)?currency\s+(?:to\s+)?([a-z]{3})$/i, async (ctx, m) => {
     const user = await changeCurrency(ctx.user, m[1]);
@@ -813,7 +849,7 @@ const COMMANDS = [
     return ctx.reply('🔕 I will only answer when you write to me. Send *start summary* or *start reminders* to change that.');
   }],
   // Only a name fits here: "call me on 082…" and "call me later" are not one.
-  [new RegExp(`^(?:my name is|call me)\\s+(${NAME}(?:\\s${NAME})?)$`, 'iu'), async (ctx, m) => {
+  [new RegExp(`^(?:my name is|call me|(?:change|set)\\s+my\\s+name\\s+to)\\s+(${NAME}(?:\\s${NAME})?)$`, 'iu'), async (ctx, m) => {
     if (/^call me\b/i.test(m[0]) && NOT_A_NAME.test(m[1])) return false;
     const { name } = await updateUser(ctx.user, { name: cut(m[1], 40) });
     return ctx.reply(`👋 Nice to meet you, ${name}.`);
@@ -835,7 +871,7 @@ const COMMANDS = [
     return ctx.reply('👍 Cancelled.');
   }],
 
-  [/^(?:remove|delete)\s+(.+)$/i, (ctx, m) => deleteByName(ctx, m[1])],
+  [/^(?:remove|delete|undo)\s+(.+)$/i, (ctx, m) => deleteByName(ctx, m[1])],
   [/^(?:stop|cancel|unsubscribe(?:\s+from)?)\s+(.+)$/i, async (ctx, m) => (await stopBill(ctx, m[1])) || ctx.reply(`I don't track a bill called "${nameOfPlace(m[1])}". Send *bills* to see them.`)],
 
   // A period by itself: "last week", "november", "today"

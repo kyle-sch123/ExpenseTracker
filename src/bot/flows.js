@@ -20,9 +20,10 @@ import { handleAdminAction } from './admin.js';
 import { isWhen, moveBill, newBill, payBills, skipOne } from './bills.js';
 import { PAID_CARD, answerCard } from './cards.js';
 import { leaveNow, ownBudget, runCommand } from './commands.js';
-import { isUndo, parseCorrection } from './corrections.js';
+import { isUndo, parseCorrection, parseNamedChange } from './corrections.js';
 import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, splitNote } from './entries.js';
 import { plural } from './messages.js';
+import { answerLender } from './people.js';
 import { reverse, undoLast } from './undo.js';
 import { extractAmount, findAmount, looksLikeQuestion, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
 
@@ -32,7 +33,7 @@ const LEAVES_FLOW = /^(?:\/?(?:help|menu|hi|hello|summary|recent|bills?|budgets?
 const IS_COMMAND = /^(?:(?:please\s+)?remind\s+(?:me|us)|don'?t\s+forget|reminders?|(?:show|export|search|delete)\s+\S|(?:bill|budget|balance|goal)\s+\S.*\d)/i;
 // While a question is open these only close it. ("stop" by itself otherwise stops the summaries.)
 const CLOSES = /^(?:cancel|no|nope|no thanks|never ?mind|nothing|stop|skip|forget it|i (?:don'?t|do not) know|dunno|idk|no idea|not sure|nee|los dit|los maar|ek weet nie)[.!]*$/i;
-const CLOSED = { import: null, wipe: '👍 Nothing was erased.', edit: '👍 OK, I left it as it is.', slip: '👍 OK, I left it as it is.', split: '👍 OK, not split.', claim: '👍 OK, no claim.', 'bill-day': '👍 OK, the date stays as it is.', bill: '👍 OK, I left it.', card: '👍 OK, I left it.' };
+const CLOSED = { import: null, wipe: '👍 Nothing was erased.', edit: '👍 OK, I left it as it is.', slip: '👍 OK, I left it as it is.', split: '👍 OK, not split.', claim: '👍 OK, no claim.', lender: '👍 OK, I left it.', which: '👍 OK, I left it as it is.', 'bill-day': '👍 OK, the date stays as it is.', bill: '👍 OK, I left it.', card: '👍 OK, I left it.' };
 
 /** "60", "R60" or "it was 60": an amount and nothing else. */
 function onlyAmount(ctx, text) {
@@ -55,6 +56,9 @@ function amountAnswer(ctx, text) {
 // "It's not a payment", "no amount", "free", "just a reminder": the answer to what something costs, when it costs nothing.
 const NO_PAYMENT = /^(?:(?:it'?s|its|it\s+is|that'?s|this\s+is|there\s+is|there'?s)\s+)?(?:(?:not|no|isn'?t)\s+(?:a\s+|an\s+|any\s+)?(?:payment|bill|amount|money|cost|price|charge)|nothing\s+to\s+pay|(?:for\s+)?free|(?:just|only)\s+(?:a\s+)?reminder|(?:it\s+)?(?:costs?|is)\s+nothing|r?\s?0+|gratis|mahala|niks)[.!]*$/i;
 const NOT_FOR_MONEY = '👍 No problem, I left it. I can only remind you of things to pay, like *remind me to pay the plumber 850 on friday*.';
+
+const IS_THAT_ONE = /^(?:yes|ja|y|(?:(?:yes|ja)[\s,]+)?(?:please\s+)?(?:change|correct|fix|update|edit)(?:\s+(?:it|that|this))?|(?:that|the\s+same)(?:\s+one)?)[.!]*$/i;
+const IS_ANOTHER = /^(?:(?:it'?s\s+)?(?:an?\s+)?(?:another|new|second|different|other)(?:\s+one)?|(?:add|save|log)(?:\s+(?:it|that|this|both|another))?(?:\s+(?:one|too|as\s+well))?|both)[.!]*$/i;
 
 // ── Answers ──────────────────────────────────────────────────────────────────
 
@@ -111,16 +115,26 @@ const STEPS = {
     return true;
   },
 
+  /** "Should it be R 90, or is this another one?" (named.js) */
+  async which(ctx, { id, said, text: first }, text) {
+    if (IS_THAT_ONE.test(text)) return handleEntryAction(ctx, `as:${id}:${said}`);
+    if (IS_ANOTHER.test(text)) return handleAction(ctx, `log:${first}`);
+    return false;
+  },
+
   edit: (ctx, data, text) => answerEdit(ctx, data, text),
   slip: (ctx, data, text) => answerSlip(ctx, data, text),
 
   async split(ctx, { id, ways }, text) {
-    if (/\d/.test(text)) return false; // names, not a new message
+    if (/\d/.test(text) || looksLikeQuestion(text) || parseCorrection(text, ctx) || parseNamedChange(text, ctx)) return false; // names, not a new message
     const split = parseCorrection(`split with ${text.replace(/^with\s+/i, '')}`, ctx);
     if (split?.action !== 'split') return false;
     await ctx.reply(await splitNote(ctx, await ownEntry(ctx.user, id), split.people, ways));
     return true;
   },
+
+  /** "Who is the loan from?" */
+  lender: (ctx, data, text) => (/\d/.test(text) || text.split(/\s+/).length > 5 || looksLikeQuestion(text) || parseCorrection(text, ctx) ? false : answerLender(ctx, data, text)),
 
   /** "Who pays it back?" A name, also with an amount: "Discovery 800". */
   async claim(ctx, { id, ...asked }, text) {

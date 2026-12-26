@@ -1,5 +1,6 @@
 // Runs the real Express app against the fake services and a local database.
 
+import assert from 'node:assert/strict';
 import { createHmac, randomBytes } from 'node:crypto';
 import { ownDatabase } from './database.js';
 import { startFakes } from './fakes.js';
@@ -85,6 +86,26 @@ export async function startApp({ port = 0, copyDatabase = true } = {}) {
     say: (user, text, extra) => app.receive(user, { type: 'text', text: { body: text }, ...extra }),
     replyTo: (user, messageId, text) => app.say(user, text, { context: { id: messageId } }),
     tap: (user, id, title = 'x') => app.receive(user, { type: 'interactive', interactive: { type: 'button_reply', button_reply: { id, title } } }),
+
+    /**
+     * A conversation: [what they say, what the answer must contain, ...]. A title in
+     * square brackets taps that button of the answer before.
+     * @param {{ single?: boolean }} [options] - single: every message gets exactly one answer
+     * @returns {Promise<Object[]>} the last answer
+     */
+    async talk(user, lines, { single = false } = {}) {
+      let last = [];
+      for (const [text, ...expected] of lines) {
+        const title = text.match(/^\[(.+)\]$/)?.[1];
+        const button = title && last.flatMap(m => [...m.buttons, ...m.rows]).find(b => b.title.includes(title));
+        if (title) assert.ok(button, `no button "${title}" in ${JSON.stringify(last)}`);
+        last = await (title ? app.tap(user, button.id) : app.say(user, text));
+        if (single) assert.equal(last.length, 1, `"${text}" should get one answer, but got ${last.length}`);
+        const answer = last.map(m => m.text).join('\n~\n');
+        for (const e of expected) assert.ok(e instanceof RegExp ? e.test(answer) : answer.includes(e), `"${text}" should say ${e}, but said:\n${answer}`);
+      }
+      return last;
+    },
 
     file(buffer = jpeg(), mimeType = 'image/jpeg') {
       const id = `media-${++counter}`;

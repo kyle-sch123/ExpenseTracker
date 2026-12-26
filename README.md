@@ -9,10 +9,10 @@ Made for South Africa (rand, SARS tax years, VAT, local shops and banks). Runs o
 | | For example |
 |---|---|
 | **Log** an expense by text, voice note, photo or PDF | `R250 petrol at Engen yesterday, card` |
-| **Fix** it by just saying so | `it was 50` · `category fuel` · `undo` |
+| **Fix** it by just saying so | `it was 50` · `change coffee to 50` · `category fuel` · `undo` |
 | **Ask** in your own words | `how much did I spend on fuel last month?` |
 | **Budget**, with a warning at 80% and 100% | `budget groceries 3000` |
-| **Never miss a bill**: monthly, once, or in parts | `bill netflix 199 monthly` · `remind me to pay the plumber 850 on friday` · `laptop 4800 in 10x` |
+| **Never miss a bill**: monthly, once, or in parts | `bill netflix 199 monthly` · `remind me to pay the plumber 850 on friday` · `laptop 4800 in 10x` · `paid half the rent` |
 | **Know what is left** after bills and savings | `left` · `am I on track?` |
 | **See what is in your accounts**, and what to pay on a credit card by when | `balance 12000` · `moved 500 to savings` · `credit card due on the 10th` |
 | **Save** for something | `goal holiday 10000 by december` · `save 500 holiday` |
@@ -22,7 +22,7 @@ Made for South Africa (rand, SARS tax years, VAT, local shops and banks). Runs o
 | **Do your taxes**: business costs, VAT, travel logbook | `for work` · `trip 45km to client` · `tax` |
 | **Take it with you**: Excel, CSV, PDF, all your slips | `export` · `report last month` |
 | **Bring in** a bank statement (CSV or PDF) | send the file |
-| **Remember** warranties, return dates and what milk used to cost | `warranty 2 years` · `price milk` |
+| **Remember** warranties, return dates and what milk used to cost | `tv 8000 at Makro, 3 year warranty` · `price milk` |
 
 Send `help` to the bot for the full list. How this compares with 39 other apps: [docs/competitive-analysis.md](docs/competitive-analysis.md).
 

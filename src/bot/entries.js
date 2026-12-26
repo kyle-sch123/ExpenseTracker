@@ -5,7 +5,7 @@ import { nanoid } from 'nanoid';
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
-import { extractDate, formatDay, relativeDay, todayIn, toYmd } from '../utils/dates.js';
+import { addDays, extractDate, formatDay, fromYmd, readDeadline, relativeDay, todayIn, toYmd } from '../utils/dates.js';
 import {
   EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryEmoji, categoryLabel, matchCategory,
 } from '../config/categories.js';
@@ -19,9 +19,9 @@ import { divideEntry, joinParts, suggestParts } from '../services/parts.js';
 import { createRecurring, isOnce, listRecurring, rhythm, shiftDue } from '../services/recurring.js';
 import { applyRuleToPast, deleteRule } from '../services/rules.js';
 import { clearSession, getSession, setSession } from '../services/conversationState.js';
-import { normalizeMerchant } from '../config/merchants.js';
+import { merchantKey, normalizeMerchant } from '../config/merchants.js';
 import { inOwnMoney } from './amounts.js';
-import { parseCorrection, readDeadline, readPlace } from './corrections.js';
+import { parseCorrection, readPlace, readPromises } from './corrections.js';
 import { firstDueDate, extractAmount, parseQuickAdd } from './quickAdd.js';
 import { REVIEW_TEXT, accountLine, asSlip, batchCard, billNote, cardLines, dividedCard, entryAmount, entryButtons, entryCard, entryLine, strayNote } from './messages.js';
 
@@ -104,14 +104,15 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
   const batchId = nanoid(12);
   const { results, alerts } = await createEntries(user, single.map(({ bill, ...input }) => ({ input, bill })), { source, batchId, today });
   const saved = results.map(r => r.entry);
-  const claimed = single.length === 1 && single[0].claimFrom && saved[0].type === 'expense' ? claimNote({ person: single[0].claimFrom, amount: saved[0].paidBack }, saved[0], user) : null;
-  const notes = [note, claimed, ...results.map(r => billNote(r.bill, today)), ...alerts, ...billNotes];
+  const claimed = saved.flatMap((entry, i) => (single[i].claimFrom && entry.type === 'expense'
+    ? [claimNote({ person: single[i].claimFrom, amount: entry.paidBack }, entry, user, { isOneOfMany: saved.length > 1 })] : []));
+  const notes = [note, claimed.join('\n'), ...results.map(r => billNote(r.bill, today)), ...alerts, ...billNotes];
 
   if (people?.length && saved.length === 1) {
     // It is saved, whatever is wrong with the split.
     notes.unshift(await splitNote(ctx, saved[0], people).catch(err => { if (err instanceof UserError) return `⚠️ Not split. ${err.message}`; throw err; }));
   }
-  let card = saved.length === 1 ? entryCard(claimed ? { ...saved[0], paidBack: 0 } : saved[0], { user, today, custom }) : batchCard(saved, { user, today, custom });
+  let card = saved.length === 1 ? entryCard(claimed.length ? { ...saved[0], paidBack: 0 } : saved[0], { user, today, custom }) : batchCard(saved, { user, today, custom });
   if (single[0].parts && saved.length === 1) {
     const { entry, parts } = await divideEntry(user, saved[0].id, single[0].parts, { today });
     saved[0] = entry;
@@ -264,9 +265,9 @@ export async function splitNote(ctx, entry, people, ways) {
   return `🤝 Split: ${owes(names)} you *${formatMoney(share, ctx.user.currency)}*. Send *owed* to see who owes what.`;
 }
 
-function claimNote({ person, amount }, entry, { currency }) {
+function claimNote({ person, amount }, entry, { currency }, { isOneOfMany = false } = {}) {
   const own = entry.homeTotal - amount;
-  return `🧾 *${person}* pays back ${own > 0.004 ? `*${formatMoney(amount, currency)}* of it. The other ${formatMoney(own, currency)} counts as spent.` : 'all of it, so it does not count as your spending.'}`;
+  return `🧾 ${isOneOfMany ? `${entry.merchant}: ` : ''}*${person}* pays back ${own > 0.004 ? `*${formatMoney(amount, currency)}* of it. The other ${formatMoney(own, currency)} counts as spent.` : 'all of it, so it does not count as your spending.'}`;
 }
 
 /** Somebody else pays an expense back, all of it or a part. Without a name, whoever did so last time. */
@@ -352,12 +353,49 @@ async function divide(ctx, id, input) {
 // ── Finding the entry someone means ──────────────────────────────────────────
 
 /** Entries behind the message being replied to, or null without a (known) reply. */
-async function repliedEntries(ctx) {
+export async function repliedEntries(ctx) {
   if (!ctx.replyTo) return null;
   const refs = await prisma.messageRef.findMany({
     where: { messageId: ctx.replyTo, userId: ctx.user.id }, include: { receipt: true },
   });
   return refs.length ? refs.map(r => r.receipt) : null;
+}
+
+/**
+ * The newest entry with a name, as readName() read it: called that, with those words in it, or in that category.
+ * @param {{ days?: number, among?: Object[]|null }} [options] - days: how long ago it was at most; among: the ones to choose from
+ * @returns {Promise<null | { entry: Object, by: 'name'|'words'|'category' }>}
+ */
+export async function findNamed({ user, today, custom }, { name, date, amount }, { days = 366, among = null } = {}) {
+  const all = among || await prisma.receipt.findMany({
+    where: { userId: user.id, date: { gte: fromYmd(addDays(today, -days)) } }, orderBy: [{ createdAt: 'desc' }, { date: 'desc' }], take: 500,
+  });
+  const onDay = date ? all.filter(e => toYmd(e.date) === date) : all;
+  const ofAmount = amount ? onDay.filter(e => Math.abs(e.total) === amount) : [];
+  if (!name) return amount || !onDay.length ? (ofAmount.length ? { entry: ofAmount[0], by: 'name' } : null) : { entry: onDay[0], by: 'name' };
+
+  const key = merchantKey(name);
+  const words = normalizeMerchant(name).split(' ').map(bare).filter(Boolean);
+  const category = matchCategory(name, custom, { exact: true });
+  // "Lunch" can be what was paid at Nando's, but "sushi" is not the "Coffee" that is there.
+  const isLabel = text => [category, categoryLabel(category)].some(label => normalizeMerchant(label) === normalizeMerchant(text));
+  const saysWhat = e => !isLabel(e.merchant) && Boolean(matchCategory(e.merchant, custom, { exact: true }));
+  const isAlike = {
+    name: e => merchantKey(e.merchant) === key || Boolean(e.note && merchantKey(e.note) === key),
+    words: e => {
+      const about = new Set(normalizeMerchant(`${e.merchant} ${e.note || ''}`).split(' ').map(bare));
+      return words.length > 0 && words.every(word => about.has(word)) || (key.length > 3 && ` ${merchantKey(e.merchant)}`.includes(` ${key}`)); // "wool"
+    },
+    category: e => Boolean(category) && e.category === category && (isLabel(name) || !saysWhat(e)),
+  };
+  // What they remember of the amount may be wrong, so the name decides when it does not fit.
+  for (const list of [ofAmount, onDay]) {
+    for (const [by, test] of Object.entries(isAlike)) {
+      const entry = list.find(test);
+      if (entry) return { entry, by };
+    }
+  }
+  return null;
 }
 
 const goneText = 'That expense is no longer there.';
@@ -370,16 +408,12 @@ const unknownMessage = "I can't tell which expense that message was about. Send 
  * @returns {Promise<boolean>} false when the message is not a correction
  */
 export async function tryCorrection(ctx, text) {
-  const { user, today, custom } = ctx;
+  const { user } = ctx;
   const replied = await repliedEntries(ctx);
   const change = parseCorrection(text, { ...ctx, replying: Boolean(replied) });
   if (!change) return false;
 
-  if (change.action === 'unknown-category') {
-    await ctx.reply(`I don't have a category called "${change.name}". Send *categories* to see them, or *add category ${change.name}* to make it.`);
-    return true;
-  }
-  if (replied?.length > 1 && change.action !== 'undo') {
+  if (replied?.length > 1 && !['undo', 'unknown-category'].includes(change.action)) {
     await ctx.reply('That message was about several expenses. Reply to a message about just one, or open the dashboard to change them.');
     return true;
   }
@@ -390,8 +424,23 @@ export async function tryCorrection(ctx, text) {
     return true;
   }
   const entry = replied ? replied[0] : (ctx.replyTo ? null : await latestEntry(user));
-  if (!entry) {
+  if (!entry && change.action !== 'unknown-category') {
     await ctx.reply(ctx.replyTo ? unknownMessage : 'There is no recent expense to change. Reply to one of my messages to pick an older one.');
+    return true;
+  }
+  return applyChange(ctx, entry, change, text);
+}
+
+/**
+ * Do what someone said about an entry.
+ * @param {Object} change - from parseCorrection()
+ * @param {string} text - the words it was read from
+ * @returns {Promise<boolean>} false when it is about a part of the slip that is not there
+ */
+export async function applyChange(ctx, entry, change, text) {
+  const { user, today, custom } = ctx;
+  if (change.action === 'unknown-category') {
+    await ctx.reply(`I don't have a category called "${change.name}". Send *categories* to see them, or *add category ${change.name}* to make it.`);
     return true;
   }
   if (change.action === 'split') {
@@ -414,19 +463,20 @@ export async function tryCorrection(ctx, text) {
   if (change.action === 'divide') {
     const { action, ...part } = change;
     if (await divideAs(ctx, entry, part)) return true;
-    if (!replied && !/^(?:move|put|file)\b/i.test(text)) return false;
-    await ctx.reply(`I can't find "${part.item}" on that slip. Say how much it was, like *150 of that was ${placeName(part)}*.`);
+    if (!ctx.replyTo) return false; // it may be about another expense (named.js)
+    await ctx.reply(notOnSlip(part));
     return true;
   }
 
   const { refund, ...patch } = change.patch;
   if (refund) Object.assign(patch, { total: -Math.abs(patch.total ?? entry.total) });
-  if (patch.warrantyUntil) patch.warrantyUntil = readDeadline(text, today, toYmd(entry.date)) || patch.warrantyUntil;
+  if (patch.warrantyUntil || patch.returnBy) Object.assign(patch, readPromises(text, today, toYmd(entry.date))); // from the day it was bought
   await applyPatch(ctx, entry.id, patch);
   return true;
 }
 
 const placeName = ({ category, isBusiness }) => (isBusiness ? 'for work' : categoryLabel(category).toLowerCase());
+export const notOnSlip = part => `I can't find "${part.item}" on that slip. Say how much it was, like *150 of that was ${placeName(part)}*.`;
 
 /** Change an entry and show the result. */
 async function applyPatch(ctx, id, patch, { learn } = {}) {
@@ -653,6 +703,12 @@ export async function handleEntryAction(ctx, id) {
         const entry = await joinParts(user, a, b ? b.split(',') : null);
         await clearSession(user.phone);
         await ctx.reply(`↩️ Together again.\n${entryLine(entry, user, ctx.today, ctx.custom)}`);
+        return true;
+      }
+      case 'as': { // "lunch was 90", about the lunch that is there
+        const said = id.slice(action.length + a.length + 2);
+        await clearSession(user.phone);
+        await applyChange(ctx, await ownEntry(user, a), parseCorrection(said, { ...ctx, replying: true }), said);
         return true;
       }
       case 'full': {

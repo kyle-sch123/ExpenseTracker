@@ -124,7 +124,12 @@ export function batchCard(entries, { user, today, custom }) {
   const shown = entries.length > MAX_LINES ? entries.slice(0, SHOWN_OF_MANY) : entries;
   const more = entries.slice(shown.length);
   const rest = more.length ? `\n… and ${more.length} more, ${formatMoney(more.reduce((n, e) => n + e.homeTotal, 0), user.currency)}` : '';
-  return `✅ *${entries.length} saved: ${totals}*\n${shown.map(e => entryLine(e, user, today, custom)).join('\n')}${rest}`;
+  const line = e => [
+    `${entryLine(e, user, today, custom)}${e.isBusiness ? ' 💼' : ''}`,
+    e.warrantyUntil && `   🛠️ Warranty until ${formatDay(e.warrantyUntil)}`,
+    e.returnBy && `   ↩️ Return by ${formatDay(e.returnBy, { today })}`,
+  ].filter(Boolean).join('\n');
+  return `✅ *${entries.length} saved: ${totals}*\n${shown.map(line).join('\n')}${rest}`;
 }
 
 const nameList = names => {
@@ -192,6 +197,7 @@ const HELP_TOPICS = [
 *remind me to pay the plumber 850 on friday*: something to pay once
 *laptop 4800 in 10x*: instalments
 *paid netflix*, *skip netflix* or *stop netflix*
+*paid 3000 of the rent*: a part of it, and I know what is left
 *netflix is now 229*: another price
 *bills*: what is due and when`],
   ['plan', /^(?:plan(?:ning)?|budgets?|goals?|savings?|limits?)$/, '🎯 Budgets and goals', 'Limits, and saving for something', `🎯 *Budgets and goals*
@@ -210,7 +216,7 @@ const HELP_TOPICS = [
 *200 of that was gifts*: part of it in another category
 *uber is always transport*: and I remember it
 
-For an older expense, reply to my message about it.`],
+For an older expense, reply to my message about it, or say its name: *change coffee to 50*, *the spar one was yesterday*.`],
   ['accounts', /^(?:accounts?|balances?|bank|(?:credit )?cards?|cash|loans?)$/, '🏦 Accounts and cards', 'Balances, transfers, credit card', `🏦 *Accounts and cards*
 
 *balance 12000*: what is in your bank, and I keep count from there

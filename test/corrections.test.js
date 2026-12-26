@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { goalDeadline, parseCorrection, readDeadline, readPeople } from '../src/bot/corrections.js';
+import { goalDeadline, parseCorrection, parseNamedChange, readName, readPeople } from '../src/bot/corrections.js';
+import { readDeadline } from '../src/utils/dates.js';
 
 const TODAY = '2026-12-26';
 const read = (text, options) => parseCorrection(text, { today: TODAY, ...options });
@@ -207,4 +208,48 @@ test('a month as the deadline of a goal means its last day', () => {
   for (const [key, expected] of Object.entries(cases)) {
     assert.equal(goalDeadline(key.slice(0, -11), key.slice(-10)), expected, key);
   }
+});
+
+// ── Changes that name the expense ────────────────────────────────────────────
+
+const NAMED = [
+  // text, name, amount and day it had, what is said about it, how certain it is that this is a change
+  ['change coffee to 50', 'coffee', null, null, '50', 'sure'],
+  ['edit spar to 310', 'spar', null, null, '310', 'sure'],
+  ['change lunch from 120 to 90', 'lunch', 120, null, '90', 'sure'],
+  ['change lunch to yesterday', 'lunch', null, null, 'yesterday', 'sure'],
+  ['change lunch category to groceries', 'lunch', null, null, 'category groceries', 'sure'],
+  ['move uber to groceries', 'uber', null, null, 'category groceries', 'sure'],
+  ['rename coffee to cappuccino', 'coffee', null, null, 'shop: cappuccino', 'sure'],
+  ['the spar one was 320', 'spar', null, null, '320', 'sure'],
+  ['the 120 one was for work', '', 120, null, 'for work', 'sure'],
+  ['the last one was 50', '', null, null, '50', 'sure'],
+  ['lunch should be 95', 'lunch', null, null, '95', 'sure'],
+  ['lunch 95 not 90', 'lunch', 90, null, '95', 'likely'],
+  ["yesterday's lunch should be 95", 'lunch', null, '2026-12-25', '95', 'sure'],
+  ['split lunch with Sam', 'lunch', null, null, 'split with Sam', 'sure'],
+  ['claim the uber from Acme', 'uber', null, null, 'claim from Acme', 'sure'],
+  ['warranty on the kettle is until 3 march 2028', 'kettle', null, null, 'warranty 3 march 2028', 'sure'],
+  ['return the kettle by 15 jan', 'kettle', null, null, 'return by 15 jan', 'likely'],
+  ['uber was for work', 'uber', null, null, 'for work', 'likely'],
+  ['lunch was 90', 'lunch', null, null, '90', 'maybe'],
+  ['update lunch 90', 'lunch', null, null, '90', 'maybe'],
+];
+for (const [text, name, amount, date, said, certainty] of NAMED) {
+  test(`"${text}" is about "${name || 'the last one'}"`, () => {
+    const change = parseNamedChange(text, { today: TODAY });
+    assert.deepEqual(change && [change.name, change.amount, change.date, change.said, change.certainty], [name, amount, date, said, certainty]);
+  });
+}
+
+test('what names an expense, and what does not', () => {
+  for (const text of ['coffee 45', 'tv 8000 at Makro', 'how much was lunch', 'what was lunch?', 'i was at spar 300', 'who pays the rent']) {
+    assert.equal(parseNamedChange(text, { today: TODAY }), null, text);
+  }
+  const name = text => { const said = readName(text, TODAY); return said && [said.name, said.amount, said.date]; };
+  assert.deepEqual(name('the spar one'), ['spar', null, null]);
+  assert.deepEqual(name("yesterday's lunch"), ['lunch', null, '2026-12-25']);
+  assert.deepEqual(name('tv 8000'), ['tv', 8000, null]);
+  assert.deepEqual(name('the 45 one'), ['', 45, null]);
+  assert.deepEqual(name('the last one'), ['', null, null]);
 });

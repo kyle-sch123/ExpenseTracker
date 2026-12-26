@@ -98,8 +98,16 @@ export function findAccount(accounts, name) {
 
 const hasName = (account, name) => Boolean(name) && normalizeMerchant(name) === normalizeMerchant(account.name);
 
+/** "Car loan" and "FNB credit card" are the only one of their kind, when that is just called "Loan" or "Credit card". Null otherwise. */
+export function onlyOneOfKind(accounts, name) {
+  const kind = ACCOUNT_KINDS.find(k => k.owed && normalizeMerchant(name).endsWith(` ${normalizeMerchant(k.label)}`));
+  const [account, ...others] = kind ? accounts.filter(a => a.kind === kind.key) : [];
+  return account && !others.length && hasName(account, kind.label) ? account : null;
+}
+
 /** The loan that an expense makes smaller, going by the name of the expense or of the bill it pays. Null for none. */
-export const loanFor = (accounts, ...names) => accounts.find(a => a.kind === 'loan' && names.some(name => hasName(a, name))) || null;
+export const loanFor = (accounts, ...names) => accounts.find(a => a.kind === 'loan' && names.some(name => hasName(a, name)))
+  || names.map(name => name && onlyOneOfKind(accounts, name)).find(a => a?.kind === 'loan') || null;
 
 // ── Balances ─────────────────────────────────────────────────────────────────
 

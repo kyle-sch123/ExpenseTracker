@@ -3,8 +3,9 @@
 
 import { categoryEmoji } from '../config/categories.js';
 import { merchantKey } from '../config/merchants.js';
-import { formatMoney } from '../utils/money.js';
+import { formatMoney, round2 } from '../utils/money.js';
 import { addDays, addMonths, extractDate, formatDay, nearestMonthDay, relativeDay, toYmd, weekStart } from '../utils/dates.js';
+import { cut } from '../utils/text.js';
 import { setSession } from '../services/conversationState.js';
 import {
   dueBetween, findRecurring, isOnce, listRecurring, monthlyCost, rhythm, skipRecurring, toPay, updateRecurring,
@@ -109,35 +110,59 @@ async function costPerMonth(ctx, word) {
   ].filter(Boolean).join('\n\n'));
 }
 
+const SHARES = { half: 2, third: 3, quarter: 4 };
+const SHARE = /^(?:an?\s+|the\s+)?(half|third|quarter)\s+/i; // "half the rent", "a third of the rent"
+const WHAT_IS_LEFT = /^(?:the\s+)?(?:rest|remainder|balance|remaining(?:\s+(?:amount|part|balance))?|outstanding(?:\s+(?:amount|balance))?|other\s+half|last\s+(?:part|bit))(?:\s+|$)/i;
+const LINK = '(?:(?:the|my|our|for|of|on|off|to|towards?|against|part|some|a|as|full|whole|entire|deposit)\\s+)+';
+const TAIL = '(?:\\s+(?:bill|debit order|subscription|(?:part\\s+)?payment|deposit|for|of|on|off|to|towards?|in\\s+full))+';
+
 async function paid(ctx, text) {
   if (looksLikeQuestion(text)) return false;
   const { date, rest } = extractDate(text, ctx.today);
   // "Paid sars 12000 from savings": where it came from is not part of the name.
   const source = takeSource(` ${rest}`, ctx.accounts);
-  const amount = extractAmount(source.rest);
-  const name = clean(amount ? amount.rest : source.rest).replace(/^(?:the|my|for)\s+|\s+(?:bill|debit order|subscription|for|of)$/gi, '');
+  const said = extractAmount(source.rest);
+  const words = clean(said ? said.rest : source.rest);
+  // "Half the rent", "the rest of the plumber": the bill tells how much that is.
+  const share = SHARES[words.match(SHARE)?.[1].toLowerCase()];
+  const isRest = !share && WHAT_IS_LEFT.test(words);
+  const name = words.replace(share ? SHARE : isRest ? WHAT_IS_LEFT : /^$/, '').replace(new RegExp(`^${LINK}|${TAIL}$`, 'gi'), '');
+  if (!name && isRest) {
+    const [begun, ...others] = (await listRecurring(ctx.user)).filter(b => b.paidSoFar > 0);
+    return begun && !others.length ? paid(ctx, `${text} of ${begun.merchant}`) : false;
+  }
   const bill = name && await findRecurring(ctx.user, name).catch(err => {
     // Several with that name: the amount may tell which.
-    const fitting = err.bills?.filter(b => [b.amount, toPay(b)].includes(amount?.amount));
+    const fitting = err.bills?.filter(b => [b.amount, toPay(b)].includes(said?.amount));
     if (fitting?.length === 1) return fitting[0];
     throw err;
   });
   // "paid gym 500" may be for "Gym membership", but "paid gym shoes 500" is not for "Gym".
-  if (!bill || !`${merchantKey(bill.merchant)} `.startsWith(`${merchantKey(name)} `)) return false;
-  if (!amount && bill.lastPaidAt && toYmd(bill.lastPaidAt) === (date || ctx.today)) {
+  if (!bill || !`${merchantKey(bill.merchant)} `.startsWith(`${merchantKey(name)} `)) {
+    if (said || !(share || isRest) || !name || name.split(' ').length > 3) return false;
+    return ctx.reply(`How much did you pay? I don't have a bill called *${cut(name, 40)}* to work it out from. Send it like *${cut(name, 40)} 4500*.`);
+  }
+  const amount = said || (share && { amount: round2(bill.amount / share) }) || null; // none: all that is left of it
+  if (!said && bill.lastPaidAt && toYmd(bill.lastPaidAt) === (date || ctx.today)) {
     return ctx.reply(`👍 You already logged ${bill.merchant} for ${relativeDay(bill.lastPaidAt, ctx.today, { inline: true })}. Send *paid ${bill.merchant.toLowerCase()} ${bill.amount}* to log it again.`);
   }
   return payBills(ctx, [bill], { amount: amount?.amount, currency: amount?.currency, date: date || ctx.today, source });
 }
 
-/** "gym is now 650", "change netflix to 229": a tracked bill gets a new amount. */
-async function changeBill(ctx, name, text) {
+/** "gym is now 650", "change netflix to 229": a tracked bill gets a new amount. False when there is no such bill. */
+export async function changeBill(ctx, name, text, { exact = false } = {}) {
   const amount = extractAmount(text);
-  const bill = amount && !amount.rest && await findRecurring(ctx.user, clean(name).replace(/^(?:the|my)\s+|\s+(?:bill|subscription|debit order)$/gi, ''));
-  if (!bill) return false;
-  const updated = await updateRecurring(ctx.user, bill.id, { amount: amount.amount });
+  const called = clean(name).replace(/^(?:the|my)\s+|\s+(?:bill|subscription|debit order)$/gi, '');
+  const bill = amount && !amount.rest && await findRecurring(ctx.user, called);
+  if (!bill || (exact && merchantKey(bill.merchant) !== merchantKey(called))) return false;
+  const updated = await updateRecurring(ctx.user, bill.id, { amount: amount.amount, ...(amount.currency && { currency: amount.currency }) });
+  if (updated.amount === bill.amount && updated.currency === bill.currency) {
+    await ctx.reply(`👍 *${bill.merchant}* is ${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)} already.`);
+    return true;
+  }
   await ctx.done('bills', { bills: [{ id: bill.id, before: bill }] });
-  return ctx.reply(`🔁 *${updated.merchant}* is now ${formatMoney(updated.amount, updated.currency)} ${rhythm(updated)} (was ${formatMoney(bill.amount, bill.currency)}).`);
+  await ctx.reply(`🔁 *${updated.merchant}* is now ${formatMoney(updated.amount, updated.currency)} ${rhythm(updated)} (was ${formatMoney(bill.amount, bill.currency)}).`);
+  return true;
 }
 
 /**
@@ -291,8 +316,11 @@ export const BILL_COMMANDS = [
   [/^(?:please\s+|can\s+you\s+|could\s+you\s+)*(?:(?:remind|herinner)\s+(?:me|us|my|ons)|don'?t\s+(?:let\s+me\s+)?forget|remember(?=\s+to\s)|(?:(?:set|add|create|make|new)\s+)?(?:me\s+)?(?:an?\s+|new\s+)?reminder)\b[\s:,-]*(.*?)[.!]*$/i, (ctx, m) => askedToRemind(ctx, m[1])],
   ...PAY_OFF_COMMANDS,
   [/^(?:i\s+)?paid\s+(?:the\s+|my\s+)?(.+)$/i, (ctx, m) => paid(ctx, m[1])],
+  // "Rent part payment 4500", "part payment of the rent 4500", "half the rent 4500"
+  [/^(.{2,40}?)\s+(?:part(?:ial)?|half)[ -]?payment\s+(?:of\s+)?(\S*\d.*)$/i, (ctx, m) => paid(ctx, `${m[1]} ${m[2]}`)],
+  [/^(?:part(?:ial)?|half)[ -]?payment\s+(.*\d.*)$/i, (ctx, m) => paid(ctx, m[1])],
+  [/^((?:half|part)\s+(?:of\s+)?(?:the\s+|my\s+)?.*\d.*)$/i, (ctx, m) => paid(ctx, m[1])],
   [/^(?:the\s+|my\s+)?([\p{L} '&-]{2,40}?)\s+(?:is\s+)?paid$/iu, (ctx, m) => paid(ctx, m[1])],
-  [/^(?:change|update|set)\s+(?:the\s+|my\s+)?(.+?)\s+to\s+(\S*\d.*)$/i, (ctx, m) => changeBill(ctx, m[1], m[2])],
   [/^(?:the\s+|my\s+)?(.+?)\s+(?:is\s+now|now\s+costs|went\s+up\s+to|goes\s+up\s+to|increased\s+to|went\s+down\s+to)\s+(\S*\d.*)$/i, (ctx, m) => changeBill(ctx, m[1], m[2])],
   [/^skip\s+(?:the\s+)?(.+)$/i, (ctx, m) => skipBill(ctx, m[1])],
   [/^auto(?:[ -]?log)?\s+(.+)$/i, (ctx, m) => autoBill(ctx, m[1])],

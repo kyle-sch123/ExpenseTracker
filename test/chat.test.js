@@ -547,7 +547,7 @@ test('"remove 45" finds the entry with that amount and asks first', async () => 
   assert.equal((await entries()).length, 2);
   await app.tap(user, button(question, 'Delete'));
   assert.deepEqual(await amounts(), ['Lunch80']);
-  assert.match(await say('remove 999'), /could not find an entry of R 999\.00/);
+  assert.match(await say('remove 999'), /can't find an expense of R 999\.00/);
 });
 
 test('corrections with both numbers change the last expense', async () => {
@@ -557,6 +557,13 @@ test('corrections with both numbers change the last expense', async () => {
     assert.equal((await only()).total, total, text);
   }
   assert.equal(app.state.aiRequests.length, 0);
+});
+
+test('an amount with a minus is what was spent, and "refund" by itself is about the last expense', async () => {
+  assert.match(await say('coffee -45'), /\*Coffee\*: \*R 45\.00\*[\s\S]*Did you get this money back\? Reply \*refund\*/);
+  assert.match(await say('refund'), /Updated[\s\S]*\*Coffee\*: \*-R 45\.00\*/);
+  assert.equal((await only()).total, -45);
+  assert.doesNotMatch(await say('lunch 80'), /money back/);
 });
 
 test('things that are bought are not corrections', async () => {

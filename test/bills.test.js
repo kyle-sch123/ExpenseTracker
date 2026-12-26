@@ -154,6 +154,13 @@ test('which bill an entry pays', () => {
   assert.equal(find('Netflix', 199, '2026-12-20'), undefined, 'far too early');
   assert.equal(find('Netflix', 199, '2027-01-04', { currency: 'USD' }), undefined);
   assert.equal(find('Netflix', -199, '2027-01-04'), undefined, 'a refund');
+  // A fair part of what has a name of its own. Nobody pays half of Netflix.
+  assert.equal(find('Rent', RENT.amount / 2, '2027-01-02'), 'rent');
+  assert.equal(find('Rent', RENT.amount / 10, '2027-01-02'), undefined, 'too little to be sure');
+  assert.equal(find('Rent', RENT.amount / 2, '2026-12-10'), undefined, 'too early');
+  assert.equal(find('Rent a car', RENT.amount / 2, '2027-01-02'), undefined, 'something else');
+  assert.equal(find('Gym', 45, '2027-01-03'), undefined);
+  assert.equal(find('Rent', RENT.amount / 2, '2027-01-02', {}, { fromBank: true }), undefined, 'a bank statement has the exact amount');
   assert.equal(find('Salary', 25500, '2027-01-24', { type: 'income', category: 'salary' }), 'pay', 'a salary under another name');
   assert.equal(find('Gift', 25000, '2027-01-24', { type: 'income', category: 'other-income' }), undefined);
   // Only a bank statement may match by amount, and only when that says enough.
@@ -237,6 +244,34 @@ test('part payments add up, and the rest is what is still to pay', async () => {
   const [nextDue, ...rest] = await theBill();
   assert.ok(nextDue > inDays(20));
   assert.deepEqual(rest, [8000, 0, null, inDays(0)]);
+});
+
+test('a part of a bill, in everyday words', async () => {
+  const PAID = /Counts as your Rent bill/;
+  for (const [first, open, rest] of [
+    ['paid R5000 towards rent', '3,000', 'rent 3000'],
+    ['rent 5000', '3,000', 'paid the rest of the rent'],
+    ['paid 5000 of the rent', '3,000', 'paid the rest'],
+    ['paid half the rent', '4,000', 'paid the other half of the rent'],
+    ['rent part payment 2000', '6,000', 'paid the balance of the rent'],
+    ['paid a quarter of the rent', '6,000', 'paid rent'],
+  ]) {
+    await app.prisma.receipt.deleteMany();
+    await app.prisma.recurring.deleteMany();
+    await addBill();
+    assert.match(await say(first), new RegExp(`of your Rent bill so far, \\*R ${open}\\.00\\* to go`), first);
+    assert.match(await say(rest), PAID, rest);
+    const paid = await app.prisma.receipt.findMany();
+    assert.deepEqual([paid.length, paid.reduce((n, e) => n + e.total, 0)], [2, 8000], `${first}, ${rest}`);
+    assert.match(await say('paid the rest of the rent'), /already logged Rent/, 'nothing is left of it');
+  }
+});
+
+test('a payment that must be made once can be paid in parts too', async () => {
+  await say('remind me to pay the plumber 850 in 3 days');
+  assert.match(await say('paid a deposit of 400 to the plumber'), /R 400\.00 of your Plumber bill so far, \*R 450\.00\* to go/);
+  assert.match(await say('paid plumber'), /\*R 450\.00\*[\s\S]*off your list/);
+  assert.match(await say('paid half the electricity'), /How much did you pay\? I don't have a bill called \*electricity\*/);
 });
 
 test('a part payment can be all there is', async () => {

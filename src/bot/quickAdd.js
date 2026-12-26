@@ -5,7 +5,7 @@
 // is clearly not spending gives null; one that could be read two ways gets
 // `unsure`, and the handler then asks Gemini first.
 
-import { addDays, extractDate, findAhead, findDate, nearestMonthDay } from '../utils/dates.js';
+import { SPAN_OF_TIME, addDays, extractDate, findAhead, findDate, nearestMonthDay, readDeadline } from '../utils/dates.js';
 import { parseNumber, round2 } from '../utils/money.js';
 import { cut } from '../utils/text.js';
 import { findMerchant, normalizeMerchant } from '../config/merchants.js';
@@ -116,7 +116,9 @@ const WORKED_OUT = /\d\s+(?:less|minus)\s+r?\s?\d[\d.,]*(?:\s?%|\s+(?:discount|o
 const UNSURE_CUES = [
   /\b(?:withdrew|withdrawal|withdraw|drew|took out|atm)\b(?!\s+(?:fees?|charges?)\b)/i, // moving money is not spending it
   /\b(?:job|quote|quotation)\b/i, // money in or money out?
-  /\b(?:less|minus|twice(?! an? (?:week|month|year))|double|half(?![- ]yearly))\b|\bcosts\b|\bis always\b/i,
+  /\b(?:less|minus|twice(?! an? (?:week|month|year)))\b|\bcosts\b|\bis always\b/i,
+  // "Half of 900", "double what it was". "Half chicken 90" and "double burger 120" are just names.
+  /\b(?:double|half)(?![- ]yearly)(?=\s*(?:$|[,.;]|r?\s?\d)|\s+(?:of|the|that|this|what|it|is|was|my|for|from|to|by|with|on)\b)/i,
   /\b(?:because|and then|after that|but)\b/i, // a story
   /\d\s?%/,
 ];
@@ -128,7 +130,7 @@ const FILLER = new Set([
   'at', 'from', 'worth', 'total', 'came', 'about', 'around', 'approx', 'roughly', 'today', 'expense', 'expenses',
   'add', 'log', 'record', 'please', 'pls', 'also', 'then', 'me', 'received', 'receive', 'income', 'earned', 'been',
   'betaal', 'vir', 'gekoop', 'het', 'ek', 'die', "'n", 'refund', 'refunded', 'repaid', 'reimbursed', 'wait', 'gave', 'sent', 'put', 'back',
-  'yoh', 'eish', 'haibo', 'sho', 'ngithenge', 'ngikhokhe', 'took', 'transferred', 'into', 'onto', 'towards',
+  'yoh', 'eish', 'haibo', 'sho', 'ngithenge', 'ngikhokhe', 'took', 'transferred', 'into', 'onto', 'towards', 'actually', 'really',
 ]);
 
 const MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
@@ -572,6 +574,48 @@ export function takePrivate(text) {
   return { isPrivate: !not, rest: /[\p{L}\d]/u.test(rest) ? rest : '' };
 }
 
+// ── What the shop promised ───────────────────────────────────────────────────
+
+// [field, the words after which it says how long, the words before which it does]
+const PROMISES = [
+  ['warrantyUntil', /(?<!\bextended\s)\b(?:warranty|warrantie|guarantee|waarborg)\b/i, null],
+  ['returnBy', /\b(?:be\s+(?:returned|exchanged)|(?:return|exchange)(?:able)?(?:\s+(?:it|them))?)\s+(?:by|before|within|in|until|till)\b/i, /\bto\s+(?:return|exchange)(?:\s+(?:it|them))?\b|\b(?:returns?|exchange)\b(?:\s+(?:policy|period))?(?=\s*(?:[,;.)]|$))/i],
+];
+const SPAN_BEFORE = new RegExp(`(${SPAN_OF_TIME})(?:'s|')?\\s*$`, 'i');
+const LEADS_TO_DATE = /^\s*(?:(?:is|of|for|period|valid|lasts?|ends?|expires?|runs|until|till|to|on|by|up)\b\s*|[:=-]\s*)*/i;
+// "It comes with a 2 year warranty": words that say nothing without what comes after them.
+const LEADS_TO_PROMISE = new Set(['and', 'with', 'has', 'have', 'had', 'got', 'comes', 'came', 'is', 'it', 'its', "it's", 'this', 'that', 'they', 'gave', 'under', 'plus', 'a', 'an', 'the', 'can', 'could', 'may', 'still', 'i', 'we', 'me', 'us', 'incl', 'including', 'includes']);
+
+/**
+ * A warranty and a last day to return it, said with the purchase: "tv 8000, 3 year warranty", "shoes 900, return by 15 jan".
+ * @returns {null | { warrantyUntil?: string, returnBy?: string, rest: string }} both in their own words, for readDeadline()
+ */
+export function takePromises(text, today) {
+  const found = {};
+  let rest = text;
+  for (const [field, first, last] of PROMISES) {
+    const m = rest.match(first) || (last && rest.match(last));
+    if (!m) continue;
+    let [before, after] = [rest.slice(0, m.index), rest.slice(m.index + m[0].length)];
+    const span = before.match(SPAN_BEFORE);
+    if (span) {
+      [, found[field]] = span;
+      before = before.slice(0, span.index);
+    } else {
+      after = after.slice(after.match(LEADS_TO_DATE)[0].length);
+      const { index, found: said } = findDate(after, today, { future: true });
+      const until = first.test(m[0]) && (after.match(new RegExp(`^${SPAN_OF_TIME}`, 'i'))?.[0] || (index === 0 && said));
+      if (!until) continue;
+      found[field] = until;
+      after = after.slice(until.length);
+    }
+    const words = before.split(/\s+/);
+    while (words.length && (!/[\p{L}\d]/u.test(words.at(-1)) || LEADS_TO_PROMISE.has(words.at(-1).toLowerCase().replace(/^[(,;]+|[,;:]+$/g, '')))) words.pop();
+    rest = squeeze(`${words.join(' ')} ${after.replace(/^\s*\)/, '')}`);
+  }
+  return Object.keys(found).length ? { ...found, rest: /[\p{L}\d]/u.test(rest) ? rest : '' } : null;
+}
+
 // ── Bills ────────────────────────────────────────────────────────────────────
 
 /**
@@ -617,8 +661,22 @@ const SUM_BACK = '([r$€£]?\\s?\\d[\\d.,]*)';
 const PAYS_BACK = new RegExp(`(?:(?<=\\d)(?:\\s+(?:rand|bucks))?(?:\\s*[,;:-])?|[,;:-])(?:\\s+(?:but|and))?\\s+(?:my\\s+|the\\s+|our\\s+)?(\\p{L}[\\p{L}\\p{M}&'.-]*(?:\\s[\\p{L}\\p{M}&'.-]+){0,2}?)\\s+${PAYS}(?:\\s+(?:me|us))?(?:\\s+${SUM_BACK}(?:\\s+of\\s+(?:it|this|that))?)?(?:\\s+(?:for\\s+)?(?:it|this|that))?(?:\\s+back)?(?:\\s+${SUM_BACK})?\\s*[.!]*\\s*$`, 'iu');
 const NOT_A_PAYER = /^(?:i|we|you|he|she|they|it|who|nobody|no\s+one|someone|somebody|this|that|which|and|but)\b/i;
 
-/** Who pays an expense back, and the text without those words. Null when nobody does, or there is no expense in front of it. */
+/**
+ * Who pays an expense back, and the text without those words: "laptop 15000, claim from Acme, for work".
+ * Null when nobody does, or there is no expense in front of it.
+ */
 function takeClaim(text) {
+  if (!/claim|bill|charge|imburs|pa(?:y|id)|refund|cover/i.test(text)) return null;
+  const last = claimAtEnd(text);
+  if (last) return last;
+  for (const { index } of [...text.matchAll(/[,;]/g)].slice(0, 20)) {
+    const claim = claimAtEnd(text.slice(0, index));
+    if (claim) return { ...claim, rest: `${claim.rest}${text.slice(index)}` };
+  }
+  return null;
+}
+
+function claimAtEnd(text) {
   const asked = text.match(CLAIM);
   const told = asked ? null : text.match(PAYS_BACK);
   const m = asked || told;
@@ -691,6 +749,12 @@ function parseSegment(input, context) {
     return lead;
   });
   text = text.replace(/\b(?:note|notes)\s*:\s*(.+)$/i, (_, note) => { entry.note = note.trim(); return ''; });
+  const promised = asBill ? null : takePromises(text, today);
+  if (promised && /\p{L}{2}/u.test(extractAmount(promised.rest)?.rest || '')) {
+    const { rest, ...promises } = promised;
+    Object.assign(entry, promises);
+    text = ` ${rest} `;
+  }
   text = text.replace(/\(([^)]*[a-z][^)]*)\)/i, (_, note) => { entry.note ??= note.trim(); return ' '; });
 
   const business = /\b(?:for (?:work|business|the business)|work expense|business expense)\b|\bbusiness\s*$/i;
@@ -754,6 +818,7 @@ function parseSegment(input, context) {
     }
   }
 
+  const wordsLeft = squeeze(text).split(' ').length;
   let payment = extractPayment(squeeze(text));
   if (!payment.method) payment = paymentAfterAmount(payment.rest);
   // "bill credit card 2000": then it is what the bill is called.
@@ -781,7 +846,7 @@ function parseSegment(input, context) {
     || (!someone && (REFUND_CUES.test(told) || (/\bback from\b/i.test(told) && Boolean(findMerchant(told))))));
   if (refund) entry.amount = -entry.amount;
   else if (someone || taxBack || money.sign === '+' || (INCOME_CUES.test(rest) && !WAGES_PAID.test(rest)) || GOT_MONEY.test(said)) entry.type = 'income';
-  if (money.sign === '-' && entry.amount > 0) entry.type = 'expense';
+  if (money.sign === '-' && entry.amount > 0) Object.assign(entry, { type: 'expense', isMinus: true });
 
   // "lunch at Nando's" → merchant after at/from, the rest describes it.
   const income = entry.type === 'income';
@@ -837,7 +902,7 @@ function parseSegment(input, context) {
   // "Tell me about the 7 dwarfs" has a number too. Worth a second opinion.
   const words = description.split(' ').length;
   const vague = words > 6 || (!money.marked && !entry.category && !entry.recurring && words > 4);
-  if (money.unsure || someone || vague || year?.isOdd || said.split(/\s+/).length > 12 || UNSURE_CUES.some(cue => cue.test(said.replace(WORKED_OUT, ' ')))) entry.unsure = true;
+  if (money.unsure || someone || vague || year?.isOdd || wordsLeft > 12 || UNSURE_CUES.some(cue => cue.test(said.replace(WORKED_OUT, ' ')))) entry.unsure = true;
   return entry;
 }
 
@@ -853,7 +918,7 @@ function removeAlias(text, alias) {
 
 /** Drop filler words from both ends, keep the ones in the middle. */
 function cleanName(text) {
-  const words = squeeze(text).split(' ').filter(Boolean);
+  const words = squeeze(text).replace(/^((?:i|we)\s+)?(?:just\s+)?(?:re)?pa(?:id|y)\s+off\s+/i, '').split(' ').filter(Boolean);
   while (words.length && FILLER.has(words[0].toLowerCase())) words.shift();
   while (words.length && FILLER.has(words[words.length - 1].toLowerCase())) words.pop();
   return cut(words.join(' ').replace(/^[^\p{L}\d\ue000-\ue009]+|[^\p{L}\d)!'+\ue000-\ue009]+$/gu, ''), 80);
@@ -881,9 +946,16 @@ function splitRun(line, custom) {
   return separate ? parts.map(p => `${p.name} ${p.amount}`) : null;
 }
 
+/** "Claim 600 from the medical aid", "3 year warranty", "for work", "private": about the expense in front of it. */
+const isAside = (part, today) => /^(?:for\s+)?(?:work|business)$/i.test(part) || !takePrivate(part).rest
+  || takePromises(part, today)?.rest === '' || takeClaim(`item 100, ${part}`)?.rest.trim() === 'item 100';
+
 function splitSegments(line, { today, custom }) {
-  if (takeClaim(line)) return [line]; // "doctor 800, claim 600 from the medical aid" is one expense
-  const parts = line.split(/\s*[,;]\s+|\s+(?:and|&|plus|en)\s+|\s+\+\s+/i).map(s => s.trim()).filter(Boolean);
+  const parts = [];
+  for (const part of line.split(/\s*[,;]\s+|\s+(?:and|&|plus|en)\s+|\s+\+\s+/i).map(s => s.trim()).filter(Boolean)) {
+    if (parts.length && isAside(part, today)) parts.push(`${parts.pop()}, ${part}`);
+    else parts.push(part);
+  }
   if (parts.length < 2) return splitRun(line, custom) || [line];
   const complete = parts.every(p => {
     const money = extractAmount(extractDate(p, today).rest);
@@ -934,6 +1006,15 @@ function foldTips(entries) {
   }, []);
 }
 
+/** Give each its date, and work out from there how long a warranty lasts. */
+function dated(entries, sharedDate, today) {
+  for (const e of entries) {
+    e.date ??= sharedDate || today;
+    for (const field of ['warrantyUntil', 'returnBy']) if (e[field]) e[field] = readDeadline(e[field], today, e.date);
+  }
+  return entries;
+}
+
 const TOTAL_LINE = /^(?:total|totaal|sub ?total|sum|altogether|all together|in total)\s*[:=-]?\s*(.+)$/i;
 
 /** A list under the name of a shop is one visit: one entry, with the lines as its items. */
@@ -971,7 +1052,8 @@ function oneVisit(shop, entries, total, custom) {
  *   asBill: the message describes a bill, so without a rhythm it is monthly and
  *   "on the 1st" is the day it is due;
  *   once: a bill with a date but no rhythm is a single payment: "the plumber 850 on friday".
- * @returns {null | Array<{type, amount, currency, merchant, category, categoryIsExplicit, date, paymentMethod, tags, note, isBusiness, isPrivate, recurring, tip, items, unsure}>}
+ * @returns {null | Array<{type, amount, currency, merchant, category, categoryIsExplicit, date, paymentMethod, tags, note, isBusiness, isPrivate,
+ *   claimFrom, claimAmount, claimCurrency, warrantyUntil, returnBy, recurring, tip, items, unsure}>}
  *   `recurring` is { frequency, interval?, day?, weekday?, remaining?, date?, total?, isGuess?, isPlan? }:
  *   `total` is the price of what is paid in parts; `isGuess`: they did not say how often it comes back;
  *   `isPlan`: a day still to come made it a single payment, "dentist 800 tomorrow".
@@ -1020,7 +1102,7 @@ export function parseQuickAdd(text, { today, custom = [], accounts = [], asBill 
 
   const bare = lines.map(l => l.replace(PRIVATE_UP_TO_HERE, ''));
   const whole = lines.length === 1 && !asBill ? divided(bare[0], { today, custom, accounts }) : null;
-  if (whole) return [{ ...whole, ...((allPrivate || bare[0] !== lines[0]) && { isPrivate: true }), date: whole.date || sharedDate || today }];
+  if (whole) return dated([{ ...whole, ...((allPrivate || bare[0] !== lines[0]) && { isPrivate: true }) }], sharedDate, today);
 
   const entries = [];
   for (const [i, line] of bare.entries()) {
@@ -1036,7 +1118,7 @@ export function parseQuickAdd(text, { today, custom = [], accounts = [], asBill 
     entries.push(...foldTips(parsed));
   }
   if (!entries.length) return null;
-  for (const e of entries) e.date ??= sharedDate || today;
+  dated(entries, sharedDate, today);
   if (shop) return [oneVisit(shop, entries, total, custom)];
   // Without a shop the total line is only a check on the lines above it.
   if (total !== null && Math.abs(total - round2(entries.reduce((n, e) => n + e.amount, 0))) > 0.005) for (const e of entries) e.unsure = true;

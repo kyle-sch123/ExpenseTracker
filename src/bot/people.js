@@ -8,7 +8,7 @@ import { inOwnMoney, typed } from './amounts.js';
 import { readPeople } from './corrections.js';
 import { extractAmount, parseQuickAdd } from './quickAdd.js';
 import { formatDay } from '../utils/dates.js';
-import { round2 } from '../utils/money.js';
+import { formatMoney, round2 } from '../utils/money.js';
 import { cut } from '../utils/text.js';
 import { setSession } from '../services/conversationState.js';
 import { addDebt, nameKey, openDebts, settleDebt } from '../services/debts.js';
@@ -56,6 +56,35 @@ async function debt(ctx, person, text, { sign, moves = false }) {
   const balances = await accountNote(ctx.user, [transfer?.fromId, transfer?.toId]);
   const open = total > 0 ? `${created.person} owes you *${money(ctx, total)}*.` : total < 0 ? `You owe ${created.person} *${money(ctx, -total)}*.` : `You and ${created.person} are even.`;
   return ctx.reply([`🤝 Noted${note ? `: ${note}` : ''}. ${open}${rate ? `\n${rate}` : ''}`, balances].filter(Boolean).join('\n\n'));
+}
+
+// What can stand around the word "loan" itself.
+const LOAN = /^(?:(?:an?|the|my|new|small|big|personal|cash|short[- ]term|pay\s?day|home|car|student|study|business|bridging)\s+)*loan(?:\s+(?:of|for))*(?:\s+for\s+(.+))?$/i;
+
+/** "Got a loan of 5000 from Capitec": it has to go back, so it is neither income nor spending. */
+async function tookLoan(ctx, text) {
+  const from = text.match(/\s(?:from|with|at)\s+(.+?)(?=\s+for\s|\s+(?:of\s+)?r?\s?\d|\s*$)/i);
+  const said = extractAmount(from ? text.replace(from[0], ' ') : text);
+  const what = said && clean(said.rest).replace(/\s+/g, ' ');
+  const about = what?.match(LOAN);
+  if (!about) return false;
+  const note = `loan${about[1] ? ` for ${about[1]}` : ''}`;
+  const lender = from && clean(from[1]).replace(/^(?:the|my)\s+(?=\p{L})/iu, '');
+  if (lender) return debt(ctx, lender.replace(/^\p{Ll}/u, c => c.toUpperCase()), `${typed(ctx, said)} ${note}`, { sign: -1, moves: true });
+  await setSession(ctx.user.phone, 'lender', { text: `${typed(ctx, said)} ${note}` });
+  return ctx.reply(`Who is the loan of *${formatMoney(said.amount, said.currency || ctx.user.currency)}* from? For example *Capitec* or *my brother*. It has to go back, so I won't count it as income.`);
+}
+
+/** The answer to that. Returns false when it is no name. */
+export async function answerLender(ctx, { text }, who) {
+  const lender = clean(who).replace(/^(?:from|the)\s+/i, '').replace(/^\p{Ll}/u, c => c.toUpperCase());
+  return (await debt(ctx, lender, text, { sign: -1, moves: true })) !== false;
+}
+
+/** "Paid 500 on my loan", when the only loan I know of is money they owe somebody. */
+async function paidLoan(ctx, text) {
+  const loans = (await openDebts(ctx.user)).filter(p => p.amount < 0 && p.entries.some(e => /^loan\b/i.test(e.note || '')));
+  return loans.length === 1 ? settle(ctx, loans[0].person, text, -1) : false;
 }
 
 /**
@@ -149,6 +178,11 @@ export const PEOPLE_COMMANDS = [
   people(`(?:i\\s+)?(?:lent|loaned)\\s+${SUM}\\s+to\\s+${PERSON}(?:\\s+(for\\s.+))?`, (ctx, m) => debt(ctx, m[2], `${m[1]} ${m[3] || ''}`, { sign: 1, moves: true })),
   people(`${PERSON}\\s+owes\\s+me\\s+(.+)`, (ctx, m) => debt(ctx, m[1], m[2], { sign: 1 })),
   people(`(?:i\\s+)?borrowed\\s+${SUM}\\s+from\\s+${PERSON}(?:\\s+(for\\s.+))?`, (ctx, m) => debt(ctx, m[2], `${m[1]} ${m[3] || ''}`, { sign: -1, moves: true })),
+  [/^(?:i\s+|we\s+)?(?:have\s+|just\s+)*(?:got|get|take|took|taken|receive|received)\s+(?:out\s+)?((?=.*\d)(?=.*\bloan\b).+)$/i, (ctx, m) => tookLoan(ctx, m[1])],
+  [/^((?:new\s+|personal\s+|cash\s+)?loan\s+(?=.*\d)(?=(?:.*\s)?from\s).+)$/i, (ctx, m) => tookLoan(ctx, m[1])],
+  [new RegExp(`^(?:i\\s+)?(?:re)?paid\\s+(?:back\\s+)?${SUM}\\s+(?:back\\s+)?(?:on|off|of|to|towards|into|for)\\s+(?:the|my|our)\\s+(?:\\S+\\s+)?loan$`, 'i'), (ctx, m) => paidLoan(ctx, m[1])],
+  [new RegExp(`^(?:my\\s+|the\\s+)?loan\\s+(?:(?:re)?payment|instal?ment)\\s+(?:of\\s+)?${SUM}$`, 'i'), (ctx, m) => paidLoan(ctx, m[1])],
+  people(`(?:i\\s+)?(?:paid|repaid|gave|sent|returned)\\s+${SUM}(?:\\s+back)?\\s+to\\s+${PERSON}(?:\\s+back)?`, (ctx, m) => settle(ctx, m[2], m[1], -1)),
   people(`i\\s+(?:still\\s+)?owe\\s+${SUM}\\s+to\\s+${PERSON}(?:\\s+(for\\s.+))?`, (ctx, m) => debt(ctx, m[2], `${m[1]} ${m[3] || ''}`, { sign: -1 })),
   people(`i\\s+(?:still\\s+)?owe\\s+${PERSON}\\s+(.+)`, (ctx, m) => debt(ctx, m[1], m[2], { sign: -1 })),
   people(`(?:settle|settled)(?:\\s+(?:up\\s+)?(?:with\\s+)?)${PERSON}(?:\\s+(.*\\d.*))?`, async (ctx, m) => (await settle(ctx, m[1], m[2])) || ctx.reply(`There is nothing open with ${m[1]}. Send *owed* to see the list.`)),
@@ -158,7 +192,7 @@ export const PEOPLE_COMMANDS = [
   people(`(?:i\\s+)?got\\s+(?:my\\s+|the\\s+)?(.*\\d.*?)\\s+back\\s+from\\s+${PERSON}`, (ctx, m) => settle(ctx, m[2], m[1], 1)),
   people(`(?:i\\s+)?(?:paid|repaid|gave)(?:\\s+back)?\\s+${PERSON}(?:\\s+back)?(?:\\s+(?:his|her|their|the))?(?:\\s+(.*\\d.*))?`, (ctx, m) => settle(ctx, m[1].replace(/\s+back$/i, ''), m[2], -1)),
   [/^(?:we\s+)?(?:split|shared?)\s+(.*\d.*?)\s+(\d{1,2})\s*ways?$/i, (ctx, m) => splitWays(ctx, m[1], Number(m[2]))],
-  [/^(?:we\s+)?(?:split|shared?)\s+(.*\d.*?)\s+(with|between)\s+(.+)$/i, (ctx, m) => (/^\d{1,2}\s*ways?$/i.test(m[1]) ? false : splitNew(ctx, m[1], m[3], { between: /^between$/i.test(m[2]) }))],
+  [/^(?:we\s+)?(?:split|shared?)\s+(.*\d.*?)\s+(with|between)\s+(.+)$/i, (ctx, m) => (/^\d{1,2}\s*ways?$|^the\s+r?\s?[\d.,]+(?:\s+one)?$/i.test(m[1]) ? false : splitNew(ctx, m[1], m[3], { between: /^between$/i.test(m[2]) }))],
   [/^(.*\d.*?)[\s,]+(?:split|shared?)\s+(\d{1,2})\s*ways?$/i, (ctx, m) => splitWays(ctx, m[1], Number(m[2]))],
   [/^(.*\d.*?)[\s,]+(?:(?:we|i)\s+)?(?:split|shared?|(?:went\s+)?(?:half(?:-half)?|halves|50\s?\/\s?50))(?:\s+(?:it|this|that|equally|evenly|50\s?\/\s?50))?\s+(with|between)\s+(.+)$/i, (ctx, m) => splitNew(ctx, m[1], m[3], { between: /^between$/i.test(m[2]) })],
 ];

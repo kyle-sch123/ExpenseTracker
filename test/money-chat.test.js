@@ -20,22 +20,7 @@ const balances = async () => Object.fromEntries((await get('/accounts')).account
 const entries = async () => (await get('/receipts?limit=50')).entries.map(e => [e.merchant, e.total, e.category]);
 const spent = async () => (await get('/overview')).totals.spent;
 
-/**
- * A conversation: [what they say, what the answer must contain, ...]. A title in
- * square brackets taps that button of the answer before.
- */
-async function talk(...lines) {
-  let last = [];
-  for (const [text, ...expected] of lines) {
-    const title = text.match(/^\[(.+)\]$/)?.[1];
-    const button = title && last.flatMap(m => [...m.buttons, ...m.rows]).find(b => b.title.includes(title));
-    if (title) assert.ok(button, `no button "${title}" in ${JSON.stringify(last)}`);
-    last = await (title ? app.tap(user, button.id) : app.say(user, text));
-    const answer = last.map(m => m.text).join('\n~\n');
-    for (const e of expected) assert.ok(e instanceof RegExp ? e.test(answer) : answer.includes(e), `"${text}" should say ${e}, but said:\n${answer}`);
-  }
-  return last;
-}
+const talk = (...lines) => app.talk(user, lines);
 
 // ── Accounts ─────────────────────────────────────────────────────────────────
 
@@ -213,6 +198,44 @@ test('money that is lent leaves the account, a debt that is only noted does not'
 });
 
 // ── Claims ───────────────────────────────────────────────────────────────────
+
+test('a loan is money that has to go back', async () => {
+  await talk(
+    ['balance 10000'],
+    ['got a loan of 5000 from capitec', '🤝 Noted: loan. You owe Capitec *R 5,000.00*.', '🏦 *Bank account*: R 15,000.00'],
+    ['paid 500 on my loan', '✅ Noted R 500.00. Still open with Capitec: R 4,500.00.', '🏦 *Bank account*: R 14,500.00'],
+    ['took out a personal loan of 8000 from standard bank for a car', 'Noted: loan for a car', 'You owe Standard bank *R 8,000.00*'],
+    ['took a loan 3000', 'Who is the loan of *R 3,000.00* from?'],
+    ['my brother', 'You owe My brother *R 3,000.00*'],
+    ['loan 1500 from Sam', 'You owe Sam *R 1,500.00*'],
+  );
+  assert.deepEqual([await entries(), await spent()], [[], 0]);
+  assert.deepEqual(await balances(), { 'Bank account': 27000 });
+  // An answer that is no name is a message of its own.
+  await talk(['took a loan 3000', 'Who is the loan'], ['coffee 45', '✅ *Coffee*: *R 45.00*']);
+  await talk(['loan 900', '✅ *Loan*: *R 900.00*']);
+});
+
+test('what is paid back to somebody, whichever way round it is said', async () => {
+  await talk(
+    ['borrowed 500 from Sam', 'You owe Sam *R 500.00*'],
+    ['paid 200 to sam', 'Still open with Sam: R 300.00'],
+    ['gave 50 back to sam', 'Still open with Sam: R 250.00'],
+    ['paid sam 100', 'Still open with Sam: R 150.00'],
+    ['paid 100 to Thabo', '✅ *Thabo*: *R 100.00*'], // nothing is open with them
+    ['paid 80 to sam for lunch', '*R 80.00*', '🍽️ Eating out'],
+  );
+  assert.equal(await spent(), 180);
+});
+
+test('"my car loan" is the loan, when that is the only one', async () => {
+  await talk(
+    ['balance 10000'], ['balance loan 5000', '📄 *Loan*: R 5,000.00 owed'],
+    ['paid 3150 on my car loan', 'to Loan', 'does not count as spent', '📄 *Loan*: R 1,850.00 owed'],
+  );
+  assert.equal(await spent(), 0);
+  await talk(['balance home loan 900000', '*Home loan*'], ['paid 100 on my car loan', '✅ *Car Loan*: *R 100.00*']);
+});
 
 test('what someone else pays back does not count as spent', async () => {
   await talk(

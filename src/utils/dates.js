@@ -165,6 +165,10 @@ function weekdayIndex(word) {
   return WEEKDAYS.findIndex(w => w.startsWith(AFRIKAANS_DAYS[start] || start));
 }
 
+const COUNT_OF = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+const COUNT = `(?:\\d{1,3}|${Object.keys(COUNT_OF).join('|')})`;
+const wordNumber = word => COUNT_OF[word.toLowerCase()] ?? Number(word);
+
 const LEAD = '(?:\\b(?:on|from|dated|by|since)\\s+)?(?:the\\s+)?';
 // "10 january 2027", while the 2500 in "rent 10 january 2500" is what it cost.
 const YEAR = '(?:,?\\s+(20[1-3]\\d)\\b(?![.,]\\d))?';
@@ -186,7 +190,7 @@ const FUTURE_RULES = [
   [new RegExp(`${END_OF}\\s+(?:of\\s+|van\\s+)(?:next\\s+month|volgende\\s+maand)\\b`, 'i'), (_m, today) => addMonths(today, 1, 31)],
   [new RegExp(`${END_OF}\\s+(?:of\\s+|van\\s+)(?:the\\s+|this\\s+|die\\s+|hierdie\\s+)?(?:month|maand)\\b|(?:\\b(?:by|at|on|before|until|till)\\s+)?\\b(?:month[- ]?end|maandeinde)\\b`, 'i'), (_m, today) => addMonths(today, 0, 31)],
   [/\b(?:the\s+)?day after tomorrow\b|\boorm[oô]re\b/i, (_m, today) => addDays(today, 2)],
-  [/\b(?:with)?in\s+(\d{1,3}|an?|one|two|three|four|five|six)\s+(day|week|month)s?(?:'?\s+time)?\b/i, (m, today) => {
+  [new RegExp(`\\b(?:with)?in\\s+(${COUNT})\\s+(day|week|month)s?(?:'?\\s+time)?\\b`, 'i'), (m, today) => {
     const n = wordNumber(m[1]);
     if (/^m/i.test(m[2])) return addMonths(today, n);
     return addDays(today, n * (/^w/i.test(m[2]) ? 7 : 1));
@@ -216,7 +220,7 @@ const DATE_RULES = [
   [/\bon\s+(\d{1,2})-(\d{1,2})\b(?![-/\d])/i, (m, today, future) => resolvePastYear(m[2], m[1], today, future)],
   [/\b(?:on\s+)?the\s+(\d{1,2})(?:st|nd|rd|th)\b/i, (m, today, future) => nearestMonthDay(Number(m[1]), today, future)],
   [/\b(?:the\s+)?day before yesterday\b|\beergister(?:aand)?\b/i, (_m, today) => addDays(today, -2)],
-  [/\b(\d{1,3}|a|one|two|three|four|five|six)\s+(day|week)s?\s+ago\b/i,
+  [new RegExp(`\\b(${COUNT})\\s+(day|week)s?\\s+ago\\b`, 'i'),
     (m, today) => addDays(today, -wordNumber(m[1]) * (m[2].toLowerCase() === 'week' ? 7 : 1))],
   [/\b(?:yesterday|yday|gister(?:aand)?|izolo|last night)\b/i, (_m, today) => addDays(today, -1)],
   [/\b(?:(?:later\s+)?today|tonight|just now|this (?:morning|afternoon|evening)|vandag|vanoggend|vanaand|namhlanje)\b/i, (_m, today) => today],
@@ -245,7 +249,8 @@ export function findDate(text, today, { future = false } = {}) {
     if (!m) continue;
     const date = build(m, today, future);
     if (!date) continue;
-    const rest = `${text.slice(0, m.index)} ${text.slice(m.index + m[0].length)}`.replace(/\s{2,}/g, ' ').trim();
+    const after = text.slice(m.index + m[0].length).replace(/^['’]s\b/i, ''); // "yesterday's lunch"
+    const rest = `${text.slice(0, m.index)} ${after}`.replace(/\s{2,}/g, ' ').trim();
     return { date, rest, index: m.index, found: m[0] };
   }
   return { date: null, rest: text, index: -1, found: '' };
@@ -261,6 +266,19 @@ export function findDate(text, today, { future = false } = {}) {
 export function extractDate(text, today, options) {
   const { date, rest } = findDate(text, today, options);
   return { date, rest };
+}
+
+/** How long something lasts: "2 years", "six-month", "90 days". */
+export const SPAN_OF_TIME = `\\b(${COUNT})\\s*-?\\s*(day|week|month|year)s?\\b`;
+
+/** "2 years", "six months", "until 3 march 2028", "90 days" → "YYYY-MM-DD" */
+export function readDeadline(text, today, from = today) {
+  const span = text.match(new RegExp(SPAN_OF_TIME, 'i'));
+  if (!span) return extractDate(text, today, { future: true }).date;
+  const [n, unit] = [wordNumber(span[1]), span[2].toLowerCase()];
+  if (unit === 'day') return addDays(from, n);
+  if (unit === 'week') return addDays(from, n * 7);
+  return addMonths(from, unit === 'year' ? n * 12 : n);
 }
 
 const SOON_DAYS = 45;
@@ -296,11 +314,6 @@ function nearestWeekday(word, today, future) {
   const current = fromYmd(today).getUTCDay();
   if (future) return addDays(today, ((target - current + 7) % 7) || 7);
   return addDays(today, -(((current - target + 7) % 7) || 7));
-}
-
-function wordNumber(w) {
-  const words = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
-  return words[w.toLowerCase()] ?? Number(w);
 }
 
 /**

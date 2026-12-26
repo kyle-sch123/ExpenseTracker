@@ -25,23 +25,7 @@ const now = () => new Date(Date.now() + 2 * 3_600_000); // the day it is for the
 const monthEnd = (year, month) => ymd(new Date(Date.UTC(year, month + 1, 0)));
 const ordinal = n => `${n}${n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th'}`;
 
-/**
- * A conversation: [what they say, what the answer must contain, ...]. A title in
- * square brackets taps that button of the answer before.
- */
-async function talk(...lines) {
-  let last = [];
-  for (const [text, ...expected] of lines) {
-    const title = text.match(/^\[(.+)\]$/)?.[1];
-    const button = title && last.flatMap(m => [...m.buttons, ...m.rows]).find(b => b.title.includes(title));
-    if (title) assert.ok(button, `no button "${title}" in ${JSON.stringify(last)}`);
-    last = await (title ? app.tap(user, button.id) : app.say(user, text));
-    assert.equal(last.length, 1, `"${text}" should get one answer, but got ${last.length}`);
-    const answer = last[0].text;
-    for (const e of expected) assert.ok(e instanceof RegExp ? e.test(answer) : answer.includes(e), `"${text}" should say ${e}, but said:\n${answer}`);
-  }
-  return last[0];
-}
+const talk = async (...lines) => (await app.talk(user, lines, { single: true }))[0];
 
 test('an expense that says who pays it back is a new expense, and not a change to the one before', async () => {
   await talk(

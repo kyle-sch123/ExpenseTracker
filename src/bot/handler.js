@@ -17,9 +17,10 @@ import { withMedia } from '../services/whatsapp.js';
 import { runAdminCommand } from './admin.js';
 import { runCommand } from './commands.js';
 import { createContext } from './context.js';
-import { isUndo } from './corrections.js';
+import { isAboutLast } from './corrections.js';
 import { askWhatFor, replyWithSlip, saveEntries, tryCorrection } from './entries.js';
 import { continueFlow, handleAction, offerImport } from './flows.js';
+import { changeByName } from './named.js';
 import { findAmount, looksLikeQuestion, looksPrivate, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
 
 const HINT = "🤔 I didn't get that. Tell me what you spent (*coffee 45*), send a slip, or ask *how much on groceries this month?*\n\nSend *help* to see everything.";
@@ -89,16 +90,18 @@ async function handleText(ctx, input, heard) {
   ctx.said = text;
   if (!heard && isAdmin(user) && await runAdminCommand(ctx, text)) return;
   // Someone who replies to a message, or says "undo", means an earlier expense.
-  if ((ctx.replyTo || isUndo(text)) && await tryCorrection(ctx, text)) return;
+  if ((ctx.replyTo || isAboutLast(text)) && await tryCorrection(ctx, text)) return;
   if (await runCommand(ctx, text)) return;
   if (await tryCorrection(ctx, text)) return;
+  if (await changeByName(ctx, text)) return;
 
   const entries = parseQuickAdd(text, ctx);
   // A transcript is read by Gemini, except bills: those need dates our own parser knows best.
   if (heard && !entries?.some(e => e.recurring) && await useInterpretation(ctx, heard, 'voice')) return;
   const save = async () => {
     if (entries.length === 1 && !entries[0].merchant) await askWhatFor(ctx, entries[0]);
-    else await saveEntries(ctx, entries, { source: heard ? 'voice' : 'text' });
+    // "Coffee -45" is how some write what they spent, and others what they got back.
+    else await saveEntries(ctx, entries, { source: heard ? 'voice' : 'text', ...(entries.length === 1 && entries[0].isMinus && { note: '_Did you get this money back? Reply *refund*._' }) });
   };
   if (entries && (heard || !entries.some(e => e.unsure))) return save();
   const query = entries ? null : parseQuestion(text, ctx);
