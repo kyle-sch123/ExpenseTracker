@@ -10,7 +10,7 @@ import { addDays, fromYmd, isYmd, toYmd, todayIn } from '../utils/dates.js';
 import { EXPENSE_CATEGORIES, isIncomeCategory } from '../config/categories.js';
 import { TAX_CATEGORIES } from '../config/tax.js';
 import { findMerchant, merchantKey } from '../config/merchants.js';
-import { isValidCategory } from './categories.js';
+import { guessCategory, isValidCategory } from './categories.js';
 import { findRule, learnRule } from './rules.js';
 import { getRate, recentRate } from './fx.js';
 import { chooseAccount, followPayment } from './accounts.js';
@@ -202,7 +202,7 @@ export async function createEntry(user, input, {
       isBusiness ||= rule.isBusiness === true;
     }
   }
-  category ||= findMerchant(merchant, { isName: true })?.category;
+  category ||= await guessCategory(user.id, merchant, { income: type === 'income' });
   if (type === 'income' && !isIncomeCategory(category)) category = 'other-income';
   if (!category || !(await isValidCategory(user.id, category))) category = 'other';
 
@@ -349,7 +349,7 @@ export async function updateEntry(user, id, patch, { learn = true, today } = {})
   } else if (data.merchant && before.category === 'other' && (data.type ?? before.type) === 'expense') {
     // Now that the shop is known, file it properly.
     const rule = await findRule(user.id, data.merchant);
-    const guess = rule?.category || findMerchant(data.merchant, { isName: true })?.category;
+    const guess = rule?.category || await guessCategory(user.id, data.merchant);
     if (guess) data.category = guess;
   }
   if (has('subtotal')) data.subtotal = optionalAmount(patch.subtotal, 'subtotal');

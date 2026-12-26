@@ -7,7 +7,7 @@ import { formatMoney, round2 } from '../utils/money.js';
 import { addDays, addMonths, diffDays, fromYmd, isYmd, toYmd, todayIn } from '../utils/dates.js';
 import { findMerchant, merchantKey, normalizeMerchant } from '../config/merchants.js';
 import { isIncomeCategory } from '../config/categories.js';
-import { isValidCategory } from './categories.js';
+import { guessCategory, isValidCategory } from './categories.js';
 import { recentRate } from './fx.js';
 
 const UNITS = { weekly: 'week', monthly: 'month', yearly: 'year' };
@@ -106,7 +106,12 @@ function billKey(name) {
 export async function createRecurring(user, input, { isNew = false } = {}) {
   const data = await clean(user, { type: 'expense', frequency: 'monthly', interval: 1, ...input });
   if (!data.merchant || !data.amount) throw new UserError('A bill needs a name and an amount.');
-  if (!input.category && data.type === 'expense') data.category = findMerchant(data.merchant, { isName: true })?.category || 'other';
+  const unsorted = data.type === 'income' ? 'other-income' : 'other';
+  let guess = null;
+  if (!input.category) {
+    delete data.category;
+    guess = await guessCategory(user.id, data.merchant, { income: data.type === 'income' });
+  }
   const keyOf = isNew ? name => name.trim().toLowerCase() : billKey;
   const existing = (await prisma.recurring.findMany({ where: { userId: user.id, type: data.type }, orderBy: { active: 'desc' } }))
     .find(r => keyOf(r.merchant) === keyOf(data.merchant));
@@ -117,13 +122,16 @@ export async function createRecurring(user, input, { isNew = false } = {}) {
     const isSameDue = !data.nextDue || toYmd(data.nextDue) === toYmd(existing.nextDue);
     const bill = await prisma.recurring.update({
       where: { id: existing.id },
-      data: { active: true, ...(!isSameDue && { paidSoFar: 0 }), ...(existing.remaining === 0 && { remaining: null }), ...data },
+      data: {
+        active: true, ...(!isSameDue && { paidSoFar: 0 }), ...(existing.remaining === 0 && { remaining: null }),
+        ...(guess && existing.category === unsorted && { category: guess }), ...data,
+      },
     });
     return { ...bill, earlier: existing };
   }
   const today = todayIn(user.timezone);
   return {
-    ...await prisma.recurring.create({ data: { nextDue: fromYmd(today), anchorDay: Number(today.slice(8)), currency: user.currency, ...data, userId: user.id } }),
+    ...await prisma.recurring.create({ data: { nextDue: fromYmd(today), anchorDay: Number(today.slice(8)), currency: user.currency, category: guess || unsorted, ...data, userId: user.id } }),
     earlier: null,
   };
 }

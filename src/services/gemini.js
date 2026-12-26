@@ -267,7 +267,7 @@ function normalizeInterpretation({ intent, transcript, entries, query }) {
 export async function interpretText(text, { today, currency, custom = [] }) {
   return normalizeInterpretation(await askForJson({
     instruction: messageInstruction({ today, currency }),
-    parts: [{ text: `Message: """${text.slice(0, 1000)}"""` }],
+    parts: [{ text: `Message: """${text.slice(0, 4000)}"""` }],
     schema: messageSchema(categoryKeys(custom), false),
   }));
 }

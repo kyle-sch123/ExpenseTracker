@@ -130,6 +130,35 @@ test('bad input is refused with a clear message', async () => {
   assert.equal(await status(user, 'GET', '/overview?from=2026-05-01&to=2026-01-01'), 400);
 });
 
+test('without a category, everyday words decide, as they do in the chat', async () => {
+  await api('POST', '/categories', { name: 'Kids', emoji: '🧸' });
+  const names = { Coffee: 'dining', 'Kids party': 'kids', Zxqv: 'other' };
+  for (const [merchant, category] of Object.entries(names)) assert.equal((await create({ merchant, category: undefined })).category, category, merchant);
+  assert.equal((await create({ merchant: 'Pension', type: 'income', category: undefined })).category, 'other-income');
+  assert.equal((await create({ merchant: 'Salary', type: 'income', category: undefined })).category, 'salary');
+  const { id } = await create({ merchant: 'Zxqv', category: undefined });
+  assert.equal((await api('PATCH', `/receipts/${id}`, { merchant: 'Dentist' })).entry.category, 'health');
+  const bill = async data => (await api('POST', '/bills', { amount: 500, ...data })).category;
+  assert.equal(await bill({ merchant: 'Dentist' }), 'health');
+  assert.equal(await bill({ merchant: 'Salary', type: 'income' }), 'salary');
+  assert.equal(await bill({ merchant: 'Acme', type: 'income' }), 'other-income');
+  // Money out never lands in a category for money in.
+  assert.equal(await bill({ merchant: 'Salary advance' }), 'other');
+  assert.equal((await create({ merchant: 'Salary advance', category: undefined })).category, 'other');
+});
+
+test('a new amount for a bill leaves the category that was chosen for it', async () => {
+  await api('POST', '/bills', { merchant: 'Zumba with Ann', amount: 250, category: 'education' });
+  await app.say(user, 'bill zumba with ann 300 monthly');
+  const { bills } = await api('GET', '/bills');
+  assert.deepEqual(bills.map(b => [b.amount, b.category]), [[300, 'education']]);
+  // The same for money that comes in, when it was stopped and starts again.
+  const { id } = await api('POST', '/bills', { merchant: 'Acme', amount: 25000, type: 'income', category: 'salary' });
+  await api('PATCH', `/bills/${id}`, { active: false });
+  const back = await api('POST', '/bills', { merchant: 'Acme', amount: 26000, type: 'income' });
+  assert.deepEqual([back.id, back.category], [id, 'salary']);
+});
+
 test('an unknown category on a bill becomes "other"', async () => {
   assert.equal((await api('POST', '/bills', { merchant: 'X', amount: 5, category: 'nonsense' })).category, 'other');
 });

@@ -1,8 +1,9 @@
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import {
-  EXPENSE_CATEGORIES, INCOME_CATEGORIES, builtInCategory, categoryLabel,
+  EXPENSE_CATEGORIES, INCOME_CATEGORIES, builtInCategory, categoryLabel, isIncomeCategory, matchCategory,
 } from '../config/categories.js';
+import { findMerchant } from '../config/merchants.js';
 
 const PALETTE = ['#f59e0b', '#10b981', '#6366f1', '#ec4899', '#14b8a6', '#f43f5e', '#84cc16', '#8b5cf6'];
 
@@ -30,6 +31,12 @@ export async function listCategories(userId) {
     shape(builtInCategory('other'), 'expense'),
     ...INCOME_CATEGORIES.map(c => shape(c, 'income')),
   ];
+}
+
+/** What a name says about the category: a shop we know, or everyday words. Null when nothing fits. */
+export async function guessCategory(userId, name, { income = false } = {}) {
+  const key = findMerchant(name, { isName: true })?.category || matchCategory(name, await customCategories(userId), { income });
+  return key && isIncomeCategory(key) === income ? key : null;
 }
 
 /** True for a key that is stored as-is: built in, or one of the user's own. */

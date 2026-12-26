@@ -159,6 +159,14 @@ test('undo takes back the last action, one at a time', async () => {
   assert.equal((await entries()).length, 0);
 });
 
+test('a correction that changes nothing says so, and undo means the one before it', async () => {
+  await say('R250 petrol at Engen');
+  await say('it was 50');
+  assert.match(await say('category fuel'), /says that already/);
+  assert.match(await say('undo'), /Changed back[\s\S]*R 250\.00/);
+  assert.equal((await only()).total, 250);
+});
+
 test('undo after a bill, goal, budget, trip or debt leaves expenses alone', async () => {
   await say('coffee 45');
   for (const [text, model] of [
@@ -299,6 +307,22 @@ test('small talk costs no AI call, and AI being down gives a clear answer', asyn
   app.state.aiAnswers.push({ status: 429, error: 'quota' }, { status: 429, error: 'quota' });
   assert.match(await say('what a day it was with all of that 5'), /can't read that right now|didn't get that|short messages/i);
   assert.equal((await entries()).length, 0);
+});
+
+test('a long list is saved line by line, and nothing of it gets lost', async () => {
+  const list = Array.from({ length: 80 }, (_, i) => `- coffee  at   Kiosk X${String.fromCharCode(65 + i % 26)}${String.fromCharCode(65 + i / 26)}\t${40 + i}`).join('\n\n');
+  const [answer] = await app.say(user, list);
+  assert.equal(app.state.aiRequests.length, 0);
+  assert.match(answer.text, /80 saved/);
+  assert.ok(answer.text.length <= 4096);
+  const saved = await entries();
+  assert.equal(saved.reduce((n, e) => n + e.total, 0), 80 * 40 + 80 * 79 / 2);
+  assert.ok(saved.every(e => e.category === 'dining'));
+});
+
+test('a whole newsletter is not worth an AI call', async () => {
+  assert.match(await say('10 tips to save money. '.repeat(300)), /more than I can read in one go/);
+  assert.equal(app.state.aiRequests.length, 0);
 });
 
 test('a long sentence with a loose number gets a second opinion', async () => {

@@ -28,6 +28,7 @@ export async function createContext(user, message = {}) {
     accounts, // to know them by name; services/accounts.js has what is in them now
     prefix: null, // e.g. what we heard in a voice note
     said: null, // the typed message being answered
+    last: null, // what the message before this one did, see ctx.done
     replied: false,
   };
 

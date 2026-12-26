@@ -8,7 +8,7 @@
 import { addDays, extractDate, findAhead, findDate, nearestMonthDay } from '../utils/dates.js';
 import { parseNumber, round2 } from '../utils/money.js';
 import { findMerchant, normalizeMerchant } from '../config/merchants.js';
-import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryLabel, isIncomeCategory } from '../config/categories.js';
+import { categoryLabel, isIncomeCategory, matchCategory } from '../config/categories.js';
 
 export const PAYMENT_METHODS = ['Cash', 'Card', 'Online', 'EFT'];
 
@@ -527,42 +527,6 @@ export function extractFrequency(input) {
   return null;
 }
 
-const singular = w => w.replace(/(?:es|s)$/, '');
-const asWord = (key, text, weight) => {
-  const w = normalizeMerchant(text);
-  return w ? [{ key, w, weight }] : [];
-};
-const wordsOf = categories => categories.flatMap(c => [
-  ...asWord(c.key, c.key.replace(/-/g, ' '), 2), ...asWord(c.key, c.label, 2), ...c.words.flatMap(w => asWord(c.key, w, 1)),
-]);
-const EXPENSE_WORDS = wordsOf(EXPENSE_CATEGORIES);
-const INCOME_WORDS = wordsOf(INCOME_CATEGORIES);
-
-/**
- * Match a category by its name, label or everyday words.
- * @param {string} text
- * @param {{name:string}[]} custom - the user's own categories
- * @param {{ exact?: boolean, income?: boolean }} options
- */
-export function matchCategory(text, custom = [], { exact = false, income = false } = {}) {
-  const haystack = normalizeMerchant(text);
-  if (!haystack) return null;
-  const padded = ` ${haystack} `;
-  const own = custom.flatMap(c => asWord(c.name, c.name.replace(/-/g, ' '), 3));
-  const candidates = [...own, ...(income ? [...INCOME_WORDS, ...EXPENSE_WORDS] : [...EXPENSE_WORDS, ...INCOME_WORDS])];
-
-  const direct = candidates
-    .filter(c => c.w === haystack || singular(c.w) === singular(haystack))
-    .sort((a, b) => b.weight - a.weight)[0];
-  if (direct) return direct.key;
-  if (exact) return null;
-
-  const inside = candidates
-    .filter(c => padded.includes(` ${c.w} `) || padded.includes(` ${c.w}s `))
-    .sort((a, b) => b.w.length - a.w.length || b.weight - a.weight)[0];
-  return inside?.key || null;
-}
-
 // ── One expense ──────────────────────────────────────────────────────────────
 
 const TAX_REFUND = /\b(?:tax|sars|paye|uif)\s+(?:refund|return)\b|\brefund\s+from\s+sars\b/i;
@@ -877,10 +841,11 @@ function oneVisit(shop, entries, total, custom) {
  */
 export function parseQuickAdd(text, { today, custom = [], accounts = [], asBill = false, once = false }) {
   const input = String(text || '').trim();
-  if (!input || input.length > 600 || looksLikeQuestion(input)) return null;
+  if (!input || looksLikeQuestion(input)) return null;
   if (!asBill && NOT_SPENDING.some(cue => cue.test(input))) return null;
 
   const lines = input.split(/\n+/).map(l => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim()).filter(Boolean);
+  if (lines.some(l => l.length > 600)) return null;
 
   // A first line (or prefix) that is only a date applies to everything below.
   let sharedDate = null;

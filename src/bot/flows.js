@@ -1,6 +1,7 @@
 // Short conversations: the bot asked something and waits for the answer. Also
 // the buttons that are not about one entry (bills, imports, erasing data).
 
+import { matchCategory } from '../config/categories.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney } from '../utils/money.js';
 import { diffDays, extractDate, formatDay, relativeDay, toYmd } from '../utils/dates.js';
@@ -23,7 +24,7 @@ import { isUndo, parseCorrection } from './corrections.js';
 import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, splitNote } from './entries.js';
 import { plural } from './messages.js';
 import { reverse, undoLast } from './undo.js';
-import { extractAmount, looksLikeQuestion, matchCategory, parseQuickAdd, paymentMethod } from './quickAdd.js';
+import { extractAmount, looksLikeQuestion, parseQuickAdd, paymentMethod } from './quickAdd.js';
 
 // These always mean the command, even while the bot is waiting for an answer.
 const LEAVES_FLOW = /^(?:\/?(?:help|menu|hi|hello|summary|recent|bills?|budgets?|goals?|dashboard|settings|export|review|categories|household|undo|left|owed|debts|claims|accounts|balance|trips|today))$/i;
@@ -170,6 +171,7 @@ export async function continueFlow(ctx, text) {
   await clearSession(ctx.user.phone);
   if (session.step === 'done') {
     const { messageId } = session.data;
+    ctx.last = session.data;
     if (isUndo(text) && !(ctx.replyTo && ctx.replyTo !== messageId)) {
       await undoLast(ctx, session.data, text);
       return true;

@@ -7,7 +7,7 @@ import { UserError } from '../utils/errors.js';
 import { formatMoney } from '../utils/money.js';
 import { extractDate, formatDay, relativeDay, todayIn, toYmd } from '../utils/dates.js';
 import {
-  EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryEmoji, categoryLabel,
+  EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryEmoji, categoryLabel, matchCategory,
 } from '../config/categories.js';
 import {
   createEntry, deleteBatch, deleteEntry, latestEntry, ownEntry, payInFull, resolveReview, updateEntry,
@@ -21,7 +21,7 @@ import { applyRuleToPast } from '../services/rules.js';
 import { clearSession, getSession, setSession } from '../services/conversationState.js';
 import { normalizeMerchant } from '../config/merchants.js';
 import { parseCorrection, readDeadline, readPlace } from './corrections.js';
-import { firstDueDate, extractAmount, matchCategory, parseQuickAdd } from './quickAdd.js';
+import { firstDueDate, extractAmount, parseQuickAdd } from './quickAdd.js';
 import { REVIEW_TEXT, accountLine, asSlip, batchCard, billNote, cardLines, dividedCard, entryAmount, entryButtons, entryCard, entryLine, strayNote } from './messages.js';
 
 const paragraphs = (...parts) => parts.flat().filter(Boolean).join('\n\n');
@@ -410,6 +410,11 @@ const placeName = ({ category, isBusiness }) => (isBusiness ? 'for work' : categ
 async function applyPatch(ctx, id, patch, { learn } = {}) {
   const { user, today, custom } = ctx;
   const { entry, before, learned, bill, shares, alerts } = await updateEntry(user, id, patch, { today, learn });
+  const earlier = restorePatch(before, entry);
+  if (!Object.keys(earlier).length && !before.needsReview) {
+    if (ctx.last) await setSession(user.phone, 'done', ctx.last); // "undo" still means what came before this
+    return ctx.remember(await ctx.reply(entryCard(entry, { user, today, custom, title: '👍 *It says that already*' }), entryButtons(entry).slice(1)), [entry]);
+  }
   const lesson = learned && `🧠 From now on I file ${learned.merchant} under ${categoryLabel(learned.category)}.`;
   const balances = before.accountId !== entry.accountId || before.homeTotal !== entry.homeTotal
     ? await accountNote(user, [before.accountId, entry.accountId], toYmd(entry.date)) : null;
@@ -425,7 +430,7 @@ async function applyPatch(ctx, id, patch, { learn } = {}) {
   await ctx.remember(sentId, [entry]);
   // A slip without an amount cannot go back to having none.
   if (before.total === 0) await ctx.done('entries', { batchId: entry.batchId, messageId: sentId });
-  else await ctx.done('change', { id, before: restorePatch(before, entry), rule: learned && { id: learned.id, previous: learned.previous }, messageId: sentId });
+  else await ctx.done('change', { id, before: earlier, rule: learned && { id: learned.id, previous: learned.previous }, messageId: sentId });
 }
 
 async function replyRemoved(ctx, removed) {

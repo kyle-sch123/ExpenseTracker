@@ -2,7 +2,8 @@
 // employer, client or medical aid pays back.
 
 import prisma from '../db.js';
-import { matchCategory, extractAmount, parseQuickAdd } from './quickAdd.js';
+import { matchCategory } from '../config/categories.js';
+import { extractAmount, parseQuickAdd } from './quickAdd.js';
 import { formatDay } from '../utils/dates.js';
 import { round2 } from '../utils/money.js';
 import { setSession } from '../services/conversationState.js';

@@ -1,6 +1,8 @@
 // Built-in categories. `key` is what is stored in the database, so existing keys
 // must not change. Users can add their own on top (see services/categories.js).
 
+import { normalizeMerchant } from './merchants.js';
+
 // `words` are what people type for something in it, in the ways it is said here.
 // The longest one that fits wins: "dry cleaning" is not "cleaning".
 const list = words => words.split(',').map(w => w.trim());
@@ -120,4 +122,45 @@ export function categoryLabel(key) {
 
 export function categoryEmoji(key, custom = []) {
   return custom.find(c => c.name === key)?.emoji || builtInCategory(key)?.emoji || FALLBACK.emoji;
+}
+
+// ── Which category do words mean? ────────────────────────────────────────────
+
+const singular = w => w.replace(/(?:es|s)$/, '');
+const asWord = (key, text, weight) => {
+  const w = normalizeMerchant(text);
+  return w ? [{ key, w, weight }] : [];
+};
+const wordsOf = categories => categories.flatMap(c => [
+  ...asWord(c.key, c.key.replace(/-/g, ' '), 2), ...asWord(c.key, c.label, 2), ...c.words.flatMap(w => asWord(c.key, w, 1)),
+]);
+const EXPENSE_WORDS = wordsOf(EXPENSE_CATEGORIES);
+const INCOME_WORDS = wordsOf(INCOME_CATEGORIES);
+
+/**
+ * Match a category by its name, label or everyday words.
+ * @param {string} text
+ * @param {{name:string}[]} custom - the user's own categories
+ * @param {{ exact?: boolean, income?: boolean }} options
+ */
+export function matchCategory(text, custom = [], { exact = false, income = false } = {}) {
+  const haystack = normalizeMerchant(text);
+  if (!haystack) return null;
+  const padded = ` ${haystack} `;
+  const own = custom.flatMap(c => asWord(c.name, c.name.replace(/-/g, ' '), 3));
+  const candidates = [...own, ...(income ? [...INCOME_WORDS, ...EXPENSE_WORDS] : [...EXPENSE_WORDS, ...INCOME_WORDS])];
+
+  const direct = candidates
+    .filter(c => c.w === haystack || singular(c.w) === singular(haystack))
+    .sort((a, b) => b.weight - a.weight)[0];
+  if (direct) return direct.key;
+  if (exact) return null;
+
+  const inside = candidates
+    .filter(c => padded.includes(` ${c.w} `) || padded.includes(` ${c.w}s `))
+    .sort((a, b) => b.w.length - a.w.length || b.weight - a.weight);
+  // Their own category wins ("kids party"), unless a longer name has that word in it ("cat food" is not "food").
+  const mine = inside.find(c => own.includes(c));
+  const best = mine && !` ${inside[0].w} `.includes(` ${mine.w} `) ? mine : inside[0];
+  return best?.key || null;
 }

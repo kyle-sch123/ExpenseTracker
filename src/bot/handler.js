@@ -21,6 +21,8 @@ import { continueFlow, handleAction, offerImport } from './flows.js';
 import { looksLikeQuestion, looksPrivate, parseQuickAdd, paymentMethod } from './quickAdd.js';
 
 const HINT = "🤔 I didn't get that. Tell me what you spent (*coffee 45*), send a slip, or ask *how much on groceries this month?*\n\nSend *help* to see everything.";
+const TOO_LONG = "📜 That's more than I can read in one go. Please send it in shorter parts.";
+const MAX_TEXT = 4000;
 const NUMBER_WORDS = /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|honderd|duisend|vyftig|twintig|tien)\b/i;
 
 /** Answer one message from an active user. Never throws. */
@@ -70,9 +72,10 @@ async function respond(ctx, message) {
  * @param {Object} [heard] - what Gemini made of a voice note; its transcript is the text
  */
 async function handleText(ctx, input, heard) {
-  let text = String(input || '').trim();
+  let text = String(input || '').replace(/[^\S\n]+/g, ' ').replace(/ ?\n\s*/g, '\n').trim();
   const { user } = ctx;
   if (!text) return;
+  if (text.length > MAX_TEXT && !heard) { await ctx.reply(TOO_LONG); return; }
   const answer = await continueFlow(ctx, text);
   if (answer === true) return;
   if (answer) text = answer; // the last message again, with the amount put right

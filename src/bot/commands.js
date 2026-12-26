@@ -4,7 +4,7 @@
 
 import prisma from '../db.js';
 import { dashboardUrl } from '../config/settings.js';
-import { categoryEmoji, categoryLabel, isIncomeCategory } from '../config/categories.js';
+import { categoryEmoji, categoryLabel, isIncomeCategory, matchCategory } from '../config/categories.js';
 import { findMerchant, merchantKey } from '../config/merchants.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import {
@@ -31,7 +31,7 @@ import { addTrip, currentTaxYear, logbook, recordOdometer } from '../services/tr
 import { resetToken } from '../services/userService.js';
 import { answerQuestion, findCategories } from '../services/questions.js';
 import { goalDeadline } from './corrections.js';
-import { extractAmount, matchCategory } from './quickAdd.js';
+import { extractAmount } from './quickAdd.js';
 import { ACCOUNT_COMMANDS, moved, showAccounts } from './accounts.js';
 import { BILL_COMMANDS, stopBill } from './bills.js';
 import { CARD_COMMANDS } from './cards.js';

@@ -9,7 +9,8 @@
 
 import { addDays, addMonths, daysInMonth, extractDate, extractPeriod, makeYmd, toYmd } from '../utils/dates.js';
 import { findMerchant } from '../config/merchants.js';
-import { extractAmount, extractFrequency, extractPayment, matchCategory, takeAccount } from './quickAdd.js';
+import { matchCategory } from '../config/categories.js';
+import { extractAmount, extractFrequency, extractPayment, takeAccount } from './quickAdd.js';
 
 const UNDO = /^(?:undo|undo (?:that|last|it)|(?:delete|remove|scrap|cancel|erase) (?:that|this|it|(?:the |my )?last(?: one| expense| entry)?)|delete|remove|verwyder|kanselleer dit)$/i;
 const LEAD = /^(?:no|nope|sorry|oops|ag|actually|correction|fix|change|edit)\b[\s,:]*(?:that|it|last)?\s*(?:to|was|is|should be)?\s*/i;

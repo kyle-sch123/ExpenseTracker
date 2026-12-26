@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { matchCategory } from '../src/config/categories.js';
 import {
-  parseQuickAdd, extractAmount, extractFrequency, looksLikeQuestion, looksPrivate, matchCategory, firstDueDate, readBillDay,
+  parseQuickAdd, extractAmount, extractFrequency, looksLikeQuestion, looksPrivate, firstDueDate, readBillDay,
 } from '../src/bot/quickAdd.js';
 
 const TODAY = '2026-12-26'; // a Saturday
@@ -493,6 +494,8 @@ test('category names, labels and plurals match', () => {
   assert.equal(matchCategory('Fuel', [], { exact: true }), 'gas');
   assert.equal(matchCategory('takeaway', [], { exact: true }), 'dining');
   assert.equal(matchCategory('nonsense', [], { exact: true }), null);
+  const own = [{ name: 'kids' }, { name: 'food' }];
+  assert.deepEqual(['kids party', 'party', 'cat food', 'food for the braai'].map(text => matchCategory(text, own)), ['kids', 'entertainment', 'pets', 'food']);
 });
 
 test('first due date of a recurring bill', () => {
