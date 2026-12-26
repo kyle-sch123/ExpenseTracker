@@ -5,6 +5,7 @@ import { api } from '../api.js';
 import { app, category, categoriesOf } from '../store.js';
 import { aboutHome, billText, currencyOptions, money, parseAmount, plural, rands, rhythm } from '../format.js';
 import { dueText, formatDay, monthName, shiftMonth } from '../dates.js';
+import { suggestNames } from '../people.js';
 import { link } from '../router.js';
 import { bar } from '../charts.js';
 import { actionButton, checkbox, confirmDialog, empty, field, formDialog, loadInto, skeletonRows, toast } from '../ui.js';
@@ -379,15 +380,20 @@ function owed(url) {
   }
 
   function debtForm() {
-    const person = field({ label: 'Who', required: 'Type the person’s name.', attrs: { maxlength: 40, autocomplete: 'off' } });
+    const person = suggestNames(field({ label: 'Who', required: 'Type the person’s name.', attrs: { maxlength: 40, autocomplete: 'off' } }));
     const way = field({ label: 'Which way', type: 'select', options: [['1', 'They owe me'], ['-1', 'I owe them']] });
     const amount = amountField('Amount');
     const note = field({ label: 'What for', optional: true, attrs: { maxlength: 200 } });
+    const main = app.accounts.find(a => a.isMain);
+    const loan = main && checkbox({ label: ' ', hint: 'Leave this empty if it is for something you logged already.' });
+    const adapt = () => { if (loan) loan.querySelector('.check-text').firstChild.textContent = way.value === '1' ? `I gave them this money from ${main.name}` : `They gave me this money, and it went into ${main.name}`; };
+    way.input.addEventListener('change', adapt);
+    adapt();
     formDialog({
-      title: 'Add what is owed', submitLabel: 'Add', fields: [person, way, amount, note],
+      title: 'Add what is owed', submitLabel: 'Add', fields: [person, way, amount, note], extra: loan,
       submit: async () => {
-        await api('/debts', { method: 'POST', body: { person: person.value, amount: Number(way.value) * parseAmount(amount.value), note: note.value || undefined } });
-        toast('Added.');
+        await api('/debts', { method: 'POST', body: { person: person.value, amount: Number(way.value) * parseAmount(amount.value), note: note.value || undefined, moved: Boolean(loan?.checked) } });
+        toast(loan?.checked ? `Added, and the balance of ${main.name} moved with it.` : 'Added.');
         reload();
       },
     });

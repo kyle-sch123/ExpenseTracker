@@ -436,9 +436,10 @@ router.get('/debts', route(async req => ({
   names: await knownPeople(req.user),
 })));
 router.post('/debts', route(async (req, res) => {
-  const { person, amount, note } = req.body || {};
+  const { person, amount, note, moved } = req.body || {};
   res.status(201);
-  return addDebt(req.user, { person, amount, note });
+  const debt = await addDebt(req.user, { person, amount, note, moved: moved === true });
+  return { id: debt.id, person: debt.person, amount: debt.amount, note: debt.note };
 }));
 router.post('/debts/settle', route(async req => {
   const { transfer, ...result } = await settleDebt(req.user, req.body?.person, req.body?.amount);

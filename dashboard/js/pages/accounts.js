@@ -59,7 +59,7 @@ export function accounts(region, url, openIfAsked) {
         a.isMain ? h('span', { class: 'badge badge-good', text: 'Main account' }) : a.name !== kind.label && h('span', { class: 'muted small', text: kind.label })),
       h('p', { class: `figure num ${!owed && a.current < 0 ? 'is-bad' : ''}`, text: holds(data, a) }),
       h('ul', { class: 'small muted stack-sm' },
-        h('li', { text: `${since} ${moved}` }),
+        h('li', null, `${since} ${moved} `, h('a', { href: link('/transactions', { account: a.id }), dataset: { focus: `entries ${a.id}` }, text: 'See the entries' })),
         a.isMain
           ? h('li', { text: `What you pay comes out of this one, unless another account is named for that way of paying${a.payments.length ? `. Also named here: ${a.payments.join(', ')}` : ''}.` })
           : a.payments.length > 0 && h('li', { text: `Paid from here: ${a.payments.join(', ')}.` }),
@@ -67,7 +67,6 @@ export function accounts(region, url, openIfAsked) {
         owed && a.current < 0 && h('li', { text: payOffText(a) })),
       h('div', { class: 'row' },
         h('button', { type: 'button', class: 'btn', text: 'Update balance', dataset: { focus: `balance ${a.id}` }, onclick: () => balanceForm(a) }),
-        h('a', { class: 'btn btn-quiet', href: link('/transactions', { account: a.id }), dataset: { focus: `entries ${a.id}` }, text: 'See the entries' }),
         h('span', { class: 'pair push' },
           h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Change ${a.name}`, onclick: () => accountForm(a) }, icon('edit', { size: 18 })),
           h('button', {

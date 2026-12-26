@@ -6,6 +6,7 @@ import { api } from '../api.js';
 import { app, category, categoriesOf, loadProfile, memberName } from '../store.js';
 import { billText, currencyOptions, money, parseAmount as parseMoney, plural } from '../format.js';
 import { formatDay, relativeDay } from '../dates.js';
+import { suggestNames } from '../people.js';
 import { goBack, link, navigate } from '../router.js';
 import { periodLabel, periodPicker, periodQuery, readPeriod, setPeriod } from '../period.js';
 import { visit } from '../storage.js';
@@ -397,7 +398,7 @@ function openNew(startType, onClose) {
   const cat = field({ label: 'Category', type: 'select', value: draft.category || '', options: [['', 'Choose for me'], ...catOptions()] });
   const payment = field({ label: 'Paid by', type: 'select', value: draft.paymentMethod || '', options: [['', 'Not set'], ...app.paymentMethods.map(p => [p, p])], class: 'half' });
   const account = app.accounts.length > 0 && field({ label: 'Account', type: 'select', value: draft.account ?? AUTO, options: [[AUTO, 'By how you paid'], ...app.accounts.map(a => [a.id, a.name]), ['', 'No account']], hint: 'Its balance moves with this entry.' });
-  const claimFrom = field({ label: 'Someone pays it back', optional: true, value: draft.claimFrom || '', hint: 'An employer, a client, the medical aid. That part is then not counted as your spending.', attrs: { maxlength: 40, autocomplete: 'off' } });
+  const claimFrom = suggestNames(field({ label: 'Someone pays it back', optional: true, value: draft.claimFrom || '', hint: 'An employer, a client, the medical aid. That part is then not counted as your spending.', attrs: { maxlength: 40, autocomplete: 'off' } }));
   const claimAmount = field({ label: 'How much of it', type: 'money', optional: true, value: draft.claimAmount || '', hint: 'Leave empty if they pay all of it.', validate: v => (!(parseMoney(v) > 0) ? 'Use numbers only, for example 480.' : null) });
   const showClaim = () => { claimFrom.hidden = isIncome(); claimAmount.hidden = isIncome() || !claimFrom.value; };
   claimFrom.input.addEventListener('input', showClaim);

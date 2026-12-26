@@ -5,7 +5,6 @@ import prisma from '../db.js';
 import { matchCategory, extractAmount, parseQuickAdd } from './quickAdd.js';
 import { formatDay } from '../utils/dates.js';
 import { round2 } from '../utils/money.js';
-import { moveThroughMain } from '../services/accounts.js';
 import { setSession } from '../services/conversationState.js';
 import { addDebt, openDebts, settleDebt } from '../services/debts.js';
 import { accountNote, saveEntries } from './entries.js';
@@ -45,8 +44,7 @@ async function debt(ctx, person, text, { sign, moves = false }) {
   const amount = extractAmount(text);
   if (!amount || !person || NOT_A_PERSON.test(person)) return false;
   const note = clean(amount.rest).replace(/^for\s+/i, '');
-  const created = await addDebt(ctx.user, { person, amount: sign * amount.amount, note });
-  const transfer = moves ? await moveThroughMain(ctx.user, -sign * amount.amount, `${sign > 0 ? 'Lent to' : 'Borrowed from'} ${created.person}`) : null;
+  const { transfer, ...created } = await addDebt(ctx.user, { person, amount: sign * amount.amount, note, moved: moves });
   await ctx.done('debt', { id: created.id, transfer: transfer?.id });
   const total = (await openDebts(ctx.user)).find(p => p.person.toLowerCase() === created.person.toLowerCase())?.amount || 0;
   const balances = await accountNote(ctx.user, [transfer?.fromId, transfer?.toId]);

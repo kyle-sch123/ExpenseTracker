@@ -140,7 +140,7 @@ function review(dialog, body, state, onChange, { resumed = false } = {}) {
     all.addEventListener('change', () => { for (const r of rows) r.include = all.checked; draw(); });
     replace(table,
       h('div', { class: 'import-row import-head small muted' }, h('label', { class: 'check-cell' }, all), h('span', { text: 'Tick the rows to import' })),
-      h('ul', { class: 'import-list' }, rows.map((r, i) => {
+      h('ul', { class: 'import-list' }, rows.map(r => {
         const box = h('input', { type: 'checkbox', class: 'checkbox', checked: r.include, 'aria-label': `Import ${r.merchant}, ${money(r.amount)}`, onchange: () => { r.include = box.checked; tally(); li.classList.toggle('is-off', !r.include); } });
         const cat = h('select', { class: 'input', 'aria-label': `Category for ${r.merchant}`, onchange: () => { r.category = cat.value; } },
           categoriesOf(r.type).map(c => h('option', { value: c.key, text: `${c.emoji} ${c.label}`, selected: c.key === r.category })));

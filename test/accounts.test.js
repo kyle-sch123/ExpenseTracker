@@ -186,6 +186,14 @@ test('money that is paid back comes into the main account', async () => {
   await call('POST', '/debts', { person: 'James', amount: -300 });
   await call('POST', '/debts/settle', { person: 'James', amount: 100 });
   assert.deepEqual(await balances(), { Bank: 1050 });
+
+  // Lending is only money that moved when they say so; "Sam owes me for lunch" is not.
+  await call('POST', '/debts', { person: 'Lerato', amount: 400, moved: true });
+  assert.deepEqual(await balances(), { Bank: 650 });
+  await call('POST', '/debts', { person: 'Lerato', amount: 80 });
+  assert.deepEqual(await balances(), { Bank: 650 });
+  await call('POST', '/debts/settle', { person: 'Lerato' });
+  assert.deepEqual(await balances(), { Bank: 1130 });
 });
 
 test('a bank statement: withdrawals and transfers move money, the rest is spent or received', async () => {

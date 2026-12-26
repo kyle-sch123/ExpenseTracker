@@ -5,6 +5,7 @@ import { api } from '../api.js';
 import { app, category, categoriesOf, memberName } from '../store.js';
 import { billText, currencyOptions, money, parseAmount, plural } from '../format.js';
 import { formatDay } from '../dates.js';
+import { suggestNames } from '../people.js';
 import { navigate } from '../router.js';
 import { actionButton, busy, checkbox, confirmDialog, field, formAlert, formSnapshot, notice, openDialog, segmented, toast, toastError, wireForm } from '../ui.js';
 
@@ -443,7 +444,7 @@ function splitBox(first, changed) {
   const count = h('span');
   const state = h('div', { class: 'stack-sm' });
   const alertBox = h('div', { role: 'alert' });
-  const names = h('datalist', { id: uid('names') });
+  const replaces = h('p', { class: 'small muted' });
 
   const attempt = (button, work) => busy(button, async () => {
     replace(alertBox);
@@ -455,6 +456,10 @@ function splitBox(first, changed) {
     changed();
   };
 
+  const own = () => {
+    const rest = Math.round((entry.homeTotal - entry.getBack) * 100) / 100;
+    return rest > 0 ? `${cash(entry.getBack)} comes back, so ${cash(rest)} of this counts as your own spending.` : 'All of it comes back, so none of this counts as your own spending.';
+  };
   const draw = () => {
     const debts = entry.debts || [];
     count.textContent = `Shared or paid back${debts.length ? ` (${debts.length})` : ''}`;
@@ -467,11 +472,14 @@ function splitBox(first, changed) {
             h('span', { class: 'list-sub', text: d.isClaim ? (d.settled ? 'Paid it back' : 'Pays it back') : (d.settled ? 'Paid their share' : 'Owes you a share') })),
           h('span', { class: 'num', text: cash(d.amount) }), undo);
       })),
-      entry.getBack > 0 && h('p', { class: 'small muted', text: `${cash(entry.getBack)} comes back, so ${cash(Math.round((entry.homeTotal - entry.getBack) * 100) / 100)} of this counts as your own spending.` }));
+      entry.getBack > 0 && h('p', { class: 'small muted', text: own() }));
+    const open = debts.find(d => d.isClaim && !d.settled);
+    replaces.hidden = !open;
+    replaces.textContent = open ? `This replaces ${open.person}, who pays back ${cash(open.amount)} now.` : '';
   };
   draw();
 
-  const who = field({ label: 'Who pays it back', required: 'Type who pays it back, for example your employer.', hint: 'An employer, a client, the medical aid.', attrs: { maxlength: 40, autocomplete: 'off', list: names.id } });
+  const who = suggestNames(field({ label: 'Who pays it back', required: 'Type who pays it back, for example your employer.', hint: 'An employer, a client, the medical aid.', attrs: { maxlength: 40, autocomplete: 'off' } }));
   const howMuch = field({
     label: entry.currency === app.currency ? 'How much' : `How much, in ${app.currency}`, type: 'money', optional: true, hint: 'Leave empty if they pay all of it.',
     validate: v => (!(parseAmount(v) > 0) ? 'Use numbers only, for example 480.' : null),
@@ -503,7 +511,7 @@ function splitBox(first, changed) {
   }
 
   const forms = {
-    claim: h('div', { class: 'stack' }, h('div', { class: 'form-grid' }, who, howMuch), h('div', { class: 'row' }, claim)),
+    claim: h('div', { class: 'stack' }, h('div', { class: 'form-grid' }, who, howMuch), replaces, h('div', { class: 'row' }, claim)),
     split: h('div', { class: 'stack' }, people, h('div', { class: 'row' }, split),
       h('p', { class: 'small muted', text: 'Splitting again replaces the shares that are not paid back yet.' })),
   };
@@ -511,17 +519,10 @@ function splitBox(first, changed) {
   const kind = segmented({ label: 'What happens with this expense', value: 'claim', options: [['claim', 'Someone pays it back'], ['split', 'Split it']], onChange: pick });
   pick('claim');
 
-  const box = h('details', { class: 'fold', open: (entry.debts || []).length > 0 },
+  return h('details', { class: 'fold', open: (entry.debts || []).length > 0 },
     h('summary', null, count),
-    h('div', { class: 'fold-body stack' }, state, kind, forms.claim, forms.split, names, alertBox,
+    h('div', { class: 'fold-body stack' }, state, kind, forms.claim, forms.split, alertBox,
       h('p', null, h('a', { href: '/plan?tab=owed', text: 'See who owes whom' }))));
-  // Earlier names, so that the same employer or medical aid is spelled the same every time.
-  box.addEventListener('toggle', async () => {
-    if (!box.open || names.children.length) return;
-    const { people: known } = await api('/debts').catch(() => ({ people: [] }));
-    replace(names, [...known].sort((a, b) => b.claims - a.claims).map(p => h('option', { value: p.person })));
-  });
-  return box;
 }
 
 // ── Someone else’s entry ─────────────────────────────────────────────────────

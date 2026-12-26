@@ -12,15 +12,19 @@ const tidyName = name => {
   return clean.charAt(0).toUpperCase() + clean.slice(1);
 };
 
-/** Positive: they owe the user. Negative: the user owes them. */
-export async function addDebt(user, { person, amount, note, receiptId }) {
+/**
+ * Positive: they owe the user. Negative: the user owes them.
+ * @param {boolean} [debt.moved] - the money itself left or reached the main account, as with a loan
+ */
+export async function addDebt(user, { person, amount, note, receiptId, moved = false }) {
   const name = tidyName(person);
   const value = round2(Number(amount));
   if (!name) throw new UserError('Who is this with?');
   if (!Number.isFinite(value) || value === 0) throw new UserError('Please enter an amount.');
-  return prisma.debt.create({
+  const debt = await prisma.debt.create({
     data: { userId: user.id, person: name, amount: value, note: note ? String(note).slice(0, 200) : null, receiptId: receiptId || null },
   });
+  return { ...debt, transfer: moved ? await moveThroughMain(user, -value, `${value > 0 ? 'Lent to' : 'Borrowed from'} ${name}`) : null };
 }
 
 const add = debts => round2(debts.reduce((n, d) => n + d.amount, 0));
