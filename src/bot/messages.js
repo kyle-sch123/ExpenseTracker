@@ -28,6 +28,9 @@ export function entryAmount(entry, user) {
   return entry.currency === user.currency || !entry.fxRate ? own : `${own} (about ${formatMoney(entry.homeTotal, user.currency)})`;
 }
 
+/** The slip as it was before it was divided, for texts about the slip and not about one part of it. */
+export const asSlip = entry => (entry.slipId ? { ...entry, total: entry.slipTotal, homeTotal: entry.slipTotal * (entry.fxRate || 1) } : entry);
+
 export function entryLine(entry, user, today, custom = []) {
   const emoji = entry.type === 'income' ? '💰' : categoryEmoji(entry.category, custom);
   return `${emoji} *${entry.merchant}*: ${entryAmount(entry, user)} (${relativeDay(entry.date, today)})`;
@@ -75,6 +78,20 @@ export function batchCard(entries, { user, today, custom }) {
   const received = entries.filter(e => e.type === 'income').reduce((n, e) => n + e.homeTotal, 0);
   const totals = [spent && formatMoney(spent, user.currency), received && `${formatMoney(received, user.currency)} received`].filter(Boolean).join(', ');
   return `✅ *${entries.length} saved: ${totals}*\n${entries.map(e => entryLine(e, user, today, custom)).join('\n')}`;
+}
+
+const nameList = names => (names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(', ').replace(/, ([^,]*)$/, ' and $1'));
+
+/** Lines on a slip that seem to belong elsewhere, as suggestParts() found them. */
+export function strayNote(entry, strays, custom = []) {
+  const lines = strays.map(p => `${categoryEmoji(p.category, custom)} ${nameList(p.names)}: ${formatMoney(p.amount, entry.currency)}, looks like *${categoryLabel(p.category)}*`);
+  return `➗ *Not all ${categoryLabel(entry.category).toLowerCase()}?*\n${lines.join('\n')}`;
+}
+
+/** What went where after a slip was divided. */
+export function dividedCard(entry, parts, custom = []) {
+  const line = e => `${categoryEmoji(e.category, custom)} ${categoryLabel(e.category)}${e.isBusiness ? ' (for work)' : ''}: *${formatMoney(e.total, e.currency)}*`;
+  return `➗ *${entry.merchant}*, ${formatMoney([entry, ...parts].reduce((n, e) => n + e.total, 0), entry.currency)} divided:\n${[entry, ...parts].map(line).join('\n')}`;
 }
 
 /** What a payment did to a bill, as planPayment() worked it out. */

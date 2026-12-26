@@ -247,6 +247,59 @@ test('the slip reader points out what belongs elsewhere', async () => {
   assert.deepEqual([entry.total, parts[0].total, (await get(id)).suggestedParts], [650, 200, []]);
 });
 
+test('undoing the second division leaves the first alone', async () => {
+  const entry = await add();
+  const { parts: [gift] } = await divide(entry.id, { amount: 200, category: 'gifts' });
+  const { parts: [pets] } = await divide(entry.id, { amount: 100, category: 'pets' });
+  const { joinParts } = await import('../src/services/parts.js');
+  await joinParts(user, entry.id, [pets.id]);
+  assert.deepEqual((await list()).map(e => [e.id, e.total, e.slipTotal]), [[entry.id, 650, 850], [gift.id, 200, 850]]);
+});
+
+// ── In the chat ──────────────────────────────────────────────────────────────
+
+const strayItems = [
+  { name: 'Milk', quantity: 1, unit_price: 650, total: 650, other_category: 'none' },
+  { name: 'Doll', quantity: 1, unit_price: 150, total: 150, other_category: 'gifts' },
+  { name: 'Balloons', quantity: 1, unit_price: 50, total: 50, other_category: 'gifts' },
+];
+const button = (message, title) => {
+  const found = message.buttons.find(b => b.title.includes(title));
+  assert.ok(found, `no "${title}" in ${JSON.stringify(message.buttons)}`);
+  return found.id;
+};
+
+test('chat: a slip with strays is divided with one tap, and put back with another', async () => {
+  const [reply] = await app.photo(user, slip({ date: day(0), total: 850, items: strayItems }));
+  assert.match(reply.text, /Not all groceries\?\*\n🎁 Doll and Balloons: R 200\.00, looks like \*Gifts & giving\*/);
+  assert.deepEqual(reply.buttons.map(b => b.title), ['↩️ Undo', '➗ Move R 200.00', '✏️ Edit']);
+  const [divided] = await app.tap(user, button(reply, 'Move'));
+  assert.equal(divided.text, '➗ *Checkers*, R 850.00 divided:\n🛒 Groceries: *R 650.00*\n🎁 Gifts & giving: *R 200.00*');
+  assert.deepEqual((await list()).map(e => [e.category, e.total]), [['groceries', 650], ['gifts', 200]]);
+  const [again] = await app.tap(user, button(reply, 'Move'));
+  assert.match(again.text, /already divided/);
+
+  const [together] = await app.tap(user, button(divided, 'Undo'));
+  assert.match(together.text, /Together again\.\n🛒 \*Checkers\*: R 850\.00/);
+  assert.deepEqual((await list()).map(e => [e.total, e.slipId]), [[850, null]]);
+  const [gone] = await app.tap(user, button(divided, 'Undo'));
+  assert.match(gone.text, /not divided/);
+  // The first Undo is about the slip, however it is divided.
+  await app.tap(user, button(reply, 'Move'));
+  await app.tap(user, button(reply, 'Undo'));
+  assert.equal((await list()).length, 0);
+});
+
+test('chat: a possible duplicate is asked about first, with the amount of the whole slip', async () => {
+  const buffer = jpeg('the same again');
+  const [first] = await app.photo(user, slip({ date: day(0), total: 850, items: strayItems }), { buffer });
+  await app.tap(user, button(first, 'Move'));
+  assert.match((await app.photo(user, [], { buffer }))[0].text, /already sent this slip\.\n🛒 \*Checkers\*: R 850\.00/);
+  const [reply] = await app.photo(user, slip({ date: day(0), total: 850, items: strayItems }));
+  assert.match(reply.text, /duplicate\?\* You already have Checkers for R 850\.00/);
+  assert.doesNotMatch(reply.text, /Not all/);
+});
+
 test('in a household the others see the parts but cannot change them', async () => {
   const partner = await app.user({ name: 'Alex' });
   const { inviteCode } = (await call('POST', '/household', { name: 'Home' })).household ?? await call('GET', '/household');

@@ -14,12 +14,13 @@ import {
 } from '../services/expenses.js';
 import { askWhatToUndo, removedText, restorePatch, reverse } from './undo.js';
 import { splitEntry } from '../services/debts.js';
+import { divideEntry, joinParts, suggestParts } from '../services/parts.js';
 import { createRecurring, rhythm, shiftDue } from '../services/recurring.js';
 import { applyRuleToPast } from '../services/rules.js';
 import { clearSession, getSession, setSession } from '../services/conversationState.js';
 import { parseCorrection, readDeadline } from './corrections.js';
 import { firstDueDate, extractAmount, matchCategory, parseQuickAdd } from './quickAdd.js';
-import { REVIEW_TEXT, batchCard, billNote, entryAmount, entryButtons, entryCard, entryLine } from './messages.js';
+import { REVIEW_TEXT, asSlip, batchCard, billNote, dividedCard, entryAmount, entryButtons, entryCard, entryLine, strayNote } from './messages.js';
 
 const paragraphs = (...parts) => parts.flat().filter(Boolean).join('\n\n');
 
@@ -111,7 +112,7 @@ export async function saveBill(ctx, entry) {
 export async function replyWithSlip(ctx, result, extraIds = []) {
   const { user, today, custom } = ctx;
   if (result.kind === 'same-file') {
-    return ctx.reply(`👀 You already sent this slip.\n${entryLine(result.entry, user, today, custom)}`, [
+    return ctx.reply(`👀 You already sent this slip.\n${entryLine(asSlip(result.entry), user, today, custom)}`, [
       { id: `edit:${result.entry.id}`, title: '✏️ Edit' },
     ]);
   }
@@ -122,12 +123,18 @@ export async function replyWithSlip(ctx, result, extraIds = []) {
   let buttons = entryButtons(entry);
   let warning;
   if (duplicate) {
-    warning = `⚠️ *Is this a duplicate?* You already have ${duplicate.entry.merchant} for ${entryAmount(duplicate.entry, user)} on ${formatDay(duplicate.entry.date, { today })}.`;
+    warning = `⚠️ *Is this a duplicate?* You already have ${duplicate.entry.merchant} for ${entryAmount(asSlip(duplicate.entry), user)} on ${formatDay(duplicate.entry.date, { today })}.`;
     buttons = [
       { id: `dup:del:${entry.id}`, title: '🗑️ Remove this one' },
       { id: `dup:keep:${entry.id}`, title: 'Keep both' },
       { id: `edit:${entry.id}`, title: '✏️ Edit' },
     ];
+  }
+  const strays = duplicate ? [] : suggestParts(entry);
+  if (strays.length) {
+    notes.push(strayNote(entry, strays, custom));
+    const amount = formatMoney(strays.reduce((n, p) => n + p.amount, 0), entry.currency);
+    buttons[1] = { id: `divide:${entry.id}`, title: amount.length > 11 ? '➗ Move it' : `➗ Move ${amount}` }; // at most 20 characters
   }
   const id = await ctx.reply(paragraphs(entryCard(entry, { user, today, custom }), warning, notes), buttons);
   await ctx.remember([id, ctx.messageId, ...extraIds], [entry]);
@@ -165,6 +172,20 @@ export async function splitNote(ctx, entry, people, ways) {
   const { share, names } = await splitEntry(ctx.user, entry, people, ways);
   await ctx.done('split', { id: entry.id });
   return `🤝 Split: ${owes(names)} you *${formatMoney(share, ctx.user.currency)}*. Send *owed* to see who owes what.`;
+}
+
+// ── One slip, several categories ─────────────────────────────────────────────
+
+/** Move parts of an entry to other categories and show what goes where. */
+async function divide(ctx, id, input) {
+  const { entry, parts, alerts } = await divideEntry(ctx.user, id, input, { today: ctx.today });
+  const ids = parts.map(p => p.id);
+  const undo = `join:${entry.id}:${ids.join(',')}`;
+  const sentId = await ctx.reply(paragraphs(dividedCard(entry, parts, ctx.custom), alerts), [
+    { id: undo.length <= 256 ? undo : `join:${entry.id}`, title: '↩️ Undo' }, { id: `edit:${entry.id}`, title: '✏️ Edit' },
+  ]);
+  await ctx.remember(sentId, [entry]);
+  await ctx.done('parts', { id: entry.id, parts: ids, messageId: sentId });
 }
 
 // ── Finding the entry someone means ──────────────────────────────────────────
@@ -391,7 +412,7 @@ export async function showReview(ctx, intro) {
   if (entry.duplicateOfId) {
     const other = await prisma.receipt.findUnique({ where: { id: entry.duplicateOfId } });
     if (other) {
-      question = `⚠️ Looks the same as ${entryLine(other, user, today, custom)}`;
+      question = `⚠️ Looks the same as ${entryLine(asSlip(other), user, today, custom)}`;
       buttons = [{ id: `dup:del:${entry.id}`, title: '🗑️ Remove this one' }, { id: `dup:keep:${entry.id}`, title: 'Keep both' }, { id: `edit:${entry.id}`, title: '✏️ Edit' }];
     }
   }
@@ -423,6 +444,18 @@ export async function handleEntryAction(ctx, id) {
       case 'setcat': await clearSession(user.phone); await applyPatch(ctx, a, { category: b }); return true;
       case 'edit': await showEditMenu(ctx, a); return true;
       case 'ed': await chooseEdit(ctx, a, b); return true;
+      case 'divide': {
+        const strays = suggestParts(await ownEntry(user, a));
+        if (strays.length) await divide(ctx, a, strays);
+        else await ctx.reply('👍 That slip is already divided.'); // the button stays on the screen
+        return true;
+      }
+      case 'join': {
+        const entry = await joinParts(user, a, b ? b.split(',') : null);
+        await clearSession(user.phone);
+        await ctx.reply(`↩️ Together again.\n${entryLine(entry, user, ctx.today, ctx.custom)}`);
+        return true;
+      }
       case 'full': {
         const bill = await payInFull(user, a);
         await ctx.reply(bill ? billNote(bill, ctx.today) : '👍 That bill is already sorted.');

@@ -115,12 +115,17 @@ export const slipParts = (user, { slipId }) => prisma.receipt.findMany({
   where: { userId: user.id, slipId }, include: { items: true, debts: { where: { settledAt: null } } }, orderBy: { createdAt: 'desc' },
 });
 
-/** Make one entry of a divided slip again, in the category of its main part. */
-export async function joinParts(user, id) {
+/**
+ * Make one entry of a divided slip again, in the category of its main part.
+ * @param {string[]} [only] - put just these parts back into entry `id`, to undo one division
+ */
+export async function joinParts(user, id, only = null) {
   const { slipId } = await ownEntry(user, id);
-  const parts = slipId ? await slipParts(user, { slipId }) : [];
-  if (parts.length < 2) throw new UserError('This slip is not divided.', { status: 409 });
-  const [main, ...others] = parts;
+  const all = slipId ? await slipParts(user, { slipId }) : [];
+  const main = only ? all.find(p => p.id === id) : all[0];
+  const others = all.filter(p => p !== main && (!only || only.includes(p.id)));
+  if (!others.length) throw new UserError('This slip is not divided.', { status: 409 });
+  const parts = [main, ...others];
   if (others.some(p => p.type !== main.type)) throw new UserError('One part is money in and another money out, so they cannot become one.', { status: 409 });
   const ids = others.map(p => p.id);
   const add = key => (parts.every(p => p[key] === null) ? null : sum(parts, p => p[key]));
@@ -131,7 +136,7 @@ export async function joinParts(user, id) {
     prisma.receipt.update({
       where: { id: main.id },
       data: {
-        slipId: null, slipTotal: null,
+        ...(parts.length === all.length && { slipId: null, slipTotal: null }),
         total: add('total'), homeTotal: add('homeTotal'), subtotal: add('subtotal'), tax: add('tax'), tip: add('tip'),
         note: cleanText([...new Set(parts.map(p => p.note).filter(Boolean))].join('; '), 500),
         tags: cleanTags(parts.flatMap(p => p.tags)),

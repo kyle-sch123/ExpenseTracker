@@ -82,7 +82,7 @@ export async function processSlip(user, { buffer, caption, source = 'photo', tod
   const mimeType = fileTypeOf(buffer);
   if (!mimeType) throw new UserError('That file is not a photo or PDF that I can open.', { status: 415 });
   const fileHash = createHash('sha256').update(buffer).digest('hex');
-  const same = await prisma.receipt.findFirst({ where: { userId: user.id, fileHash }, include: { items: true } });
+  const same = await prisma.receipt.findFirst({ where: { userId: user.id, fileHash }, include: { items: true }, orderBy: { createdAt: 'desc' } });
   if (same) return { kind: 'same-file', entry: same };
 
   const custom = await customCategories(user.id);
