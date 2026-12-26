@@ -13,7 +13,7 @@ import { fileTypeOf } from '../utils/fileType.js';
 import { MB, takeTurns } from '../utils/limiter.js';
 import { round2 } from '../utils/money.js';
 import {
-  ACCOUNT_KINDS, accountJson, addTransfer, createAccount, deleteAccount, deleteTransfer, listAccounts, listTransfers, ownAccounts,
+  ACCOUNT_KINDS, accountJson, addTransfer, createAccount, deleteAccount, deleteTransfer, listAccounts, listTransfers, ownAccounts, withCards,
   payOff, setBalance, together, transferJson, updateAccount,
 } from '../services/accounts.js';
 import { buildWhere, byDay, loadEntries, overview, paidBackOf, priceHistory, upcomingJson } from '../services/analytics.js';
@@ -387,7 +387,8 @@ router.post('/bills/:id/pay', route(async req => {
 // ── Accounts ─────────────────────────────────────────────────────────────────
 
 async function accountOverview(req) {
-  const [accounts, transfers] = await Promise.all([listAccounts(req.user), listTransfers(req.user, { take: 30 })]);
+  const [all, transfers] = await Promise.all([listAccounts(req.user), listTransfers(req.user, { take: 30 })]);
+  const accounts = await withCards(all, today(req));
   return {
     accounts: accounts.map(a => ({ ...accountJson(a), payOff: payOff(a, today(req)) })),
     total: together(accounts), kinds: ACCOUNT_KINDS, transfers: transfers.map(transferJson),

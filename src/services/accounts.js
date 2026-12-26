@@ -7,7 +7,7 @@
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { round2 } from '../utils/money.js';
-import { addMonths, fromYmd, isYmd, toYmd, todayIn } from '../utils/dates.js';
+import { addDays, addMonths, fromYmd, isYmd, nearestMonthDay, toYmd, todayIn } from '../utils/dates.js';
 import { normalizeMerchant } from '../config/merchants.js';
 
 // `owed`: a balance below zero is normal, so "3500" means 3500 to pay back.
@@ -22,8 +22,9 @@ export const accountKind = key => ACCOUNT_KINDS.find(k => k.key === key) || ACCO
 
 // Not out of the bank, unless an account says it is for these.
 const ELSEWHERE = new Set(['Cash', 'Credit card', 'Voucher', 'Loyalty points', 'Store account']);
-// The account everyday payments come from, when nobody says otherwise.
-const EVERYDAY = ['bank', 'cash', 'card'];
+// The account everyday payments come from, when nobody says otherwise. Not a credit
+// card: whoever keeps only that one here does not pay for everything with it.
+const EVERYDAY = ['bank', 'cash'];
 
 const MAX_ACCOUNTS = 20;
 const MAX_AMOUNT = 100_000_000;
@@ -105,6 +106,43 @@ export async function listAccounts(user) {
   return accounts.map(a => ({ ...a, moved: movedBy.get(a.id) || 0, current: round2(a.balance + (movedBy.get(a.id) || 0)) }));
 }
 
+/**
+ * What has to be paid on a credit card and by when, going by what was logged.
+ *
+ * The day the statement closes still belongs to it, so the last one that closed is
+ * from yesterday at the latest. What came in after that day pays it off; what was
+ * bought after it is for the next one. A balance that was given after the due date
+ * says nothing about the statement before it, so that one counts as done.
+ * @returns {Promise<{ closedOn, nextOn, dueOn, owed, paid, left, since, isLate }|null>} without a
+ *   closing day it is about all that is owed now; null when neither day is known
+ */
+async function statementOf(account, today) {
+  const { id, current, balanceDay, statementDay, dueDay } = account;
+  if (!statementDay && !dueDay) return null;
+  if (!statementDay) {
+    const owed = Math.max(0, -current);
+    return { closedOn: null, nextOn: null, dueOn: nearestMonthDay(dueDay, today, true), owed, paid: 0, left: owed, since: 0, isLate: false };
+  }
+  const closedOn = nearestMonthDay(statementDay, addDays(today, -1), false);
+  const [{ credits, debits }] = await prisma.$queryRaw`
+    SELECT COALESCE(SUM(GREATEST(m."amount", 0)), 0)::float8 AS "credits", COALESCE(SUM(GREATEST(-m."amount", 0)), 0)::float8 AS "debits" FROM (
+      SELECT CASE WHEN "type" = 'income' THEN "homeTotal" ELSE -"homeTotal" END AS "amount" FROM "Receipt" WHERE "accountId" = ${id} AND "date" > ${fromYmd(closedOn)}
+      UNION ALL
+      SELECT CASE WHEN "toId" = ${id} THEN "amount" ELSE -"amount" END FROM "Transfer" WHERE ("toId" = ${id} OR "fromId" = ${id}) AND "date" > ${fromYmd(closedOn)}
+    ) m`;
+  const nextOn = nearestMonthDay(statementDay, today, true);
+  const dueOn = dueDay ? nearestMonthDay(dueDay, addDays(closedOn, 1), true) : null;
+  if (dueOn && dueOn < today && dueOn < toYmd(balanceDay)) return { closedOn, nextOn, dueOn, owed: 0, paid: 0, left: 0, since: round2(debits), isLate: false };
+  const owed = Math.max(0, round2(credits - debits - current)); // as it was on the day it closed
+  const left = Math.max(0, round2(owed - credits));
+  return { closedOn, nextOn, dueOn, owed, paid: round2(credits), left, since: round2(debits), isLate: Boolean(left && dueOn && dueOn < today) };
+}
+
+/** The same accounts. A credit card also gets its `statement`, and what is `free` of its limit. */
+export const withCards = (accounts, today) => Promise.all(accounts.map(async a => (a.kind !== 'card' ? a : {
+  ...a, statement: await statementOf(a, today), free: a.creditLimit ? round2(a.creditLimit + a.current) : null,
+})));
+
 export const together = accounts => round2(accounts.reduce((n, a) => n + a.current, 0));
 
 const MAX_MONTHS = 100 * 12;
@@ -133,6 +171,16 @@ export function payOff({ current, interest, monthly }, today) {
 
 // ── Changing accounts ────────────────────────────────────────────────────────
 
+const NUMBERS = [
+  ['interest', 200, 'Please enter the interest as a percentage a year, such as 11.75.'],
+  ['monthly', MAX_AMOUNT, 'Please enter what you pay off a month.'],
+  ['creditLimit', MAX_AMOUNT, 'Please enter the limit as an amount, such as 20000.'],
+];
+const DAYS = [
+  ['statementDay', 'Please enter the day the statement closes as a number from 1 to 31.'],
+  ['dueDay', 'Please enter the day it must be paid by as a number from 1 to 31.'],
+];
+
 async function readAccount(user, input, accounts, before) {
   const data = {};
   if (input.kind !== undefined || !before) {
@@ -150,12 +198,20 @@ async function readAccount(user, input, accounts, before) {
     const taken = accounts.flatMap(a => a.payments);
     data.payments = (accountKind(data.kind).payments || []).filter(p => !taken.includes(p));
   }
-  for (const [key, most, text] of [['interest', 200, 'Please enter the interest as a percentage a year, such as 11.75.'], ['monthly', MAX_AMOUNT, 'Please enter what you pay off a month.']]) {
+  for (const [key, most, text] of NUMBERS) {
     if (input[key] === undefined) continue;
     const value = input[key] === null || input[key] === '' ? null : round2(Number(input[key]));
     if (value !== null && !(value >= 0 && value < most)) throw new UserError(text);
     data[key] = value || null;
   }
+  for (const [key, text] of DAYS) {
+    if (input[key] === undefined) continue;
+    const value = input[key] === null || input[key] === '' ? null : Number(input[key]);
+    if (value !== null && !(Number.isInteger(value) && value >= 1 && value <= 31)) throw new UserError(text);
+    data[key] = value;
+  }
+  // Another kind of account has no statement.
+  if (before && data.kind && data.kind !== 'card') Object.assign(data, { creditLimit: null, statementDay: null, dueDay: null });
   return data;
 }
 
@@ -168,7 +224,7 @@ const keepUnique = (user, { id, isMain, payments }) => [
 
 const said = (user, balance) => ({ balance, balanceAt: new Date(), balanceDay: fromYmd(todayIn(user.timezone)) });
 
-/** @param {{ name?: string, kind?: string, balance?: number, payments?: string[], isMain?: boolean }} input */
+/** @param {{ name?, kind?, balance?, payments?, isMain?, interest?, monthly?, creditLimit?, statementDay?, dueDay? }} input */
 export async function createAccount(user, input) {
   const accounts = await ownAccounts(user);
   if (accounts.length >= MAX_ACCOUNTS) throw new UserError(`You can keep up to ${MAX_ACCOUNTS} accounts.`);

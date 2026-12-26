@@ -163,6 +163,8 @@ function weekdayIndex(word) {
 }
 
 const LEAD = '(?:\\b(?:on|from|dated|by|since)\\s+)?(?:the\\s+)?';
+// "10 january 2027", while the 2500 in "rent 10 january 2500" is what it cost.
+const YEAR = '(?:,?\\s+(20[1-3]\\d)\\b(?![.,]\\d))?';
 const PART_OF_DAY = '(?:\\s+(?:night|morning|afternoon|evening))?';
 // "1/4 chicken" is a quarter, not the first of April.
 const FRACTION = /^(?:1\/2|1\/3|2\/3|1\/4|3\/4)$/;
@@ -188,10 +190,10 @@ const DATE_RULES = [
   // Day first, as written in South Africa.
   [new RegExp(`${LEAD}\\b(\\d{1,2})[/-](\\d{1,2})[/-](\\d{4}|\\d{2})\\b`, 'i'),
     m => makeYmd(fullYear(m[3]), m[2], m[1])],
-  [new RegExp(`${LEAD}\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTH_WORDS})\\b\\.?(?:,?\\s+(\\d{4})\\b)?`, 'i'),
+  [new RegExp(`${LEAD}\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTH_WORDS})\\b\\.?${YEAR}`, 'i'),
     (m, today, future) => (m[3] ? makeYmd(m[3], MONTH_LOOKUP[m[2].toLowerCase()], m[1])
       : resolvePastYear(MONTH_LOOKUP[m[2].toLowerCase()], m[1], today, future))],
-  [new RegExp(`${LEAD}\\b(${MONTH_WORDS})\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?!\\s*[.,]\\d)(?:,?\\s+(\\d{4})\\b)?`, 'i'),
+  [new RegExp(`${LEAD}\\b(${MONTH_WORDS})\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?!\\s*[.,]\\d)${YEAR}`, 'i'),
     (m, today, future) => (m[3] ? makeYmd(m[3], MONTH_LOOKUP[m[1].toLowerCase()], m[2])
       : resolvePastYear(MONTH_LOOKUP[m[1].toLowerCase()], m[2], today, future))],
   [new RegExp(`${LEAD}\\b(\\d{1,2})/(\\d{1,2})\\b(?![/\\d])`, 'i'),
@@ -206,6 +208,12 @@ const DATE_RULES = [
   [/\b(?:(?:later\s+)?today|tonight|just now|this (?:morning|afternoon|evening)|vandag|vanoggend|vanaand|namhlanje)\b/i, (_m, today) => today],
   [new RegExp(`\\b(?:tomorrow|m\u00f4re|ngomso|kusasa)\\b${PART_OF_DAY}`, 'i'), (_m, today) => addDays(today, 1)],
   [/\blast week\b/i, (_m, today) => addDays(today, -7)],
+  // From thursday on "this weekend" is the one that is coming.
+  [/\b(?:(?:on|over)\s+)?(last|this|the)\s+weekend\b/i, (m, today) => {
+    const day = (fromYmd(today).getUTCDay() + 1) % 7; // since saturday
+    if (/last/i.test(m[1])) return addDays(today, -day - (day < 2 ? 7 : 0));
+    return day < 2 ? today : day < 5 ? addDays(today, -day) : null;
+  }],
   [new RegExp(`\\b(?:(?:on|last|this|next)\\s+)(${WEEKDAY_WORDS})\\b${PART_OF_DAY}`, 'i'), (m, today, future) => nearestWeekday(m[1], today, future)],
   [new RegExp(`\\b(?:op\\s+)?(${WHOLE_WEEKDAYS})\\b${PART_OF_DAY}`, 'i'), (m, today, future) => nearestWeekday(m[1], today, future)],
   // Short names and a bare "12th" only at the very end: "taxi 20 mon", "lunch 120 12th".
@@ -239,6 +247,23 @@ export function findDate(text, today, { future = false } = {}) {
 export function extractDate(text, today, options) {
   const { date, rest } = findDate(text, today, options);
   return { date, rest };
+}
+
+const SOON_DAYS = 45;
+const LONG_AGO_DAYS = 300;
+
+/**
+ * A day that is still to come: "tomorrow", "next friday", "in 3 days", "10 january 2027",
+ * and in december also "5 jan". Null for a day that may well have passed.
+ * @returns {null|{ date: string, index: number, found: string }}
+ */
+export function findAhead(text, today) {
+  const ahead = findDate(text, today, { future: true });
+  if (!ahead.date || ahead.date <= today) return null;
+  if (/\b(?:next|coming)\b/i.test(ahead.found)) return ahead;
+  const behind = findDate(text, today).date;
+  if (!behind || behind > today) return ahead;
+  return diffDays(today, behind) > LONG_AGO_DAYS && diffDays(ahead.date, today) <= SOON_DAYS ? ahead : null;
 }
 
 /** "the 15th" → the latest 15th that has passed, or the next one. */

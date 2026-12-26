@@ -6,7 +6,7 @@ import { UserError } from '../utils/errors.js';
 import { formatMoney } from '../utils/money.js';
 import { toYmd } from '../utils/dates.js';
 import { removeBudget, setBudget } from '../services/budgets.js';
-import { deleteAccount, deleteTransfer, restoreBalance } from '../services/accounts.js';
+import { deleteAccount, deleteTransfer, listAccounts, restoreBalance, updateAccount, withCards } from '../services/accounts.js';
 import { claimEntry, deleteDebt, dropShares, reopenDebts } from '../services/debts.js';
 import { deleteBatch, deleteEntry, latestEntry, ownEntry, updateEntry } from '../services/expenses.js';
 import { contribute, deleteGoal } from '../services/goals.js';
@@ -14,7 +14,7 @@ import { joinParts } from '../services/parts.js';
 import { deleteRecurring, restoreRecurring } from '../services/recurring.js';
 import { deleteRule, learnRule } from '../services/rules.js';
 import { deleteTrip } from '../services/trips.js';
-import { accountLine, entryCard, entryLine, plural } from './messages.js';
+import { accountLine, cardLines, entryCard, entryLine, plural } from './messages.js';
 
 /** The earlier values of whatever changed, in the form updateEntry() takes. */
 export function restorePatch(before, after) {
@@ -83,6 +83,11 @@ const REVERSE = {
   async balance(ctx, { id, before }) {
     if (!before) return `↩️ Removed the account ${(await deleteAccount(ctx.user, id)).name}.`;
     return `↩️ Back as it was.\n${accountLine(await restoreBalance(ctx.user, before), ctx.user.currency)}`;
+  },
+  async card(ctx, { id, before }) {
+    await updateAccount(ctx.user, id, before);
+    const [card] = await withCards((await listAccounts(ctx.user)).filter(a => a.id === id), ctx.today);
+    return `↩️ Back as it was.\n${[accountLine(card, ctx.user.currency), ...cardLines(card, ctx)].join('\n   ')}`;
   },
   async transfer(ctx, { id, bills = [] }) {
     const { amount } = await deleteTransfer(ctx.user, id);

@@ -5,7 +5,7 @@
 // is clearly not spending gives null; one that could be read two ways gets
 // `unsure`, and the handler then asks Gemini first.
 
-import { addDays, extractDate, findDate, nearestMonthDay } from '../utils/dates.js';
+import { addDays, extractDate, findAhead, findDate, nearestMonthDay } from '../utils/dates.js';
 import { parseNumber, round2 } from '../utils/money.js';
 import { findMerchant, normalizeMerchant } from '../config/merchants.js';
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryLabel, isIncomeCategory } from '../config/categories.js';
@@ -26,7 +26,7 @@ const PAYMENT_WORDS = [
   ['Voucher', 'gift voucher', 'gift card', 'voucher'],
   ['Loyalty points', 'loyalty points', 'ebucks', 'e-bucks', 'points'],
   ['EFT', 'bank transfer', 'eft', 'transfer'],
-  ['Credit card', 'credit card'], // not from the bank yet, so a way of paying of its own
+  ['Credit card', 'credit card', 'kredietkaart'], // not from the bank yet, so a way of paying of its own
   ['Card', 'debit card', 'cheque card', 'card', 'credit', 'debit', 'visa', 'mastercard', 'amex', 'tap', 'kaart'],
   ['Cash', 'cash', 'kontant'],
   ['Online', 'online'],
@@ -578,6 +578,23 @@ const FROM_WALLET = /\s(?:out\s+of|from)\s+(?:my|the)\s+(?:wallet|purse|pocket)(
 // Somebody else pays it back: "claim from Acme", "claim 800 back from Discovery", "bill to the client".
 const CLAIM = /[\s,;:-]+(?:(?:i(?:'ll|\s+will|\s+can)\s+|to\s+)?(?:re)?claim(?:\s+(?:it|this|that))?(?:\s+back)?(?:\s+(r?\s?\d[\d.,]*)(?:\s+of\s+(?:it|this|that))?)?(?:\s+back)?\s+from|(?:bill|charge)(?:\s+(?:it|this|that))?\s+to|(?:to\s+be\s+|will\s+be\s+|gets?\s+)?(?:re-?imbursed|paid\s+back|refunded)\s+by)\s+(?:my\s+|the\s+)?(\p{L}[\p{L}\p{M}&'. -]{0,38}?)\s*[.!]*\s*$/iu;
 
+// "Dentist 800 tomorrow" is a plan, "booked a flight 2500 for next friday" is not.
+const HAPPENED = /\b(?:paid|spent|bought|got|gave|sent|took|booked|ordered|betaal|gekoop)\b/i;
+const BEGINS = /\s(?:starting|starts|beginning|begins|from)\s+(?:on\s+)?$/i;
+
+/** What is still to be paid, with its date taken out of the text. Null when it may have been paid. */
+function takePlan(text, today) {
+  const ahead = HAPPENED.test(text) ? null : findAhead(text, today);
+  if (!ahead) return null;
+  const before = text.slice(0, ahead.index);
+  if (/\bfor\s+(?:the\s+)?$/i.test(before)) return null; // "tickets 900 for tomorrow"
+  const begins = BEGINS.test(before) || /^from\b/i.test(ahead.found);
+  return {
+    recurring: { frequency: 'monthly', date: ahead.date, day: Number(ahead.date.slice(8)), ...(begins ? { isGuess: true } : { remaining: 1, isPlan: true }) },
+    rest: `${begins ? before.replace(BEGINS, ' ') : before} ${text.slice(ahead.index + ahead.found.length)}`,
+  };
+}
+
 function parseSegment(segment, context) {
   const { today, custom, accounts, asBill, once } = context;
   let text = ` ${segment} `.replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/\bpay day\b/i, 'payday');
@@ -601,7 +618,11 @@ function parseSegment(segment, context) {
   const spoken = extractFrequency(text) || (spread && { ...spread.rhythm, rest: text });
   // A bill has no rhythm word of its own: "bill rent 6500 on the 1st" is monthly.
   const frequency = spoken || (asBill ? { frequency: 'monthly', day: null, rest: text } : null);
-  if (frequency) {
+  const plan = frequency ? null : takePlan(text, today);
+  if (plan) {
+    entry.recurring = plan.recurring;
+    text = plan.rest;
+  } else if (frequency) {
     const { rest, ...spec } = frequency;
     const instalments = spread ? { remaining: spread.times, rest } : takeInstalments(rest, spec);
     const due = spec.frequency === 'monthly' && !spec.day ? takeBillDay(instalments.rest) : { day: null, rest: instalments.rest };
@@ -618,7 +639,7 @@ function parseSegment(segment, context) {
   } else {
     const dated = findDate(text, today);
     // "for 3 Jan" and days still to come say what it is for, not when it was paid.
-    const purpose = dated.date && (dated.date > today
+    const purpose = dated.date && (dated.date > today || /\bnext\b/i.test(dated.found)
       || (/\bfor\s+(?:the\s+)?$/i.test(text.slice(0, dated.index)) && !/yesterday|today|gister|izolo|last/i.test(dated.found)));
     if (purpose) text = `${text.slice(0, dated.index)}${hide(dated.found)}${text.slice(dated.index + dated.found.length)}`;
     else if (dated.date) { entry.date = dated.date; text = dated.rest; }
@@ -849,8 +870,9 @@ function oneVisit(shop, entries, total, custom) {
  *   "on the 1st" is the day it is due;
  *   once: a bill with a date but no rhythm is a single payment: "the plumber 850 on friday".
  * @returns {null | Array<{type, amount, currency, merchant, category, categoryIsExplicit, date, paymentMethod, tags, note, isBusiness, recurring, tip, items, unsure}>}
- *   `recurring` is { frequency, interval?, day?, weekday?, remaining?, date?, total?, isGuess? }:
- *   `total` is the price of what is paid in parts; `isGuess`: they did not say how often it comes back.
+ *   `recurring` is { frequency, interval?, day?, weekday?, remaining?, date?, total?, isGuess?, isPlan? }:
+ *   `total` is the price of what is paid in parts; `isGuess`: they did not say how often it comes back;
+ *   `isPlan`: a day still to come made it a single payment, "dentist 800 tomorrow".
  *   `unsure` marks a reading that needs a second opinion before it is saved.
  */
 export function parseQuickAdd(text, { today, custom = [], accounts = [], asBill = false, once = false }) {

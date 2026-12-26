@@ -421,3 +421,29 @@ test('the dashboard: a single payment has no monthly cost, and skipping it is th
   assert.deepEqual([skipped.active, skipped.remaining], [false, 0]);
   assert.equal((await app.api(user, 'POST', '/bills', { merchant: 'Plumber', amount: 600, nextDue: inDays(9), remaining: 1 })).status, 201, 'the same name can be used again');
 });
+
+test('what is due is still to be paid', async () => {
+  assert.match(await say('water bill 450 due 7 january'), /R 450\.00 once/);
+  assert.match(await say('the plumber 850 is due in 3 days'), /\*Plumber\*: R 850\.00 once/);
+  assert.match(await say('rent 8000 due on the 1st'), /R 8,000\.00 monthly/);
+  assert.match(await say('rent is due on the 3rd'), /📅 \*Rent\*: R 8,000\.00 monthly/);
+  assert.match(await say('car licence is due in 2 weeks'), /How much is \*Car Licence\*\?/);
+  await say('750');
+  const [, plumber, rent, licence] = (await bills()).map(b => [b.merchant, b.amount, b.remaining, ymd(b.nextDue)]);
+  assert.deepEqual([plumber, rent.slice(0, 3), rent[3].slice(8), licence], [['Plumber', 850, 1, inDays(3)], ['Rent', 8000, null], '03', ['Car Licence', 750, 1, inDays(14)]]);
+  assert.equal(await app.prisma.receipt.count(), 0);
+});
+
+test('a payment for a day ahead waits on the list, unless it was paid already', async () => {
+  const [plan] = await app.say(user, 'dentist 800 tomorrow');
+  assert.match(plan.text, /🔔 \*Dentist\*: R 800\.00 once\nDue: tomorrow/);
+  assert.equal(await app.prisma.receipt.count(), 0);
+  assert.match(await tapOn(plan, 'Already paid'), /\*Dentist\*: \*R 800\.00\*[^]*off your list/);
+  assert.deepEqual([await app.prisma.receipt.count(), (await bills())[0].active], [1, false]);
+  assert.match(await say('coffee 45, plumber 850 tomorrow'), /Coffee[^]*🔔 \*Plumber\*/);
+  assert.equal(await app.prisma.receipt.count(), 2);
+  await say('bill rent 8000 on the 1st');
+  assert.match(await say('rent 8000 tomorrow'), /\*Rent\* is on your list already/);
+  assert.match(await say('salary 25000 tomorrow'), /Expected: tomorrow/);
+  assert.match(await say('how much do I still have to pay this month?'), /Money coming in/);
+});

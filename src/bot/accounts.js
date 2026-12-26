@@ -5,11 +5,11 @@ import { extractDate, formatDay } from '../utils/dates.js';
 import { normalizeMerchant } from '../config/merchants.js';
 import { UserError } from '../utils/errors.js';
 import {
-  accountKind, addTransfer, createAccount, deleteAccount, deleteTransfer, findAccount, listAccounts, ownAccounts, payOff, setBalance, together,
+  accountKind, addTransfer, createAccount, deleteAccount, deleteTransfer, findAccount, listAccounts, ownAccounts, payOff, setBalance, together, withCards,
 } from '../services/accounts.js';
 import { findRecurring, skipRecurring } from '../services/recurring.js';
 import { accountNote } from './entries.js';
-import { accountLine, clean, money } from './messages.js';
+import { accountLine, cardLines, clean, money } from './messages.js';
 import { extractAmount } from './quickAdd.js';
 
 // What kind of account a name stands for, when they keep none with that name yet.
@@ -69,15 +69,18 @@ export async function showAccounts(ctx, name = '') {
   const one = tidy(name) && meant(accounts, name);
   if (tidy(name) ? !one : !accounts.length) return false;
   if (one && !one.id) return ctx.reply(`I don't know what is there yet. Send *balance ${one.name.toLowerCase()} 5000* with the right amount, and I keep track of it.`);
-  const shown = one ? [one] : accounts;
-  const plan = a => {
+  const shown = await withCards(one ? [one] : accounts, ctx.today);
+  const about = a => {
     const paid = payOff(a, ctx.today);
-    if (!paid) return '';
-    return paid.never ? `\n   ${money(ctx, a.monthly, 0)} a month does not cover the interest.` : `\n   Paid off by ${formatDay(paid.on).split(' ').slice(1).join(' ')} at ${money(ctx, a.monthly, 0)} a month`;
+    return [
+      line(ctx, a),
+      ...cardLines(a, ctx),
+      paid && (paid.never ? `${money(ctx, a.monthly, 0)} a month does not cover the interest.` : `Paid off by ${formatDay(paid.on).split(' ').slice(1).join(' ')} at ${money(ctx, a.monthly, 0)} a month`),
+    ].filter(Boolean).join('\n   ');
   };
   return ctx.reply([
     !one && '🏦 *Your accounts*',
-    shown.map(a => `${line(ctx, a)}${plan(a)}`).join('\n'),
+    shown.map(about).join('\n'),
     shown.length > 1 && `Together: *${money(ctx, together(shown))}*`,
     `_Not right? Send *balance ${shown[0].isMain ? '' : `${shown[0].name.toLowerCase()} `}5000* with what it really is._`,
   ].filter(Boolean).join('\n\n'), [{ id: 'cmd:left', title: '💵 Left to spend' }]);
@@ -86,14 +89,15 @@ export async function showAccounts(ctx, name = '') {
 /** How a new account keeps up with what is logged. */
 function keepsUp({ kind, name, isMain }) {
   if (kind === 'cash') return 'What you pay in *cash* comes off it, and *withdrew 300* adds to it.';
-  if (kind === 'card') return 'What you pay by *credit card* adds to it, and *paid 2000 on my credit card* pays it off.';
+  if (kind === 'card') return 'What you pay by *credit card* adds to it, and *paid 2000 on my credit card* pays it off.\nWhen must it be paid? Send *credit card due on the 10th*, and I remind you in time.';
   if (isMain) return 'From now on what you log moves it. Send *balance* to see it, and *balance 5000* with the right amount when it is off.';
   return `Send *${accountKind(kind).owed ? 'paid 500 on' : 'moved 500 to'} ${name.toLowerCase()}* when you add to it, or *balance ${name.toLowerCase()} 5000* when it changed.`;
 }
 
-async function startAccount(ctx, { kind, name }, balance) {
-  const account = await createAccount(ctx.user, { kind, name, balance });
+export async function startAccount(ctx, input, balance, { quiet = false } = {}) {
+  const account = await createAccount(ctx.user, { ...input, balance });
   await ctx.done('balance', { id: account.id });
+  if (quiet) return account;
   return ctx.reply(`${line(ctx, { ...account, current: account.balance })}\n\n${keepsUp(account)}`, [{ id: `acct:del:${account.id}`, title: '↩️ Undo' }, { id: 'cmd:balance', title: '🏦 All accounts' }]);
 }
 
@@ -165,8 +169,8 @@ const WHY = {
 async function record(ctx, accounts, { amount, date, from, to, purpose, bill }) {
   const main = accounts.find(a => a.isMain) || null;
   const isCash = to?.kind === 'cash';
-  if (!from && main !== to) from = main;
-  if (!to && main !== from) to = main;
+  if (!from && main?.id !== to?.id) from = main;
+  if (!to && main?.id !== from?.id) to = main;
   if (from && from.id === to?.id && from.id) throw new UserError('That is the same account twice. For example: *moved 500 from savings to bank*');
   const count = isCash
     ? { id: `count:cash:${amount}:${purpose || 'Cash'}`.slice(0, 256), title: '💸 Count as spent' }
@@ -186,7 +190,7 @@ async function record(ctx, accounts, { amount, date, from, to, purpose, bill }) 
   const route = [from && `from ${from.name}`, to && `to ${isCash && !to.id ? 'cash' : to.name}`].filter(Boolean).join(' ');
   return ctx.reply([
     `🔁 *${money(ctx, amount)}* ${route}${date && date !== ctx.today ? ` (${formatDay(date, { today: ctx.today })})` : ''}\n${WHY[to?.kind] || WHY.bank}`,
-    await accountNote(ctx.user, [from?.id, to?.id], date || ctx.today),
+    await accountNote(ctx.user, [from?.id, to?.id], date || ctx.today, { inFull: true }),
     next && `🔁 That settles your ${bill.merchant} bill for now. Next one: ${formatDay(next.nextDue, { today: ctx.today })}.`,
     missing && !isCash && `_To follow ${missing.name} too, send *balance ${missing.name.toLowerCase()} 5000* with the right amount._`,
   ].filter(Boolean).join('\n\n'), [{ id: `acct:undo:${transfer.id}`, title: '↩️ Undo' }, count]);
@@ -269,9 +273,27 @@ async function paidOff(ctx, text) {
   return record(ctx, accounts, { amount: amount.amount, date, from, to: account, bill: isBill ? bill : null });
 }
 
+/**
+ * Pay what is left of a card's statement, out of the main account.
+ * @param {number} [most] - what a message said there was to pay; some of it may be paid since
+ */
+export async function payCard(ctx, id, most = Infinity) {
+  const accounts = await listAccounts(ctx.user);
+  const [card] = await withCards(accounts.filter(a => a.id === id), ctx.today);
+  if (!card) return ctx.reply('That card is no longer on your list.');
+  if (!card.statement && most === Infinity) return ctx.reply(`How much did you pay? Send it like *paid 2000 on ${card.name.toLowerCase()}*.`);
+  const amount = Math.min(most, card.statement ? card.statement.left : Math.max(0, -card.current));
+  if (!amount) return ctx.reply([`👍 There is nothing to pay on it now.\n${line(ctx, card)}`, ...cardLines(card, ctx)].join('\n   '));
+  return record(ctx, accounts, { amount, to: card });
+}
+
 // ── Buttons ──────────────────────────────────────────────────────────────────
 
 export async function handleAccountAction(ctx, action, value) {
+  if (action === 'pay') {
+    const [id, amount] = value.split(':');
+    return payCard(ctx, id, Number(amount) || undefined);
+  }
   if (action === 'new') {
     const [amount, ...name] = value.split(':');
     return addAccount(ctx, `${name.join(':')} ${amount}`);

@@ -34,6 +34,7 @@ import { goalDeadline } from './corrections.js';
 import { extractAmount, matchCategory } from './quickAdd.js';
 import { ACCOUNT_COMMANDS, moved, showAccounts } from './accounts.js';
 import { BILL_COMMANDS, stopBill } from './bills.js';
+import { CARD_COMMANDS } from './cards.js';
 import { showReview } from './entries.js';
 import { HELP_MENU, clean, entryLine, helpText, money, plural } from './messages.js';
 import { NAME, PEOPLE_COMMANDS } from './people.js';
@@ -592,6 +593,8 @@ const COMMANDS = [
   [/^(?:remove|delete|stop|clear|cancel)\s+(?:(.+?)\s+budget|budget\s+(?:for\s+)?(.+))$/i, (ctx, m) => dropBudget(ctx, m[1] || m[2])],
   [/^(?:set\s+)?(?:a\s+)?(?:(my|personal)\s+)?budget\s+(.+)$/i, (ctx, m) => budget(ctx, `${m[1] || ''} ${m[2]}`.trim())],
   [/^(?:set\s+)?((?:my\s+)?[\p{L} &-]+?)\s+budget\s+(?:to\s+|of\s+|is\s+)?(\S.*)$/iu, (ctx, m) => (extractAmount(m[2]) ? budget(ctx, `${m[1]} ${m[2]}`) : false)],
+
+  ...CARD_COMMANDS,
 
   ...BILL_COMMANDS,
 

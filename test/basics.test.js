@@ -89,6 +89,9 @@ test('dates in a sentence', () => {
   };
   for (const [text, date] of Object.entries(coming)) assert.deepEqual(extractDate(text, TODAY, { future: true }), { date, rest: '' }, text);
   assert.equal(nearestMonthDay(31, '2026-02-10', true), '2026-02-28');
+  assert.deepEqual(extractDate('rent 10 january 2500', TODAY, { future: true }), { date: '2027-01-10', rest: 'rent 2500' }, 'an amount, not a year');
+  assert.deepEqual(extractDate('rent 10 january 2027 2500', TODAY), { date: '2027-01-10', rest: 'rent 2500' });
+  assert.deepEqual(['2026-12-23', '2026-12-24', '2026-12-27'].map(today => extractDate('this weekend', today).date), ['2026-12-19', null, '2026-12-27']);
 });
 
 test('periods in a sentence', () => {

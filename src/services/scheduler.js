@@ -12,7 +12,8 @@ import { budgetStatus, describeBudget } from './budgets.js';
 import { customCategories } from './categories.js';
 import { createEntry, repairExchangeRates } from './expenses.js';
 import { deliverNotices, queueNotice } from './notifications.js';
-import { dueBetween, isOnce, listRecurring, ownRecurring, rhythm, suggestRecurring, toPay } from './recurring.js';
+import { dueBetween, listRecurring, ownRecurring, rhythm, suggestRecurring, toPay } from './recurring.js';
+import { billLine, billReminder, cardReminder, cardStage, cardsToPay, dueSoon } from './reminders.js';
 import { sentThisMonth } from './whatsapp.js';
 
 const MORNING = 7;
@@ -34,10 +35,18 @@ async function once(key, job) {
 
 // ── Daily ────────────────────────────────────────────────────────────────────
 
-// A message can be read days after it was written, so it names the day instead of "tomorrow".
-const billDay = ({ date, overdue }, today) => `${overdue ? 'was due' : 'due'} ${formatDay(date, { today, weekday: true })}`;
-const billLine = (due, today) =>
-  `${categoryEmoji(due.bill.category)} ${due.bill.merchant}: ${formatMoney(due.amount, due.bill.currency)} (${billDay(due, today)})`;
+/** What is left to pay on a credit card: three days before it is due, and again the day before. */
+async function remindCards(user, today, bills) {
+  for (const card of await cardsToPay(user, bills, today)) {
+    const stage = cardStage(card, today);
+    if (!stage) continue;
+    const { dueOn } = card.statement;
+    const key = name => `card:${card.id}:${dueOn}:${name}`;
+    // The first one may still be waiting.
+    if (stage === 'last') await prisma.notice.deleteMany({ where: { userId: user.id, dedupeKey: key('soon'), sentAt: null } });
+    await queueNotice(user, { kind: 'bill', dedupeKey: key(stage), ...cardReminder(user, card, today), expiresAt: fromYmd(addDays(dueOn, 1)) });
+  }
+}
 
 async function remindBills(user, today) {
   const bills = await listRecurring(user);
@@ -56,31 +65,18 @@ async function remindBills(user, today) {
   }
 
   if (!user.reminders) return;
-  // "Remind me on Friday" is for that Friday. Other bills are announced the day before.
-  const due = dueBetween(bills.filter(b => !b.autoLog && b.type === 'expense'), today, addDays(today, 2)).filter(d => d.date <= today || !isOnce(d.bill));
+  await remindCards(user, today, bills);
+
   const fresh = [];
-  for (const d of due) {
-    if (fresh.some(f => f.bill.id === d.bill.id)) continue; // the next date gets its own reminder
+  for (const due of dueSoon(bills, today)) {
+    if (fresh.some(f => f.bill.id === due.bill.id)) continue; // the next date gets its own reminder
     // One reminder per due date: the day before, or later when that was not possible.
-    const { count } = await prisma.jobRun.createMany({ data: [{ id: `bill:${d.bill.id}:${d.date}` }], skipDuplicates: true });
-    if (count) fresh.push(d);
+    const { count } = await prisma.jobRun.createMany({ data: [{ id: `bill:${due.bill.id}:${due.date}` }], skipDuplicates: true });
+    if (count) fresh.push(due);
   }
   if (!fresh.length) return;
-  const single = fresh.length === 1 ? fresh[0] : null;
   await queueNotice(user, {
-    kind: 'bill',
-    dedupeKey: `bills:${today}`,
-    body: single
-      ? `🔔 *${single.bill.merchant} ${single.overdue ? 'was' : 'is'} due on ${formatDay(single.date, { today, weekday: true })}*\n${formatMoney(single.amount, single.bill.currency)}${single.amount < single.bill.amount ? ' still to pay' : ''}`
-      : `🔔 *Bills due*\n${fresh.map(d => billLine(d, today)).join('\n')}`,
-    buttons: single
-      ? [
-        { id: `bill:paid:${single.bill.id}`, title: '✅ Paid' },
-        isOnce(single.bill) && { id: `bill:day:${single.bill.id}`, title: '📅 Another day' },
-        { id: `bill:skip:${single.bill.id}`, title: isOnce(single.bill) ? 'Not needed' : 'Skip this one' },
-      ].filter(Boolean)
-      : [{ id: `bills:paid:${fresh.map(d => d.bill.id).join(',')}`.slice(0, 256), title: '✅ All paid' }, { id: 'cmd:bills', title: 'Show bills' }],
-    expiresAt: fromYmd(addDays([today, fresh[fresh.length - 1].date].sort().pop(), 4)),
+    kind: 'bill', dedupeKey: `bills:${today}`, ...billReminder(fresh, today), expiresAt: fromYmd(addDays([today, fresh.at(-1).date].sort().pop(), 4)),
   });
 }
 
@@ -139,13 +135,17 @@ async function weeklySummary(user, today) {
   const money = n => formatMoney(n, user.currency, { decimals: 0 });
   const now = totals(entries);
   const due = dueBetween(bills.filter(b => b.type === 'expense'), today, addDays(today, 7));
+  const cards = (await cardsToPay(user, bills, today)).filter(c => c.statement.dueOn < addDays(today, 7));
   const tight = budgets.filter(b => b.percent >= 80);
   return [
     `📊 *Your week* (${formatDay(start, { today })} – ${formatDay(addDays(end, -1), { today })})`,
     `Spent: *${money(now.spent)}*${change(now.spent, totals(before).spent)}${now.income ? `\nReceived: ${money(now.income)}` : ''}${together ? `\n👪 Household together: ${money(together)}` : ''}`,
     byCategory(entries).slice(0, 4).map(c => `${categoryEmoji(c.key, custom)} ${c.label}: ${money(c.total)}`).join('\n'),
     tight.length && tight.slice(0, 3).map(b => describeBudget(b, user.currency, custom)).join('\n'),
-    due.length && `🔔 *Due this week*\n${due.slice(0, 5).map(d => billLine(d, today)).join('\n')}`,
+    due.length + cards.length > 0 && `🔔 *Due this week*\n${[
+      ...cards.map(({ name, statement: { left, dueOn, isLate } }) => `💳 ${name}: ${formatMoney(left, user.currency)} (${isLate ? 'was due' : 'due'} ${formatDay(dueOn, { today, weekday: true })})`),
+      ...due.slice(0, 5).map(d => billLine(d, today)),
+    ].join('\n')}`,
     review && `🔎 ${review} ${review === 1 ? 'entry needs' : 'entries need'} a check. Send *review*.`,
     '_Send *stop summary* to switch this off._',
   ].filter(Boolean).join('\n\n');

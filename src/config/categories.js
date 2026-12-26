@@ -78,7 +78,7 @@ export const EXPENSE_CATEGORIES = [
     stokvel, saving, investment, invest, unit trust, tfsa, retirement, annuity, ra contribution, notice deposit, emergency fund, etf, shares, crypto, bitcoin,
     retirement annuity, fixed deposit, spaargeld`) },
   { key: 'fees',          label: 'Fees & debt',    emoji: '🏦', color: '#cbd5e1', words: list(`
-    bank charges, bank fees, bank charge, bank fee, atm fee, atm fees, withdrawal fee, withdrawal fees, interest, loan, loan repayment, credit card payment, fine,
+    fee, fees, card fee, account fee, admin fee, late fee, bank charges, bank fees, bank charge, bank fee, atm fee, atm fees, withdrawal fee, withdrawal fees, interest, loan, loan repayment, credit card payment, fine,
     speeding fine, penalty, tax, sars, accountant, lawyer, debt, personal loan, student loan, payday loan, store card, store account, overdraft, debt review, court order,
     traffic fine, parking fine, parking ticket, speeding ticket, traffic ticket, late fee, admin fee, service fee, legal fees, attorney, id card, id document, smart id, birth certificate, police clearance,
     courier, postage, stamps, printing, photocopies`) },

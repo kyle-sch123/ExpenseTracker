@@ -49,6 +49,26 @@ export function accountLine({ kind, name, current }, currency) {
   return `${emoji} *${name}*: ${amount}${owed && current < 0 ? ' owed' : ''}${owed && current > 0 ? ' in credit' : ''}`;
 }
 
+/**
+ * What to pay on a credit card by when, and what is left of its limit.
+ * @param {Object} card - from withCards()
+ * @returns {string[]} empty when neither is known
+ */
+export function cardLines({ statement, creditLimit, free }, { user, today }) {
+  const sum = n => `*${formatMoney(n, user.currency)}*`;
+  const day = date => formatDay(date, { today, weekday: true });
+  const lines = [];
+  if (statement) {
+    const { left, paid, owed, dueOn, closedOn, nextOn, isLate } = statement;
+    const part = paid > 0 && left > 0 ? `, ${formatMoney(paid, user.currency)} of ${formatMoney(owed, user.currency)} is paid` : '';
+    if (left > 0 && dueOn) lines.push(isLate ? `⚠️ ${sum(left)} had to be paid by ${day(dueOn)}${part}` : `Pay ${sum(left)} by ${day(dueOn)}${part}`);
+    else if (left > 0) lines.push(`${sum(left)} to pay on the statement of ${day(closedOn)}${part}`);
+    else if (nextOn) lines.push(`${owed > 0 ? '✅ The last statement is paid' : 'Nothing to pay now'}. The next one closes on ${day(nextOn)}`);
+  }
+  if (creditLimit) lines.push(free >= 0 ? `${sum(free)} of ${formatMoney(creditLimit, user.currency)} left to use` : `⚠️ ${sum(-free)} over the limit of ${formatMoney(creditLimit, user.currency)}`);
+  return lines;
+}
+
 /** The confirmation after an entry is saved or changed. */
 export function entryCard(entry, { user, today, custom = [], title } = {}) {
   const icon = title ? '' : (entry.type === 'income' ? '💰 ' : '✅ ');

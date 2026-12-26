@@ -313,3 +313,178 @@ test('finding an account by what people call it', () => {
   }
   assert.equal(accountFor(list.filter(a => a.kind !== 'cash'), 'Cash'), null, 'cash does not come out of the bank');
 });
+
+// ── Credit cards ─────────────────────────────────────────────────────────────
+
+// The statement of a card depends on the day, so these run on fixed days.
+const { withCards } = await import('../src/services/accounts.js');
+const { fromYmd } = await import('../src/utils/dates.js');
+const theCard = async (fields = {}) => {
+  const card = await app.prisma.account.create({ data: {
+    userId: user.id, name: 'Credit card', kind: 'card', payments: ['Credit card'], balance: -3000, balanceAt: new Date('2026-12-05T10:00:00Z'), balanceDay: fromYmd('2026-12-05'), statementDay: 15, dueDay: 10, creditLimit: 20000, ...fields,
+  } });
+  const move = (amount, date) => app.prisma.transfer.create({ data: { userId: user.id, ...(amount > 0 ? { toId: card.id } : { fromId: card.id }), amount: Math.abs(amount), date: fromYmd(date) } });
+  const buy = (amount, date) => app.prisma.receipt.create({ data: { userId: user.id, accountId: card.id, merchant: 'Takealot', category: 'shopping', total: amount, homeTotal: amount, date: fromYmd(date) } });
+  const { listAccounts } = await import('../src/services/accounts.js');
+  const on = async today => (await withCards(await listAccounts(user), today))[0];
+  return { card, move, buy, on };
+};
+
+test('a card says what to pay by when, and keeps the next statement apart', async () => {
+  const { move, buy, on } = await theCard();
+  await buy(500, '2026-12-15'); // on the day it closes: still on this statement
+  await buy(250, '2026-12-16');
+  let { statement, free } = await on('2026-12-20');
+  assert.deepEqual(statement, { closedOn: '2026-12-15', nextOn: '2027-01-15', dueOn: '2027-01-10', owed: 3500, paid: 0, left: 3500, since: 250, isLate: false });
+  assert.equal(free, 16250);
+
+  await move(2000, '2026-12-22');
+  ({ statement, free } = await on('2027-01-05'));
+  assert.deepEqual([statement.owed, statement.paid, statement.left, free], [3500, 2000, 1500, 18250]);
+  assert.equal((await on('2027-01-11')).statement.isLate, true);
+  await move(1500, '2027-01-08');
+  ({ statement } = await on('2027-01-11'));
+  assert.deepEqual([statement.left, statement.isLate, statement.nextOn], [0, false, '2027-01-15']);
+  // The next one closes: only what was bought after the last one.
+  ({ statement } = await on('2027-01-16'));
+  assert.deepEqual([statement.closedOn, statement.dueOn, statement.owed, statement.left], ['2027-01-15', '2027-02-10', 250, 250]);
+});
+
+test('the days of a card may fall in one month, at its end, or be half known', async () => {
+  const { card, on } = await theCard({ statementDay: 5, dueDay: 31 });
+  assert.deepEqual([(await on('2026-12-05')).statement.closedOn, (await on('2026-12-06')).statement.closedOn], ['2026-11-05', '2026-12-05'], 'closed once the day is over');
+  assert.equal((await on('2027-02-10')).statement.dueOn, '2027-02-28');
+  const change = data => app.prisma.account.update({ where: { id: card.id }, data });
+  await change({ statementDay: null });
+  assert.deepEqual((await on('2026-12-20')).statement, { closedOn: null, nextOn: null, dueOn: '2026-12-31', owed: 3000, paid: 0, left: 3000, since: 0, isLate: false });
+  await change({ dueDay: null });
+  assert.equal((await on('2026-12-20')).statement, null);
+  await change({ statementDay: 1, dueDay: 4 });
+  const { left, isLate } = (await on('2026-12-20')).statement;
+  assert.deepEqual([left, isLate], [0, false], 'the balance came after the due date, so nothing is known to be late');
+});
+
+test('a card in credit has nothing to pay, and a full one is over its limit', async () => {
+  const { card, buy, on } = await theCard({ balance: 200 });
+  assert.deepEqual([(await on('2026-12-20')).statement.owed, (await on('2026-12-20')).free], [0, 20200]);
+  await buy(20500, '2026-12-10');
+  assert.deepEqual([(await on('2026-12-20')).statement.owed, (await on('2026-12-20')).free], [20300, -300]);
+  await app.prisma.account.update({ where: { id: card.id }, data: { creditLimit: null } });
+  assert.equal((await on('2026-12-20')).free, null);
+});
+
+test('the limit and the days of a card are checked, and only a card has them', async () => {
+  const card = await account({ kind: 'card', balance: -500, creditLimit: 20000, statementDay: 15, dueDay: 10 });
+  assert.deepEqual([card.isMain, card.creditLimit, card.statementDay, card.dueDay, card.free], [false, 20000, 15, 10, 19500]);
+  assert.equal(card.statement.left, 500);
+  assert.match(await refused('PATCH', `/accounts/${card.id}`, { dueDay: 32 }), /1 to 31/);
+  assert.match(await refused('PATCH', `/accounts/${card.id}`, { statementDay: 2.5 }), /1 to 31/);
+  assert.match(await refused('PATCH', `/accounts/${card.id}`, { creditLimit: -1 }), /limit/);
+  const [same] = (await call('PATCH', `/accounts/${card.id}`, { dueDay: '', creditLimit: '' })).accounts;
+  assert.deepEqual([same.creditLimit, same.statementDay, same.dueDay], [null, 15, null]);
+  const [bank] = (await call('PATCH', `/accounts/${card.id}`, { kind: 'bank' })).accounts;
+  assert.deepEqual([bank.statementDay, 'statement' in bank], [null, false]);
+});
+
+test('a card alone does not take every payment', async () => {
+  const card = await account({ kind: 'card', balance: -500 });
+  assert.equal((await add({ amount: 45 })).accountId, null);
+  assert.equal((await add({ amount: 45, paymentMethod: 'Credit card' })).accountId, card.id);
+});
+
+const say = async text => (await app.say(user, text)).map(m => m.text).join('\n');
+const cards = async () => (await app.prisma.account.findMany({ where: { kind: 'card' }, orderBy: { createdAt: 'asc' } })).map(a => [a.name, a.balance, a.creditLimit, a.statementDay, a.dueDay]);
+
+test('chat: a card is set up in a few words, in any order', async () => {
+  assert.match(await say('credit card limit 20000'), /how much do you owe on your credit card right now/);
+  assert.match(await say('credit card due on the 10th'), /how much do you owe/, 'the limit is remembered');
+  assert.match(await say('3500'), /R 3,500\.00 owed\n   Pay \*R 3,500\.00\* by [^]*\*R 16,500\.00\* of R 20,000\.00 left to use[^]*three days before/);
+  assert.deepEqual(await cards(), [['Credit card', -3500, 20000, null, 10]]);
+  await say('my credit card closes on the 15th and is due on the 5th');
+  assert.deepEqual(await cards(), [['Credit card', -3500, 20000, 15, 5]]);
+  assert.match(await say('undo'), /Back as it was/);
+  assert.deepEqual(await cards(), [['Credit card', -3500, 20000, null, 10]]);
+  assert.equal(await app.prisma.receipt.count(), 0);
+});
+
+// [message, limit, statement day, due day]
+const SETTINGS = [
+  ['credit card limit R25k, statement 25th, due last day of the month', 25000, 25, 31],
+  ['my credit card limit is now R 30 000', 30000, null, null],
+  ['credit card limit increased from 20000 to 15000', 15000, null, null],
+  ['credit card 5000 limit', 5000, null, null],
+  ['credit limit 12000', 12000, null, null],
+  ['kredietkaart limiet 8000', 8000, null, null],
+  ['credit card statement date is the 1st', null, 1, null],
+  ['my credit card statement comes out on the 20th of every month', null, 20, null],
+  ['due date for my credit card is the 7th', null, null, 7],
+  ['pay my credit card by the 7th', null, null, 7],
+  ['my cc must be paid on the 7th', null, null, 7],
+  ['remind me to pay my credit card on the 7th', null, null, 7],
+];
+for (const [message, ...expected] of SETTINGS) {
+  test(`chat: sets up a card: "${message}"`, async () => {
+    await account({ kind: 'card', balance: -500 });
+    await say(message);
+    assert.deepEqual((await cards())[0].slice(2), expected);
+    assert.equal(await app.prisma.receipt.count() + await app.prisma.recurring.count(), 0);
+  });
+}
+
+test('chat: what is bought or paid on a card is no setting', async () => {
+  await account({ kind: 'card', balance: -500 });
+  for (const message of ['credit card limit increase fee 200', 'credit card interest 250', 'credit card fee 57', 'takealot 500 credit card', 'due credit card lunch 90']) await say(message);
+  assert.deepEqual((await cards())[0].slice(2), [null, null, null]);
+  assert.equal(await app.prisma.receipt.count(), 5);
+});
+
+test('chat: when is it due, how much is left, and paying it', async () => {
+  await account({ name: 'Bank', kind: 'bank', balance: 9000 });
+  assert.match(await say('when is my credit card due?'), /don't know your credit card yet[^]*balance credit card 3500/);
+  await account({ kind: 'card', balance: -3500 });
+  assert.match(await say('when is my credit card due?'), /By when must you pay it\?/);
+  await say('credit card due on the 10th');
+  for (const question of ['when is my credit card due?', 'how much must I pay on my credit card', 'credit card', 'credit card due date', 'how much credit do i have left?', 'accounts', 'bills', 'what must i pay this month']) {
+    assert.match(await say(question), /Pay \*R 3,500\.00\* by/, question);
+  }
+  await say('coffee 45');
+  assert.match(await say('paid credit card'), /Updated[^]*Coffee[^]*Credit card/, 'how the coffee was paid');
+  assert.match(await say('paid 2000 on my credit card'), /from Bank to Credit card[^]*Pay \*R 1,545\.00\* by/);
+  assert.match(await say('paid my credit card'), /\*R 1,545\.00\* from Bank to Credit card/);
+  assert.match(await say('paid my credit card'), /nothing to pay on it now/);
+  assert.deepEqual(await balances(), { Bank: 5455, 'Credit card': 0 });
+  assert.equal(await app.prisma.receipt.count(), 1);
+});
+
+test('chat: a statement with an amount may be owed or paid, so it asks', async () => {
+  await account({ kind: 'card', balance: -500 });
+  const [asked] = await app.say(user, 'credit card statement 3500');
+  assert.match(asked.text, /Is R 3,500\.00 what you still owe on \*Credit card\*, or is that what you paid\?/);
+  await app.tap(user, asked.buttons[0].id);
+  assert.deepEqual(await balances(), { 'Credit card': -3500 });
+  assert.match((await app.tap(user, asked.buttons[1].id))[0].text, /R 3,500\.00\* to Credit card/);
+  assert.deepEqual(await balances(), { 'Credit card': 0 });
+});
+
+test('chat: two cards are told apart by name', async () => {
+  await account({ name: 'FNB Aspire', kind: 'card', balance: -500 });
+  await account({ name: 'Absa Gold', kind: 'card', balance: -900 });
+  assert.match(await say('credit card limit 20000'), /Which one do you mean: \*FNB Aspire\* or \*Absa Gold\*\?/);
+  await say('absa gold is due on the 3rd');
+  await say('fnb aspire limit 7000');
+  assert.deepEqual((await cards()).map(c => [c[0], c[2], c[4]]), [['FNB Aspire', 7000, null], ['Absa Gold', null, 3]]);
+  assert.match(await say('credit cards'), /FNB Aspire[^]*Absa Gold/);
+});
+
+test('chat: a limit that is nearly used up is told', async () => {
+  await account({ kind: 'card', balance: 0, creditLimit: 1000 });
+  assert.doesNotMatch(await say('shoes 800 credit card'), /left to use/);
+  assert.match(await say('lunch 120 credit card'), /\*R 80\.00\* of R 1,000\.00 left to use/);
+  assert.match(await say('taxi 100 credit card'), /⚠️ \*R 20\.00\* over the limit/);
+});
+
+test('another main currency converts the limit too', async () => {
+  await account({ kind: 'card', balance: -1800, creditLimit: 18000 });
+  await call('PATCH', '/me', { currency: 'USD' });
+  assert.deepEqual((await cards()).map(c => c.slice(1, 3)), [[-100, 1000]]);
+});

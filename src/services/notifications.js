@@ -6,7 +6,8 @@
 
 import prisma from '../db.js';
 import { settings } from '../config/settings.js';
-import { hourIn } from '../utils/dates.js';
+import { hourIn, todayIn } from '../utils/dates.js';
+import { renew } from './reminders.js';
 import { sendButtons, sendText, sentThisMonth } from './whatsapp.js';
 
 const WINDOW_MS = 24 * 3_600_000 - 10 * 60_000; // ten minutes of slack
@@ -34,9 +35,12 @@ export async function claimNotices(user, { now = new Date(), limit = 6, kind } =
     take: limit,
   });
   const claimed = [];
+  const today = todayIn(user.timezone, now);
   for (const notice of waiting) {
     const { count } = await prisma.notice.updateMany({ where: { id: notice.id, sentAt: null }, data: { sentAt: now } });
-    if (count) claimed.push(notice);
+    // A bill that was paid while its reminder waited needs no reminder.
+    const current = count ? await renew(user, notice, today) : null;
+    if (current) claimed.push(current);
   }
   return claimed;
 }

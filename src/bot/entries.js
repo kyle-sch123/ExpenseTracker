@@ -5,7 +5,7 @@ import { nanoid } from 'nanoid';
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney } from '../utils/money.js';
-import { extractDate, formatDay, relativeDay, toYmd } from '../utils/dates.js';
+import { extractDate, formatDay, relativeDay, todayIn, toYmd } from '../utils/dates.js';
 import {
   EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryEmoji, categoryLabel,
 } from '../config/categories.js';
@@ -13,28 +13,36 @@ import {
   createEntry, deleteBatch, deleteEntry, latestEntry, ownEntry, payInFull, resolveReview, updateEntry,
 } from '../services/expenses.js';
 import { askWhatToUndo, removedText, restorePatch, reverse } from './undo.js';
-import { listAccounts } from '../services/accounts.js';
+import { listAccounts, withCards } from '../services/accounts.js';
 import { claimEntry, dropShares, lastClaimant, splitEntry } from '../services/debts.js';
 import { divideEntry, joinParts, suggestParts } from '../services/parts.js';
-import { createRecurring, isOnce, rhythm, shiftDue } from '../services/recurring.js';
+import { createRecurring, isOnce, listRecurring, rhythm, shiftDue } from '../services/recurring.js';
 import { applyRuleToPast } from '../services/rules.js';
 import { clearSession, getSession, setSession } from '../services/conversationState.js';
 import { normalizeMerchant } from '../config/merchants.js';
 import { parseCorrection, readDeadline, readPlace } from './corrections.js';
 import { firstDueDate, extractAmount, matchCategory, parseQuickAdd } from './quickAdd.js';
-import { REVIEW_TEXT, accountLine, asSlip, batchCard, billNote, dividedCard, entryAmount, entryButtons, entryCard, entryLine, strayNote } from './messages.js';
+import { REVIEW_TEXT, accountLine, asSlip, batchCard, billNote, cardLines, dividedCard, entryAmount, entryButtons, entryCard, entryLine, strayNote } from './messages.js';
 
 const paragraphs = (...parts) => parts.flat().filter(Boolean).join('\n\n');
+
+const NEARLY_USED = 0.1; // of the limit of a credit card is left
 
 /**
  * What is in these accounts now, for people who keep them. Null when none of them is an account.
  * @param {string} [day] - of what moved them, because a balance already holds what came before it
+ * @param {{ inFull?: boolean }} [options] - also what is left to pay on a credit card. Without it only a limit that is nearly used up is told.
  */
-export async function accountNote(user, ids, day) {
+export async function accountNote(user, ids, day, { inFull = false } = {}) {
   if (!ids.some(Boolean)) return null;
+  const today = todayIn(user.timezone);
   const used = (await listAccounts(user)).filter(a => ids.includes(a.id));
   const isOld = day && used.length && used.every(a => toYmd(a.balanceDay) > day);
-  return [...used.map(a => accountLine(a, user.currency)), isOld && '_That was before you gave me the balance, so it stays the same._'].filter(Boolean).join('\n');
+  const about = (await withCards(used, today)).map(a => {
+    const isNearly = a.creditLimit && a.free < a.creditLimit * NEARLY_USED;
+    return [accountLine(a, user.currency), ...(inFull || isNearly ? cardLines(inFull ? a : { ...a, statement: null }, { user, today }) : [])].join('\n   ');
+  });
+  return [...about, isOld && '_That was before you gave me the balance, so it stays the same._'].filter(Boolean).join('\n');
 }
 
 // ── Saving ───────────────────────────────────────────────────────────────────
@@ -61,14 +69,15 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
   const undoBills = [];
   let billButtons;
   for (const e of bills) {
-    const { bill, note, buttons } = await saveBill(ctx, e);
+    const known = e.recurring.isPlan ? await knownBill(user, e) : null;
+    const { bill, note, buttons } = known ? knownNote(ctx, known, e.amount) : await saveBill(ctx, e);
     billNotes.push(note);
     if (bills.length === 1 && !single.length) billButtons = buttons;
-    undoBills.push({ id: bill.id, before: bill.earlier });
+    if (!known) undoBills.push({ id: bill.id, before: bill.earlier });
   }
   if (!single.length) {
     const id = await ctx.reply(billNotes.join('\n\n'), billButtons);
-    await ctx.done('bills', { bills: undoBills, messageId: id });
+    if (undoBills.length) await ctx.done('bills', { bills: undoBills, messageId: id });
     return id;
   }
 
@@ -97,9 +106,9 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
   return id;
 }
 
-const billButtonsFor = (bill, { isGuess, today }) => [
-  // How often was not said, so the other reading is one tap away.
-  isGuess && isOnce(bill) ? { id: `bill:repeat:${bill.id}`, title: '🔁 Every month' }
+const billButtonsFor = (bill, { isGuess, isPlan, today }) => [
+  // What was not said may also be meant the other way. That is one tap away.
+  isPlan ? { id: `bill:paid:${bill.id}`, title: bill.type === 'income' ? '✅ Already got it' : '✅ Already paid' } : isGuess && isOnce(bill) ? { id: `bill:repeat:${bill.id}`, title: '🔁 Every month' }
     : isGuess && toYmd(bill.nextDue) > today ? { id: `bill:once:${bill.id}`, title: '☝️ Just once' }
       : { id: `bill:paid:${bill.id}`, title: bill.type === 'income' ? '✅ Received today' : '✅ Paid today' },
   { id: `bill:day:${bill.id}`, title: '📅 Change day' },
@@ -122,6 +131,22 @@ export function dueNote({ user, today }, bill) {
 export const billName = ({ merchant, note }) => (
   /^(?!(?:for|with|on|at|from|to|by|as|via|and|every)\b)[\p{L}\d]+(?: [\p{L}\d]+){0,2}$/iu.test(note || '') ? `${merchant} ${note}` : merchant);
 
+/** The bill on the list with the name of this entry. "Rent 8000 tomorrow" must not add a second rent. */
+export async function knownBill(user, entry) {
+  const name = billName(entry).toLowerCase();
+  return entry.merchant ? (await listRecurring(user)).find(b => b.type === (entry.type || 'expense') && b.merchant.toLowerCase() === name) : null;
+}
+
+/** @param {number} [amount] - what they said it costs */
+export function knownNote(ctx, bill, amount) {
+  const other = amount && amount !== bill.amount ? `Send *change ${bill.merchant.toLowerCase()} to ${amount}* if that is what it costs now. ` : '';
+  return {
+    bill,
+    note: `👍 *${bill.merchant}* is on your list already: ${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)}.\n${dueNote(ctx, bill)}\n\n_${other}Is it something else? Then give it another name._`,
+    buttons: [{ id: `bill:day:${bill.id}`, title: '📅 Change day' }, { id: 'cmd:bills', title: 'Show bills' }],
+  };
+}
+
 /** Create a bill from "netflix 199 monthly on the 5th". */
 export async function saveBill(ctx, entry) {
   const { user, today } = ctx;
@@ -143,7 +168,7 @@ export async function saveBill(ctx, entry) {
     dueNote(ctx, bill),
     last && `${recurring.total ? `That is ${formatMoney(recurring.total, bill.currency)} in` : 'It stops after'} ${bill.remaining} payments, the last one on ${formatDay(last, { today })}.`,
   ].filter(Boolean).join('\n');
-  return { bill, note, buttons: billButtonsFor(bill, { isGuess: recurring.isGuess, today }) };
+  return { bill, note, buttons: billButtonsFor(bill, { isGuess: recurring.isGuess, isPlan: recurring.isPlan, today }) };
 }
 
 /** Reply for a slip that was read from a photo or PDF. */

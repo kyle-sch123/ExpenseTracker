@@ -79,6 +79,83 @@ test('outside the 24-hour window a reminder waits for the next message', async (
   assert.equal((await app.say(user, 'coffee 45')).length, 1);
 });
 
+test('a reminder that waited says only what is still to be paid', async () => {
+  await quiet();
+  const netflix = await bill();
+  await bill({ merchant: 'Gym', amount: 500 });
+  await runAt(at('08:00'), { wrote: false });
+  // Paying one of them opens the window. The reminder is about the other one now.
+  await app.api(user, 'POST', `/bills/${netflix.id}/pay`, {});
+  const [reply, reminder, ...rest] = await app.say(user, 'coffee 45');
+  assert.match(reply.text, /Coffee/);
+  assert.match(reminder.text, /\*Gym is due on Tue 5 Jan\*\nR 500\.00/);
+  assert.deepEqual([rest.length, reminder.buttons[0].title], [0, '✅ Paid']);
+});
+
+test('a reminder that waited is dropped once the bill is paid', async () => {
+  await quiet();
+  await bill();
+  await runAt(at('08:00'), { wrote: false });
+  const sent = await app.say(user, 'netflix 199');
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /Counts as your Netflix bill/);
+  assert.equal((await app.say(user, 'coffee 45')).length, 1);
+});
+
+test('"all paid" works for a whole month end of bills', async () => {
+  await quiet();
+  for (let i = 1; i <= 14; i++) await bill({ merchant: `Debit order ${i}`, amount: 100 + i });
+  const [sent] = await runAt(at('08:00'));
+  assert.ok(sent.buttons[0].id.length <= 256);
+  await app.tap(user, sent.buttons[0].id);
+  assert.equal(await app.prisma.receipt.count(), 14);
+});
+
+// A card that closes on the 15th and is due on the 7th, with R 3,500 on the statement of 15 December.
+const card = data => app.prisma.account.create({ data: {
+  userId: user.id, name: 'Credit card', kind: 'card', payments: ['Credit card'], balance: -3500, balanceAt: new Date('2026-12-10T10:00:00Z'), balanceDay: day('2026-12-10'), statementDay: 15, dueDay: 7, ...data,
+} });
+const payOff = (toId, amount, date) => app.prisma.transfer.create({ data: { userId: user.id, toId, amount, date: day(date) } });
+
+test('a credit card is announced three days ahead and the day before, with what is left', async () => {
+  await quiet();
+  const { id } = await card();
+  assert.equal((await runAt(at('08:00', '2027-01-03'))).length, 0);
+  const [first, ...rest] = await runAt(at('08:00'));
+  assert.equal(rest.length, 0);
+  assert.match(first.text, /\*Credit card must be paid by Thu 7 Jan\*\nR 3,500\.00 still to pay/);
+  await payOff(id, 2000, '2027-01-04');
+  assert.equal((await runAt(at('08:00', '2027-01-05'))).length, 0);
+  const [last] = await runAt(at('08:00', '2027-01-06'));
+  assert.match(last.text, /R 1,500\.00 of R 3,500\.00 still to pay/);
+  assert.equal((await runAt(at('08:00', '2027-01-07'))).length, 0);
+  assert.equal((await runAt(at('08:00', '2027-01-08'))).length, 0);
+});
+
+test('a credit card that is paid, is a bill too, or has reminders off is not announced', async () => {
+  await quiet();
+  const { id } = await card();
+  await payOff(id, 3500, '2027-01-02');
+  assert.equal((await runAt(at('08:00'))).length, 0);
+  await app.prisma.transfer.deleteMany({});
+  await bill({ merchant: 'Credit card', amount: 900, nextDue: day('2027-01-06'), anchorDay: 6 });
+  const sent = await runAt(at('08:00', '2027-01-05'));
+  assert.deepEqual(sent.map(m => /R 900\.00/.test(m.text)), [true]);
+  await app.prisma.recurring.deleteMany({});
+  await app.prisma.user.update({ where: { id: user.id }, data: { reminders: false } });
+  assert.equal((await runAt(at('08:00', '2027-01-06'))).length, 0);
+});
+
+test('two reminders of a card that waited become one, and none once it is paid', async () => {
+  await quiet();
+  const { id } = await card();
+  await runAt(at('08:00'), { wrote: false });
+  await runAt(at('08:00', '2027-01-06'), { wrote: false });
+  assert.equal(await app.prisma.notice.count({ where: { sentAt: null } }), 1);
+  await payOff(id, 3500, '2026-12-26');
+  assert.equal((await app.say(user, 'coffee 45')).length, 1);
+});
+
 test('a due date that was missed is still announced, once', async () => {
   await quiet();
   await bill({ nextDue: day('2026-12-31'), paidSoFar: 100 });

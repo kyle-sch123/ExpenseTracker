@@ -4,14 +4,15 @@
 import { categoryEmoji } from '../config/categories.js';
 import { merchantKey } from '../config/merchants.js';
 import { formatMoney } from '../utils/money.js';
-import { addDays, extractDate, formatDay, relativeDay, toYmd } from '../utils/dates.js';
+import { addDays, extractDate, formatDay, nearestMonthDay, relativeDay, toYmd } from '../utils/dates.js';
 import { setSession } from '../services/conversationState.js';
 import {
   dueBetween, findRecurring, isOnce, listRecurring, monthlyCost, rhythm, skipRecurring, toPay, updateRecurring,
 } from '../services/recurring.js';
+import { cardsToPay } from '../services/reminders.js';
 import { PAY_OFF_COMMANDS } from './accounts.js';
-import { billName, dueNote, saveBill, saveEntries } from './entries.js';
-import { clean, money, plural } from './messages.js';
+import { billName, dueNote, knownBill, knownNote, saveBill, saveEntries } from './entries.js';
+import { cardLines, clean, money, plural } from './messages.js';
 import { extractAmount, extractFrequency, looksLikeQuestion, parseQuickAdd, readBillDay } from './quickAdd.js';
 
 const EXAMPLE = '*remind me to pay the plumber 850 on friday*';
@@ -19,6 +20,8 @@ const EXAMPLE = '*remind me to pay the plumber 850 on friday*';
 export async function showBills(ctx) {
   const { today } = ctx;
   const bills = await listRecurring(ctx.user);
+  const cards = (await cardsToPay(ctx.user, bills, today)).map(c => `💳 *${c.name}*: ${cardLines({ statement: c.statement }, ctx).join('. ')}`);
+  if (!bills.length && cards.length) return ctx.reply(cards.join('\n'), [{ id: 'cmd:balance', title: '🏦 All accounts' }]);
   if (!bills.length) return ctx.reply(`🔁 No bills yet. Add one like this: *bill netflix 199 monthly on the 5th*, and I remind you the day before. Something to pay once: ${EXAMPLE}.`);
   const line = b => [
     `${categoryEmoji(b.category, ctx.custom)} *${b.merchant}*: ${formatMoney(b.amount, b.currency)} ${rhythm(b)}`,
@@ -34,7 +37,8 @@ export async function showBills(ctx) {
   return ctx.reply([
     month > 0 ? `🔁 *Bills: ${money(ctx, month, 0)} a month*` : '🔁 *Bills*',
     out.map(line).join('\n'),
-    income.length && `💰 *Regular income*\n${income.map(line).join('\n')}`,
+    cards.length && cards.join('\n'),
+    income.length && `💰 *Money coming in*\n${income.map(line).join('\n')}`,
     week.length && `Due in the next 7 days: *${money(ctx, week.reduce((n, d) => n + d.homeAmount, 0), 0)}*`,
     `_Send *paid ${name}*, *skip ${name}* or *stop ${name}*._`,
   ].filter(Boolean).join('\n\n'));
@@ -75,6 +79,31 @@ async function changeBill(ctx, name, text) {
   const updated = await updateRecurring(ctx.user, bill.id, { amount: amount.amount });
   await ctx.done('bills', { bills: [{ id: bill.id, before: bill }] });
   return ctx.reply(`🔁 *${updated.merchant}* is now ${formatMoney(updated.amount, updated.currency)} ${rhythm(updated)} (was ${formatMoney(bill.amount, bill.currency)}).`);
+}
+
+/**
+ * Another due date: "the 25th", "month end", "friday".
+ * @returns {Promise<boolean>} false when the text is no day
+ */
+export async function moveBill(ctx, before, text) {
+  const { user, today } = ctx;
+  const day = readBillDay(text);
+  const nextDue = day ? nearestMonthDay(day, today, true) : extractDate(text, today, { future: true }).date;
+  if (!nextDue) return false;
+  const bill = await updateRecurring(user, before.id, { nextDue, ...(day && { anchorDay: day }) });
+  await ctx.done('bills', { bills: [{ id: bill.id, before }] });
+  await ctx.reply(`📅 *${bill.merchant}*: ${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)}\n${dueNote(ctx, bill)}`);
+  return true;
+}
+
+/** "Water bill 450 due 7 jan" is still to be paid. "Rent is due on the 3rd" moves the rent that is on the list. */
+async function stillDue(ctx, name, when) {
+  if (looksLikeQuestion(`${name} due ${when}`) || /\b(?:owes?|lent|borrowed)\b|^(?:the\s+)?(?:amount|total|balance|payment|what|how|when|is|are)\b/i.test(name)) return false;
+  const amount = extractAmount(`${name} ${when}`);
+  if (!amount && !isWhen(when, ctx.today)) return false;
+  const bill = !amount && (await listRecurring(ctx.user)).find(b => merchantKey(b.merchant) === merchantKey(clean(name)));
+  if (bill) return moveBill(ctx, bill, when);
+  return newBill(ctx, `${name} ${when}`, { once: !readBillDay(when) });
 }
 
 async function skipBill(ctx, name) {
@@ -130,8 +159,8 @@ export const isWhen = (text, today) => !extractDate(text, today, { future: true 
  */
 export async function newBill(ctx, text, { once = false } = {}) {
   const { user, today, custom } = ctx;
-  // "Tomorrow at 10" is a time, and not ten rand.
-  const said = text.replace(/\s+at\s+\d{1,2}(?:[:h.]\d{2})?(?:\s?(?:am|pm|o'?clock))?(?=\s|$)/i, ' ').trim();
+  // "Tomorrow at 10" is a time, and not ten rand. A "credit card payment" is for the card.
+  const said = text.replace(/\b(credit\s?card)\s+(?:(?:re)?payment|bill|statement)\b/i, '$1').replace(/\s+at\s+\d{1,2}(?:[:h.]\d{2})?(?:\s?(?:am|pm|o'?clock))?(?=\s|$)/i, ' ').trim();
   const read = words => {
     const parsed = parseQuickAdd(words, { today, custom, asBill: true, once });
     return parsed?.length === 1 && parsed[0].merchant ? parsed[0] : null;
@@ -142,13 +171,10 @@ export async function newBill(ctx, text, { once = false } = {}) {
 
   // "Remind me to pay rent tomorrow" must not turn the monthly rent into a single payment.
   const name = billName(named);
-  const known = (once || !entry || entry.recurring.remaining === 1) && (await listRecurring(user)).find(b => b.type === 'expense' && b.merchant.toLowerCase() === name.toLowerCase());
+  const known = (once || !entry || entry.recurring.remaining === 1) && await knownBill(user, named);
   if (known) {
-    const isOther = entry && entry.amount !== known.amount;
-    await ctx.reply([
-      `👍 *${known.merchant}* is on your list already: ${formatMoney(known.amount, known.currency)} ${rhythm(known)}.\n${dueNote(ctx, known)}`,
-      `_${isOther ? `Send *change ${known.merchant.toLowerCase()} to ${entry.amount}* if that is what it costs now. ` : ''}Is it something else? Then give it another name._`,
-    ].join('\n\n'), [{ id: `bill:day:${known.id}`, title: '📅 Change day' }, { id: 'cmd:bills', title: 'Show bills' }]);
+    const { note, buttons } = knownNote(ctx, known, entry?.amount);
+    await ctx.reply(note, buttons);
     return true;
   }
 
@@ -195,9 +221,10 @@ async function askedToRemind(ctx, text) {
 export const BILL_COMMANDS = [
   [/^(?:show\s+)?(?:me\s+)?(?:my\s+|the\s+)?(?:upcoming\s+)?(?:bills?|subscriptions?|subs|recurring|debit orders?|reminders?)$/i, showBills],
   [/^(?:add\s+)?(?:a\s+)?(?:bill|subscription|debit order|recurring)\s*:?\s+(.+)$/i, (ctx, m) => addBill(ctx, m[1])],
-  [/^(?:(?:(?:what|which)(?:'?s|\s+is|\s+are|\s+bills?)?\b.*?|how\s+much\s+)\b(?:due|(?:(?:still\s+)?(?:have|need)|left)\s+to\s+pay|must\s+(?:i|we)(?:\s+still)?\s+pay|coming\s+up)|upcoming|due)\b(?:\s+(?:is|are|still|this|next|in|the|coming|for|week|month|today|tomorrow|now|soon|\d+|days))*\??$/i, showBills],
+  [/^(?:(?:(?:what|which)(?:'?s|\s+is|\s+are|\s+bills?)?\b.*?|how\s+much\b.*?)\b(?:due|(?:(?:still\s+)?(?:have|need)|left)\s+to\s+pay|must\s+(?:i|we)(?:\s+still)?\s+pay|coming\s+up)|upcoming|due)\b(?:\s+(?:is|are|still|this|next|in|the|coming|for|week|month|today|tomorrow|now|soon|\d+|days))*\??$/i, showBills],
   // "I must pay the plumber 850 on friday" is a plan.
   [/^(?:i|we)\s+(?:still\s+)?(?:must|(?:have|need)\s+to|should)\s+(?:still\s+)?pay\s+(?:for\s+)?(?:the\s+|my\s+)?(.+?)[.!]*$/i, (ctx, m) => newBill(ctx, m[1], { once: true })],
+  [/^(?:the\s+|my\s+)?(.+?)\s+(?:(?:is|are|comes|falls)\s+)?due(?:\s+(?:(?:on|by)\s+)?(.+?))?[.!]*$/i, (ctx, m) => stillDue(ctx, m[1], m[2] || '')],
   // "remind me to pay …", "don't forget the …", "reminder: …"
   [/^(?:please\s+|can\s+you\s+|could\s+you\s+)*(?:(?:remind|herinner)\s+(?:me|us|my|ons)|don'?t\s+(?:let\s+me\s+)?forget|remember(?=\s+to\s)|(?:(?:set|add|create|make|new)\s+)?(?:me\s+)?(?:an?\s+|new\s+)?reminder)\b[\s:,-]*(.*?)[.!]*$/i, (ctx, m) => askedToRemind(ctx, m[1])],
   ...PAY_OFF_COMMANDS,

@@ -552,7 +552,7 @@ export async function changeCurrency(user, currency) {
     convertAll('Goal', ['target', 'saved'], Prisma.sql`"userId" = ${user.id}`),
     convertAll('GoalEntry', ['amount'], Prisma.sql`"goalId" IN (SELECT "id" FROM "Goal" WHERE "userId" = ${user.id})`),
     convertAll('Debt', ['amount'], Prisma.sql`"userId" = ${user.id}`),
-    convertAll('Account', ['balance', 'monthly'], Prisma.sql`"userId" = ${user.id}`),
+    convertAll('Account', ['balance', 'monthly', 'creditLimit'], Prisma.sql`"userId" = ${user.id}`),
     convertAll('Transfer', ['amount'], Prisma.sql`"userId" = ${user.id}`),
     // Anything whose rate cannot be found stays at zero and is flagged.
     prisma.receipt.updateMany({ where: own, data: { fxRate: null, homeTotal: 0 } }),

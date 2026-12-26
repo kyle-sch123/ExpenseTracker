@@ -3,25 +3,27 @@
 
 import { UserError } from '../utils/errors.js';
 import { formatMoney } from '../utils/money.js';
-import { diffDays, extractDate, formatDay, nearestMonthDay, relativeDay, toYmd } from '../utils/dates.js';
+import { diffDays, extractDate, formatDay, relativeDay, toYmd } from '../utils/dates.js';
 import { clearSession, getSession, setSession } from '../services/conversationState.js';
 import { ownEntry } from '../services/expenses.js';
 import { commitImport } from '../services/importer.js';
 import {
-  answerSuggestion, deleteRecurring, ownRecurring, rhythm, updateRecurring,
+  answerSuggestion, deleteRecurring, listRecurring, ownRecurring, rhythm, updateRecurring,
 } from '../services/recurring.js';
+import { billsInButton } from '../services/reminders.js';
 import { claimEntry, dropShares } from '../services/debts.js';
 import { deleteTrip } from '../services/trips.js';
 import { deleteUser } from '../services/userService.js';
 import { handleAccountAction } from './accounts.js';
 import { handleAdminAction } from './admin.js';
-import { isWhen, newBill, payBills, skipOne } from './bills.js';
+import { isWhen, moveBill, newBill, payBills, skipOne } from './bills.js';
+import { PAID_CARD, answerCard } from './cards.js';
 import { runCommand } from './commands.js';
 import { isUndo, parseCorrection } from './corrections.js';
 import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, splitNote } from './entries.js';
 import { plural } from './messages.js';
 import { reverse, undoLast } from './undo.js';
-import { extractAmount, looksLikeQuestion, matchCategory, parseQuickAdd, paymentMethod, readBillDay } from './quickAdd.js';
+import { extractAmount, looksLikeQuestion, matchCategory, parseQuickAdd, paymentMethod } from './quickAdd.js';
 
 // These always mean the command, even while the bot is waiting for an answer.
 const LEAVES_FLOW = /^(?:\/?(?:help|menu|hi|hello|summary|recent|bills?|budgets?|goals?|dashboard|settings|export|review|categories|household|undo|left|owed|debts|claims|accounts|balance|trips|today))$/i;
@@ -29,7 +31,7 @@ const LEAVES_FLOW = /^(?:\/?(?:help|menu|hi|hello|summary|recent|bills?|budgets?
 const IS_COMMAND = /^(?:(?:please\s+)?remind\s+(?:me|us)|don'?t\s+forget|reminders?|(?:show|export|search|delete)\s+\S|(?:bill|budget|balance|goal)\s+\S.*\d)/i;
 // While a question is open these only close it. ("stop" by itself otherwise stops the summaries.)
 const CLOSES = /^(?:cancel|no|nope|no thanks|never ?mind|nothing|stop|skip|forget it|i (?:don'?t|do not) know|dunno|idk|no idea|not sure|nee|los dit|los maar|ek weet nie)[.!]*$/i;
-const CLOSED = { import: null, wipe: '👍 Nothing was erased.', edit: '👍 OK, I left it as it is.', slip: '👍 OK, I left it as it is.', split: '👍 OK, not split.', claim: '👍 OK, no claim.', 'bill-day': '👍 OK, the date stays as it is.', bill: '👍 OK, I left it.' };
+const CLOSED = { import: null, wipe: '👍 Nothing was erased.', edit: '👍 OK, I left it as it is.', slip: '👍 OK, I left it as it is.', split: '👍 OK, not split.', claim: '👍 OK, no claim.', 'bill-day': '👍 OK, the date stays as it is.', bill: '👍 OK, I left it.', card: '👍 OK, I left it.' };
 
 /** "60", "R60" or "it was 60": an amount and nothing else. */
 function onlyAmount(ctx, text) {
@@ -112,17 +114,7 @@ const STEPS = {
     return true;
   },
 
-  async 'bill-day'(ctx, { id }, text) {
-    const { today } = ctx;
-    const day = readBillDay(text); // "the 25th", "month end"
-    const nextDue = day ? nearestMonthDay(day, today, true) : extractDate(text, today, { future: true }).date;
-    if (!nextDue) return false;
-    const before = await ownRecurring(ctx.user, id);
-    const bill = await updateRecurring(ctx.user, id, { nextDue, ...(day && { anchorDay: day }) });
-    await ctx.done('bills', { bills: [{ id, before }] });
-    await ctx.reply(`📅 *${bill.merchant}*: ${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)}\n${dueNote(ctx, bill)}`);
-    return true;
-  },
+  'bill-day': async (ctx, { id }, text) => moveBill(ctx, await ownRecurring(ctx.user, id), text),
 
   /** What a new bill costs, or when it is due. "8000 every month" answers both. */
   async bill(ctx, { text: about, once, asks }, text) {
@@ -132,6 +124,8 @@ const STEPS = {
     if (!money || (money.rest && !isWhen(money.rest, ctx.today))) return false;
     return newBill(ctx, `${money.currency || ''} ${money.amount} ${about} ${money.rest || ''}`.trim(), { once });
   },
+
+  card: (ctx, data, text) => (looksLikeQuestion(text) ? false : answerCard(ctx, data, text)),
 
   async import(ctx, { rows }, text) {
     if (/^(?:yes|y|ok|okay|save|import|ja)$/i.test(text)) return finishImport(ctx, rows);
@@ -146,7 +140,7 @@ const STEPS = {
 };
 
 // What "it was 3500" can change straight after it was set, by sending the same words with the new number.
-const REDO = new Set(['budget', 'goal', 'debt', 'settle', 'saving', 'trip', 'bills', 'balance', 'transfer']);
+const REDO = new Set(['budget', 'goal', 'debt', 'settle', 'saving', 'trip', 'bills', 'balance', 'transfer', 'card']);
 
 /** The words of the last message with its amount replaced, or null when that is not what `text` asks. */
 async function sameWithAmount(ctx, note, text) {
@@ -183,7 +177,7 @@ export async function continueFlow(ctx, text) {
     const again = await sameWithAmount(ctx, session.data, text);
     if (again) return again;
     // "That was yesterday" after moving money must not change the expense before it.
-    if (REDO.has(session.data.kind) && session.data.said && !ctx.replyTo && parseCorrection(text, ctx)?.action === 'patch') {
+    if (REDO.has(session.data.kind) && session.data.said && !ctx.replyTo && !PAID_CARD.test(text) && parseCorrection(text, ctx)?.action === 'patch') {
       await setSession(ctx.user.phone, 'done', session.data);
       await ctx.reply(`Do you mean *${session.data.said}*? Send *undo*, and then all of it again the right way.\n_To change an expense, reply to the message about it._`);
       return true;
@@ -194,7 +188,8 @@ export async function continueFlow(ctx, text) {
   if (!step || LEAVES_FLOW.test(text) || IS_COMMAND.test(text)) return false;
   const data = session.data || {};
   const open = session.step !== 'how-much' || data.asked; // a lookup is not a question
-  if (open && CLOSED[session.step] !== null && CLOSES.test(text)) {
+  const isAnswer = session.step === 'card' && /^nothing$/i.test(text); // is owed on it
+  if (open && CLOSED[session.step] !== null && CLOSES.test(text) && !isAnswer) {
     await ctx.reply(CLOSED[session.step] || '👍 OK, nothing saved.');
     return true;
   }
@@ -288,12 +283,8 @@ async function handleBill(ctx, action, id) {
 
 async function handleSeveralBills(ctx, ids) {
   const { user, today } = ctx;
-  const bills = [];
-  for (const id of ids) {
-    const bill = await ownRecurring(user, id).catch(() => null);
-    const paid = bill?.lastPaidAt && diffDays(today, toYmd(bill.lastPaidAt)) <= 3 && toYmd(bill.nextDue) > today;
-    if (bill && !paid) bills.push(bill);
-  }
+  const bills = billsInButton(await listRecurring(user), ids)
+    .filter(b => !(b.lastPaidAt && diffDays(today, toYmd(b.lastPaidAt)) <= 3 && toYmd(b.nextDue) > today));
   return bills.length ? payBills(ctx, bills) : ctx.reply('👍 Those are already logged.');
 }
 

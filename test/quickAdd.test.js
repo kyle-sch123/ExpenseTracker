@@ -86,7 +86,10 @@ const PHRASES = [
   ['flight 1800 on 12 dec', { amount: 1800, date: '2026-12-12', category: 'travel' }],
   ['flight 1800 dec 12', { amount: 1800, date: '2026-12-12' }],
   ['flight 1800 12/12', { amount: 1800, date: '2026-12-12' }],
-  ['flight 1800 on 28 dec', { amount: 1800, date: '2025-12-28' }],
+  ['flight 1800 on 28 nov', { amount: 1800, date: '2026-11-28' }],
+  ['groceries 800 this weekend', { amount: 800, merchant: 'Groceries', date: TODAY }],
+  ['groceries 800 last weekend', { merchant: 'Groceries', date: '2026-12-19' }],
+  ['school fees 15 january 1850', { amount: 1850, merchant: 'School Fees' }],
   ['flight 1800 2026-11-03', { amount: 1800, date: '2026-11-03' }],
   ['flight 1800 03/11/2026', { amount: 1800, date: '2026-11-03' }],
   ['rent 8500 on the 1st', { amount: 8500, date: '2026-12-01' }],
@@ -346,7 +349,34 @@ for (const [message, amount, times, price, frequency, interval = 1] of IN_PARTS)
 
 test('a price is not paid in parts because it has a number in it', () => {
   for (const message of ['2x coffee 45', 'milk 2 x 20', 'spent 4800 over 3 months on petrol', 'holiday 5000 in 3 months', 'uber 53.90']) {
-    assert.ok(parse(message).every(e => !e.recurring), message);
+    assert.ok(parse(message).every(e => !e.recurring || e.recurring.remaining === 1), message);
+  }
+});
+
+// [message, name, day]
+const AHEAD = [
+  ['dentist 800 tomorrow', 'Dentist', '2026-12-27'], ['taxi 80 môre', 'Taxi', '2026-12-27'], ['flight 2500 next friday', 'Flight', '2027-01-01'],
+  ['rent 8000 next week', 'Rent', '2027-01-02'], ['car service 3200 in 3 days', 'Car Service', '2026-12-29'], ['holiday 5000 in 3 months', 'Holiday', '2027-03-26'],
+  ['plumber 850 5 january 2027', 'Plumber', '2027-01-05'], ['school fees 5 jan 1850', 'School Fees', '2027-01-05'], ['flight 1800 on 28 dec', 'Flight', '2026-12-28'],
+];
+for (const [message, name, date] of AHEAD) {
+  test(`a day that is still to come makes it a plan: "${message}"`, () => {
+    const [entry, ...more] = parse(message);
+    assert.deepEqual([more.length, entry.merchant, entry.recurring.remaining, entry.recurring.isPlan, entry.recurring.date], [0, name, 1, true, date]);
+  });
+}
+
+test('what was paid for a day ahead, or on a day that has passed, is spending', () => {
+  for (const message of ['booked a flight 2500 next friday', 'paid 900 for tickets tomorrow', 'tickets 900 for tomorrow', 'hotel 3200 for 3 jan', 'coffee 45 on friday', 'groceries 800 on the 28th', 'gift 300 on 15 march']) {
+    assert.ok(parse(message).every(e => !e.recurring && e.date <= TODAY), message);
+  }
+  assert.equal(parse('booked a flight 2500 next friday')[0].date, TODAY);
+});
+
+test('"starting next month" comes back every month', () => {
+  for (const message of ['gym 450 starting next month', 'gym 450 from 26 january']) {
+    const { merchant, recurring } = parse(message)[0];
+    assert.deepEqual([merchant, recurring.frequency, recurring.remaining, recurring.isGuess, recurring.date], ['Gym', 'monthly', undefined, true, '2027-01-26'], message);
   }
 });
 

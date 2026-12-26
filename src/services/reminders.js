@@ -1,0 +1,93 @@
+// Reminders of what must be paid: what they say, and whether that still holds by
+// the time they can go out. Outside WhatsApp's 24 hours one may wait for days.
+
+import { categoryEmoji } from '../config/categories.js';
+import { merchantKey } from '../config/merchants.js';
+import { addDays, diffDays, formatDay } from '../utils/dates.js';
+import { formatMoney } from '../utils/money.js';
+import { listAccounts, withCards } from './accounts.js';
+import { dueBetween, isOnce, listRecurring } from './recurring.js';
+
+// The end of an id tells the bills of one person apart, and lets 27 of them fit in a button.
+const short = id => id.slice(-8);
+const MAX_IN_BUTTON = 27;
+/** The bills that an "all paid" button is about. */
+export const billsInButton = (bills, ids) => bills.filter(b => b.active && ids.map(short).includes(short(b.id)));
+
+// ── Bills ────────────────────────────────────────────────────────────────────
+
+/** Due dates to announce on a day: the ones of tomorrow, and a single payment ("on Friday") on the day itself. */
+export const dueSoon = (bills, today) => dueBetween(bills.filter(b => !b.autoLog && b.type === 'expense'), today, addDays(today, 2))
+  .filter(d => d.date <= today || !isOnce(d.bill));
+
+// A message can be read days after it was written, so it names the day instead of "tomorrow".
+export const billLine = ({ bill, amount, date, overdue }, today) =>
+  `${categoryEmoji(bill.category)} ${bill.merchant}: ${formatMoney(amount, bill.currency)} (${overdue ? 'was due' : 'due'} ${formatDay(date, { today, weekday: true })})`;
+
+export function billReminder(due, today) {
+  if (due.length > 1) {
+    return {
+      body: `🔔 *Bills due*\n${due.map(d => billLine(d, today)).join('\n')}`,
+      buttons: [
+        due.length <= MAX_IN_BUTTON && { id: `bills:paid:${due.map(d => short(d.bill.id)).join(',')}`, title: '✅ All paid' }, { id: 'cmd:bills', title: 'Show bills' },
+      ].filter(Boolean),
+    };
+  }
+  const [{ bill, date, amount, overdue }] = due;
+  return {
+    body: `🔔 *${bill.merchant} ${overdue ? 'was' : 'is'} due on ${formatDay(date, { today, weekday: true })}*\n${formatMoney(amount, bill.currency)}${amount < bill.amount ? ' still to pay' : ''}`,
+    buttons: [
+      { id: `bill:paid:${bill.id}`, title: '✅ Paid' },
+      isOnce(bill) && { id: `bill:day:${bill.id}`, title: '📅 Another day' },
+      { id: `bill:skip:${bill.id}`, title: isOnce(bill) ? 'Not needed' : 'Skip this one' },
+    ].filter(Boolean),
+  };
+}
+
+// ── Credit cards ─────────────────────────────────────────────────────────────
+
+/** Credit cards with something to pay by a known day. One that is on the list as a bill is left to that. */
+export async function cardsToPay(user, bills, today) {
+  const own = (await listAccounts(user)).filter(a => a.kind === 'card' && a.dueDay && !bills.some(b => b.active && merchantKey(b.merchant) === merchantKey(a.name)));
+  return (await withCards(own, today)).filter(c => c.statement.left > 0 && c.statement.dueOn);
+}
+
+export function cardReminder(user, { id, name, statement: { dueOn, left, paid, owed } }, today) {
+  return {
+    body: `💳 *${name} must be paid by ${formatDay(dueOn, { today, weekday: true })}*\n${formatMoney(left, user.currency)}${paid > 0 ? ` of ${formatMoney(owed, user.currency)}` : ''} still to pay, going by what you logged`,
+    buttons: [{ id: `acct:pay:${id}:${left}`, title: '✅ I paid that' }, { id: `cmd:balance ${name}`.slice(0, 200), title: '💳 Show the card' }],
+  };
+}
+
+const CARD_DAYS = 3; // before its due date a card is announced, and again the day before
+
+/** The stage of a card's reminder on a day: "soon", "last" or null for none. */
+export function cardStage({ statement: { dueOn } }, today) {
+  const days = diffDays(dueOn, today);
+  if (days < 0 || days > CARD_DAYS) return null;
+  return days > 1 ? 'soon' : 'last';
+}
+
+// ── Once it can go out ───────────────────────────────────────────────────────
+
+/**
+ * A waiting notice as it should read now.
+ * @returns {Promise<Object|null>} null when everything in it was paid, or taken off the list
+ */
+export async function renew(user, notice, today) {
+  const [about, key, dueOn] = notice.dedupeKey.split(':');
+  if (about === 'card') {
+    // Seen from its due date, so that it stays about the same statement.
+    const card = (await cardsToPay(user, await listRecurring(user), dueOn)).find(c => c.id === key);
+    return card?.statement.dueOn === dueOn ? { ...notice, ...cardReminder(user, card, today) } : null;
+  }
+  if (about === 'bills') {
+    const day = [key, today].sort().pop();
+    const ids = notice.buttons[0].id.split(':')[2]?.split(',') || [];
+    const due = dueSoon(billsInButton(await listRecurring(user), ids), day);
+    const once = due.filter((d, i) => due.findIndex(other => other.bill.id === d.bill.id) === i);
+    if (once.length === ids.length) return notice;
+    return once.length ? { ...notice, ...billReminder(once, day) } : null;
+  }
+  return notice;
+}
