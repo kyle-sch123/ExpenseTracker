@@ -6,13 +6,16 @@ import { formatMoney, round2 } from '../utils/money.js';
 import { addDays, extractPeriod, formatDay, fromYmd, isYmd, monthRange, relativeDay, toYmd } from '../utils/dates.js';
 import { categoryEmoji, categoryLabel, isIncomeCategory } from '../config/categories.js';
 import { findMerchant } from '../config/merchants.js';
-import { looksLikeQuestion, matchCategory } from '../bot/quickAdd.js';
+import { looksLikeQuestion, matchCategory, paymentMethod } from '../bot/quickAdd.js';
 import { byCategory, byMerchant, loadEntries, monthlyTrend, previousPeriod, totals } from './analytics.js';
 
-const FILLER = /\b(?:how much|how many|how often|what|whats|what's|did|do|does|have|has|had|i|we|me|my|our|spend|spent|spending|cost|costs|paid|pay|the|a|an|on|at|for|in|to|of|was|is|are|total|altogether|money|go|went|gone|show|all|list|times|time|so far|please|buy|bought|expenses?|purchases?|transactions?|slips?|receipts?|average|on average|per|usually|biggest|largest|highest|most|expensive|top|this|get|got|many|much|been|and)\b/gi;
+const FILLER = /\b(?:how much|how many|how often|what|whats|what's|did|do|does|have|has|had|i|we|me|my|our|spend|spent|spending|cost|costs|paid|pay|the|a|an|on|at|for|in|to|of|was|is|are|total|altogether|money|go|went|gone|show|all|list|times|time|so far|please|buy|bought|expenses?|purchases?|transactions?|slips?|receipts?|average|on average|per|usually|biggest|largest|highest|most|expensive|top|this|get|got|many|much|been|by|with|using)\b/gi;
 
 // Words people use for more than one category.
 const GROUPS = { food: ['groceries', 'dining'], 'food and drink': ['groceries', 'dining'], kos: ['groceries', 'dining'], car: ['gas', 'transport'] };
+// Ways of saying a category that are not single words.
+const SAID_AS = [[/\b(?:eat(?:ing|en)? out|ate out|uit ?eet)\b/g, 'dining'], [/\bwhat(?:'?s| is| was)\b/g, 'what']];
+const BUSINESS = /\b(?:for (?:my |the )?(?:work|business)|(?:work|business)(?: expenses?)?)\b/;
 
 /** The category or categories a word stands for, or null. */
 export function findCategories(text, custom = []) {
@@ -23,11 +26,13 @@ export function findCategories(text, custom = []) {
 
 /**
  * Read common questions without AI: "how much did I spend on fuel last month?"
- * Returns null when the sentence has words left over that we do not understand.
+ * Returns null when the sentence has words left over that we do not understand:
+ * guessing that they are a shop gives "nothing found" for a question Gemini can read.
  */
 export function parseQuestion(text, { today, custom = [] }) {
-  let input = String(text).toLowerCase().replace(/[’`]/g, "'").replace(/[?!.]+\s*$/g, '').trim();
-  const looksRight = /\b(?:how much|how many|how often|spend|spent|spending|cost|total|biggest|largest|highest|average|expensive|earn|earned|income|hoeveel)\b/.test(input);
+  let input = String(text).slice(0, 300).toLowerCase().replace(/[’`]/g, "'").replace(/[?!.]+\s*$/g, '').trim();
+  for (const [said, meant] of SAID_AS) input = input.replace(said, meant);
+  const looksRight = /\b(?:how much|how many|how often|spend|spent|spending|cost|total|biggest|largest|highest|average|expensive|earn|earned|income|hoeveel|dining)\b/.test(input);
   if (!looksRight) return null;
   if (/\b(?:compare|compared|versus|vs|than|save|afford|should|budget|why|predict|will)\b/.test(input)) return null;
   // "We ended up spending two hundred rand at Spar" tells, it does not ask.
@@ -41,19 +46,23 @@ export function parseQuestion(text, { today, custom = [] }) {
 
   const period = extractPeriod(input, today);
   if (period) input = period.rest;
-  const subject = input.replace(/\b(?:earn|earned|income|make|made)\b/g, ' ').replace(FILLER, ' ').replace(/[^\p{L}\d&' -]/gu, ' ').replace(/\s{2,}/g, ' ').trim();
-
   const query = { metric, ...(period || defaultPeriod(today)) };
   delete query.rest;
-  if (subject) {
-    const category = findCategories(subject, custom);
-    const merchant = findMerchant(subject, { isName: true });
-    if (merchant && merchant.alias === subject.replace(/[^a-z0-9 ]/g, '').trim()) query.merchant = merchant.name;
-    else if (category) query.category = category;
-    else if (merchant) query.merchant = merchant.name;
-    else if (subject.split(' ').length <= 2) query.search = subject;
-    else return null;
-  }
+  if (BUSINESS.test(input)) { query.business = true; input = input.replace(BUSINESS, ' '); }
+  const words = input.replace(/\b(?:earn|earned|income|make|made)\b/g, ' ').replace(FILLER, ' ').replace(/[^\p{L}\d&' -]/gu, ' ').split(/\s+/).filter(Boolean);
+  const paid = words.findIndex(w => paymentMethod(w));
+  if (paid >= 0) query.paymentMethod = paymentMethod(words.splice(paid, 1)[0]);
+  const subject = words.join(' ').replace(/^(?:and|&)\s+|\s+(?:and|&)$/g, '');
+  if (!subject) return query;
+
+  const merchant = findMerchant(subject, { isName: true });
+  // "transport and fuel": each part its own category.
+  const parts = subject.split(/\s+(?:and|&|or)\s+/).map(part => findCategories(part, custom));
+  const category = findCategories(subject, custom) || (parts.every(Boolean) ? [...new Set(parts.flat())] : null);
+  if (merchant && merchant.alias === subject.replace(/[^a-z0-9 ]/g, '').trim()) query.merchant = merchant.name;
+  else if (category) query.category = category;
+  else if (merchant) query.merchant = merchant.name;
+  else return null;
   return query;
 }
 

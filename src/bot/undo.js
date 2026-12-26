@@ -83,14 +83,18 @@ const REVERSE = {
   final: (_ctx, { text }) => text || "I can't bring that back. Please add it again.",
 };
 
-/** Reverse a noted action. */
-export async function reverse(ctx, { kind, ...data }) {
+/**
+ * Reverse a noted action.
+ * @param {{ quiet?: boolean }} [options] - quiet: say nothing, and return whether it worked
+ */
+export async function reverse(ctx, { kind, ...data }, { quiet = false } = {}) {
   let text = null;
   try {
     text = await REVERSE[kind]?.(ctx, data);
   } catch (err) {
     if (!(err instanceof UserError && err.code === 'NOT_FOUND')) throw err;
   }
+  if (quiet) return Boolean(text);
   await ctx.reply(text || 'That is no longer there.');
   return true;
 }

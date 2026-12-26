@@ -24,6 +24,7 @@ export async function createContext(user, message = {}) {
     today: todayIn(user.timezone, sentAt),
     custom: await customCategories(user.id),
     prefix: null, // e.g. what we heard in a voice note
+    said: null, // the typed message being answered
     replied: false,
   };
 
@@ -75,7 +76,8 @@ export async function createContext(user, message = {}) {
   };
 
   /** Note what this message did, so a following "undo" takes back exactly that (undo.js). */
-  ctx.done = (kind, data = {}) => setSession(user.phone, 'done', { kind, ...data });
+  // The words are kept too: "it was 3500" sends them again with the new amount (flows.js).
+  ctx.done = (kind, data = {}) => setSession(user.phone, 'done', { kind, ...data, ...(ctx.said && { said: ctx.said.slice(0, 300) }) });
 
   /** Remember which entries a message was about, so a reply to it can change them. */
   ctx.remember = async (messageIds, entries) => {

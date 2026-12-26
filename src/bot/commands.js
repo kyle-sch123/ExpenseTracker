@@ -252,13 +252,14 @@ async function showBills(ctx) {
 }
 
 async function addBill(ctx, text) {
-  const times = text.match(/\b(?:for\s+)?(\d{1,3})\s*(?:x|times|payments|instal?ments|months)\b/i);
-  const parsed = parseQuickAdd(times ? text.replace(times[0], ' ') : text, ctx);
+  const parsed = parseQuickAdd(text, { today: ctx.today, custom: ctx.custom, asBill: true });
   if (!parsed || parsed.length !== 1 || !parsed[0].merchant) return ctx.reply('Tell me the name, the amount and when. For example: *bill netflix 199 monthly on the 5th*');
   const { bill, note, buttons } = await saveBill(ctx, parsed[0]);
-  if (times) await updateRecurring(ctx.user, bill.id, { remaining: Number(times[1]) });
+  // Instalments: kept here for as long as saveBill does not store them itself.
+  const { remaining } = parsed[0].recurring;
+  if (remaining && bill.remaining !== remaining) await updateRecurring(ctx.user, bill.id, { remaining });
   await ctx.done('bills', { bills: [{ id: bill.id, before: bill.earlier }] });
-  return ctx.reply(times ? `${note}\nIt stops after ${times[1]} payments.` : note, buttons);
+  return ctx.reply(remaining && !/stops after/.test(note) ? `${note}\nIt stops after ${remaining} payments.` : note, buttons);
 }
 
 /** Log a payment for each of these bills. Also used by the buttons. */
@@ -282,6 +283,16 @@ async function paid(ctx, text) {
   return payBills(ctx, [bill], { amount: amount?.amount, date: date || ctx.today });
 }
 
+/** "gym is now 650", "change netflix to 229": a tracked bill gets a new amount. */
+async function changeBill(ctx, name, text) {
+  const amount = extractAmount(text);
+  const bill = amount && !amount.rest && await findRecurring(ctx.user, clean(name).replace(/^(?:the|my)\s+|\s+(?:bill|subscription|debit order)$/gi, ''));
+  if (!bill) return false;
+  const updated = await updateRecurring(ctx.user, bill.id, { amount: amount.amount });
+  await ctx.done('bills', { bills: [{ id: bill.id, before: bill }] });
+  return ctx.reply(`🔁 *${updated.merchant}* is now ${formatMoney(updated.amount, updated.currency)} ${updated.frequency} (was ${formatMoney(bill.amount, bill.currency)}).`);
+}
+
 async function skipBill(ctx, name) {
   const bill = await findRecurring(ctx.user, name);
   if (!bill) return false;
@@ -291,21 +302,32 @@ async function skipBill(ctx, name) {
 }
 
 async function stopBill(ctx, name) {
-  const bill = await findRecurring(ctx.user, name.replace(/^(?:the|my)\s+|\s+(?:bill|subscription|debit order)$/gi, ''));
+  const amount = extractAmount(name);
+  const bill = await findRecurring(ctx.user, clean(amount ? amount.rest : name).replace(/^(?:the|my)\s+|\s+(?:bill|subscription|debit order|membership|contract)$/gi, ''));
   if (!bill) return false;
+  // "cancel gym membership 300" may also be a fee that was paid, so it asks first.
+  if (amount) {
+    return ctx.reply(`Stop tracking *${bill.merchant}* (${formatMoney(bill.amount, bill.currency)} ${bill.frequency})?\nIf the ${money(ctx, amount.amount)} is something you paid, send it like *${bill.merchant.toLowerCase()} fee ${amount.amount}*.`, [
+      { id: `cmd:stop ${bill.merchant}`.slice(0, 200), title: '🛑 Stop it' }, { id: 'cmd:bills', title: 'Keep it' },
+    ]);
+  }
   await updateRecurring(ctx.user, bill.id, { active: false });
   await ctx.done('bills', { bills: [{ id: bill.id, before: bill }] });
   const saving = bill.category === 'subscriptions' ? ` If you cancelled it, that saves ${money(ctx, monthlyCost(bill) * 12, 0)} a year.` : '';
   return ctx.reply(`🛑 Stopped tracking ${bill.merchant}.${saving} Past payments stay.`);
 }
 
-/** "delete coffee": show the latest one and ask, because names are easily mixed up. */
+/** "delete coffee", "remove 45": show the latest one and ask, because names and amounts are easily mixed up. */
 async function deleteByName(ctx, name) {
-  const key = merchantKey(name.replace(/^(?:the|my)\s+(?:last\s+)?/i, ''));
-  if (!key) return false;
+  const amount = /^(?:r\s?)?\d[\d\s.,]*$/i.test(name) ? extractAmount(name)?.amount : null;
+  const key = merchantKey(name.replace(/^(?:the|my)\s+(?:last\s+)?|\s+one$/gi, ''));
+  if (!key && !amount) return false;
   const recentOnes = await prisma.receipt.findMany({ where: { userId: ctx.user.id }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }], take: 200 });
-  const entry = recentOnes.find(e => merchantKey(e.merchant) === key) || recentOnes.find(e => merchantKey(e.merchant).includes(key));
-  if (!entry) return stopBill(ctx, name);
+  const entry = amount
+    ? recentOnes.find(e => Math.abs(e.total) === amount)
+    : recentOnes.find(e => merchantKey(e.merchant) === key) || recentOnes.find(e => merchantKey(e.merchant).includes(key))
+      || recentOnes.find(e => e.note && merchantKey(e.note) === key); // "delete lunch" for "lunch at Nando's"
+  if (!entry) return amount ? ctx.reply(`I could not find an entry of ${money(ctx, amount)}. Send *recent* to see the latest ones.`) : stopBill(ctx, name);
   return ctx.reply(`Delete this one?\n${entryLine(entry, ctx.user, ctx.today, ctx.custom)}`, [
     { id: `ed:${entry.id}:delete`, title: '🗑️ Delete' }, { id: `edit:${entry.id}`, title: '✏️ Edit instead' },
   ]);
@@ -340,7 +362,7 @@ async function goal(ctx, text) {
   const by = text.match(/\s+(?:by|before|until|in)\s+(.+)$/i);
   const deadline = by ? goalDeadline(by[1], ctx.today) : null;
   const amount = extractAmount(deadline ? text.slice(0, by.index) : text);
-  const name = clean(amount?.rest).replace(/^(?:for|a|my|of)\s+|\s+(?:for|of)$/gi, '');
+  const name = clean(amount?.rest).replace(/^(?:(?:for|a|an|my|of|the)\s+)+|\s+(?:for|of)$/gi, '');
   if (!amount || !name) {
     const existing = amount ? null : await findGoal(ctx.user, text);
     if (existing) return showGoals(ctx);
@@ -348,20 +370,25 @@ async function goal(ctx, text) {
   }
   const known = await findGoal(ctx.user, name, { exact: true });
   const saved = await createGoal(ctx.user, { name: name.charAt(0).toUpperCase() + name.slice(1), target: amount.amount, ...(deadline && { deadline }) });
-  await (known ? ctx.done('final', { text: `Send *goal ${name} ${known.target}* to set it back.` }) : ctx.done('goal', { id: saved.id }));
+  await (known ? ctx.done('final', { text: `Send *goal ${name} ${known.target}* to set it back.`, redo: true }) : ctx.done('goal', { id: saved.id }));
   const [status] = (await listGoals(ctx.user, ctx.today)).filter(g => g.id === saved.id);
   return ctx.reply(`🎯 *Goal set*\n${goalLine(ctx, status)}\n\n_Add to it with *save 500 ${saved.name.toLowerCase()}*._`);
 }
 
-async function save(ctx, text, sign = 1) {
+/** Put money into a goal, or take it out. `loose` wording ("put 200 petrol") only counts when the goal exists. */
+async function save(ctx, text, sign = 1, loose = false) {
   const amount = extractAmount(text);
   if (!amount) return false;
-  const name = clean(amount.rest).replace(/^(?:for|to|towards|into|in|from|my|the)\s+/gi, '').replace(/^(?:my|the)\s+/i, '');
+  const said = clean(amount.rest);
+  const name = said.replace(/^(?:for|to|towards|into|in|from|my|the)\s+/gi, '').replace(/^(?:my|the|a)\s+/i, '');
   const goals = await listGoals(ctx.user, ctx.today);
   const target = name ? await findGoal(ctx.user, name) : (goals.filter(g => !g.completedAt).length === 1 ? goals[0] : null);
   if (!target) {
-    if (!goals.length) return false;
-    return name ? false : ctx.reply(`Which goal? For example *save ${amount.amount} ${goals[0].name.toLowerCase()}*.`);
+    // "saved 200 on groceries" and "save 20% at Checkers" are about a bargain, not a goal.
+    if (sign < 0 || /^(?:on|at|by|with|when|if|using|a|per|every|each)\b/i.test(said) || /%/.test(text)) return false;
+    if (loose && !/^(?:in|into|towards|to|aside)\b/i.test(said)) return false;
+    if (!name) return ctx.reply(goals.length ? `Which goal? For example *save ${amount.amount} ${goals[0].name.toLowerCase()}*.` : '🐖 You have no savings goal yet. Start one like this: *goal holiday 10000 by december*');
+    return ctx.reply(`🐖 There is no goal called "${name}" yet. Start it with *goal ${name} 10000*, then *save ${amount.amount} ${name}* adds to it.`);
   }
   const updated = await contribute(ctx.user, target.id, sign * amount.amount);
   await ctx.done('saving', { id: target.id, amount: sign * amount.amount });
@@ -379,8 +406,10 @@ async function dropGoal(ctx, name) {
 
 // ── Splitting and lending ────────────────────────────────────────────────────
 
-const PERSON = "([\\p{L}][\\p{L}'-]*(?:\\s[\\p{L}][\\p{L}'-]*)?)";
-const NOT_A_PERSON = /^(?:me|us|bank|the|my|a|an|it|him|her|them|money|rent|cash)\b/i;
+// One or two names, or "my brother", "the bank", "my mom's friend".
+const NAME = "[\\p{L}][\\p{L}'-]*";
+const PERSON = `((?:my|the|our)\\s+${NAME}(?:\\s${NAME})?|${NAME}(?:\\s${NAME})?)`;
+const NOT_A_PERSON = /^(?:me|us|i|we|you|a|an|it|him|her|them|some|money|rent|cash|for|back)\b|^(?:my|the|our)(?:\s+(?:money|rent|cash|bill|rest|car))?$/i;
 
 async function owed(ctx) {
   const people = await openDebts(ctx.user);
@@ -400,33 +429,72 @@ async function debt(ctx, person, text, sign) {
   return ctx.reply(`🤝 Noted${note ? `: ${note}` : ''}. ${total > 0 ? `${created.person} owes you *${money(ctx, total)}*.` : total < 0 ? `You owe ${created.person} *${money(ctx, -total)}*.` : `You and ${created.person} are even.`}`);
 }
 
-async function settle(ctx, person, text = '') {
-  const known = (await openDebts(ctx.user)).some(p => p.person.toLowerCase() === clean(person).toLowerCase());
-  if (!known) return false;
-  const result = await settleDebt(ctx.user, person, extractAmount(text)?.amount);
+/**
+ * @param {number} direction - 1: they paid me, so it only settles what they owe me.
+ *   -1: I paid them, so it only settles what I owe them. 0: "settle Sam", either way.
+ */
+async function settle(ctx, person, text = '', direction = 0) {
+  // "paid Sam 300 for the tyres" buys something from Sam, whatever is open with him.
+  if (direction && /\bfor\b/i.test(text)) return false;
+  // "gave Lerato her 300": the last word is not part of the name.
+  const name = clean(person).replace(/\s+(?:his|her|their|the|my|back)$/i, '');
+  const open = (await openDebts(ctx.user)).find(p => p.person.toLowerCase() === name.toLowerCase());
+  if (!open || (direction && Math.sign(open.amount) !== direction)) return false;
+  const result = await settleDebt(ctx.user, name, extractAmount(text)?.amount);
   await ctx.done('settle', { person: result.person, ids: result.ids, added: result.added });
   return ctx.reply(result.left ? `✅ Noted ${money(ctx, result.settled)}. Still open with ${result.person}: ${money(ctx, result.left)}.` : `✅ All settled with ${result.person} (${money(ctx, result.settled)}).`);
 }
 
+/** "Sam paid for lunch 150" could be read two ways, so it shows how to say it. */
+function paidForMe(ctx, person, text) {
+  if (NOT_A_PERSON.test(person)) return false;
+  const amount = extractAmount(text);
+  const what = clean(amount ? amount.rest : text);
+  const name = person.charAt(0).toUpperCase() + person.slice(1);
+  return ctx.reply(`🤝 If ${name} paid for you, send *I owe ${name} ${amount ? amount.amount : '150'}${what ? ` for ${what}` : ''}*.\nIf it was your own money, just send *${what || 'lunch'} ${amount ? amount.amount : '150'}*.`);
+}
+
+/** The one expense in "split 300 pizza with Sam". */
+function sharedExpense(ctx, what) {
+  const parsed = parseQuickAdd(what.replace(/\b(?:the\s+)?bill\b/i, ' '), ctx);
+  if (!parsed || parsed.length !== 1) return null;
+  const [entry] = parsed;
+  entry.merchant ||= 'Shared expense';
+  return entry;
+}
+
 async function splitNew(ctx, what, names) {
-  const parsed = parseQuickAdd(what, ctx);
-  if (!parsed || parsed.length !== 1) return false;
-  const [first] = parsed;
-  first.merchant ||= 'Shared expense';
-  const people = names.replace(/\s+for\s+(.+)$/i, (_, note) => { first.merchant = parsed[0].merchant === 'Shared expense' ? note.charAt(0).toUpperCase() + note.slice(1) : first.merchant; return ''; })
+  // "with 2 housemates": a head count, the names come after.
+  const others = names.match(/^(\d{1,2})\s+(?:other\s+)?\p{L}+$/u);
+  if (others) return splitWays(ctx, what, Number(others[1]) + 1);
+  const first = sharedExpense(ctx, what);
+  if (!first) return false;
+  const people = names.replace(/\s+for\s+(.+)$/i, (_, note) => { first.merchant = first.merchant === 'Shared expense' ? note.charAt(0).toUpperCase() + note.slice(1) : first.merchant; return ''; })
     .split(/\s*(?:,|&|\+|\band\b)\s*/i).map(clean).filter(Boolean);
   first.category ||= matchCategory(first.merchant, ctx.custom);
   return saveEntries(ctx, [first], { people });
 }
 
+/** "split 300 3 ways": save it, then ask who the others are. */
+async function splitWays(ctx, what, ways) {
+  const first = ways >= 2 && ways <= 50 ? sharedExpense(ctx, what) : null;
+  if (!first) return false;
+  await saveEntries(ctx, [first]);
+  const saved = await prisma.receipt.findFirst({ where: { userId: ctx.user.id }, orderBy: { createdAt: 'desc' } });
+  await setSession(ctx.user.phone, 'split', { id: saved.id, ways });
+  return ctx.reply(`🤝 Split ${ways} ways, so ${money(ctx, round2(saved.homeTotal / ways))} each. Who with? Send the names, like *Sam and Alex*.`);
+}
+
 // ── Travel ───────────────────────────────────────────────────────────────────
 
 /** "45km from office to Sandton for client meeting yesterday" */
-function parseTrip(input, today) {
+function parseTrip(input, today, { bare = false } = {}) {
   const { date, rest } = extractDate(input, today);
   const km = rest.match(/(\d+(?:[.,]\d+)?)\s*(?:km|kms|kilomet(?:er|re)s?|k's)\b/i);
   if (!km) return null;
   let text = clean(`${rest.slice(0, km.index)} ${rest.slice(km.index + km[0].length)}`).replace(/\s{2,}/g, ' ');
+  // "5km run entry 150" and "10 km taxi 30" are expenses that mention a distance.
+  if (bare && /\d/.test(text)) return null;
   const isBusiness = !/\b(?:private|personal)\b/i.test(text);
   text = text.replace(/\b(?:private|personal|business|work|trip|drive|drove|travell?ed)\b/gi, ' ').replace(/\s{2,}/g, ' ').trim();
   const trip = { km: Number(km[1].replace(',', '.')), date: date || today, isBusiness };
@@ -441,8 +509,8 @@ function parseTrip(input, today) {
   return trip;
 }
 
-async function trip(ctx, text) {
-  const parsed = parseTrip(text, ctx.today);
+async function trip(ctx, text, options) {
+  const parsed = parseTrip(text, ctx.today, options);
   if (!parsed) return false;
   const saved = await addTrip(ctx.user, parsed);
   await ctx.done('trip', { id: saved.id });
@@ -587,6 +655,7 @@ Reminders: *${user.reminders ? 'on' : 'off'}* (*${user.reminders ? 'stop' : 'sta
 }
 
 const update = (ctx, data) => prisma.user.update({ where: { id: ctx.user.id }, data });
+const NOT_A_NAME = /^(?:later|maybe|back|now|soon|today|tonight|tomorrow|please|pls|when|if|asap|on|at|after|before|in|a|an|the|crazy|old|stupid|lazy)\b|\b(?:later|please|back|asap|tomorrow|tonight)$/i;
 
 async function setIncome(ctx, text) {
   const amount = extractAmount(text);
@@ -641,7 +710,7 @@ const COMMANDS = [
   [/^(?:recent|latest|last)(?:\s+(\d{1,2}))?$/i, (ctx, m) => recent(ctx, Number(m[1]) || 5)],
   [/^(?:search|find|soek)\s+(.+)$/i, (ctx, m) => search(ctx, clean(m[1]))],
   [/^compare(?:\s+(.+))?$/i, (ctx, m) => compare(ctx, m[1])],
-  [/^(?:left|what'?s left|left to spend|safe to spend|how much (?:can i (?:still )?spend|do i have left|is left|money is left)|can i still spend)\??$/i, left],
+  [/^(?:left|what'?s left|left to spend|safe to spend|how much (?:can i (?:still )?spend|(?:money )?do i (?:still )?have(?: left)?|(?:is )?left|money is left)|can i still spend|(?:what'?s |what is )?my balance|balance)\??$/i, left],
   [/^(?:(?:am i|are we)(?: still)? on track|on track|how (?:am i|are we) doing|forecast)\??$/i, onTrack],
   [/^(?:insights?|tips?)$/i, showInsights],
   [/^(?:top|shops|top shops|merchants)$/i, topShops],
@@ -654,30 +723,44 @@ const COMMANDS = [
 
   [/^(?:bills?|subscriptions?|subs|recurring|debit orders?)$/i, showBills],
   [/^(?:add\s+)?(?:a\s+)?(?:bill|subscription|debit order|recurring)\s*:?\s+(.+)$/i, (ctx, m) => addBill(ctx, m[1])],
+  [/^remind me to pay\s+(.+)$/i, (ctx, m) => addBill(ctx, m[1])],
   [/^(?:i\s+)?paid\s+(?:the\s+|my\s+)?(.+)$/i, (ctx, m) => paid(ctx, m[1])],
+  [/^(?:the\s+|my\s+)?([\p{L} '&-]{2,40}?)\s+(?:is\s+)?paid$/iu, (ctx, m) => paid(ctx, m[1])],
+  [/^(?:change|update|set)\s+(?:the\s+|my\s+)?(.+?)\s+to\s+(\S*\d.*)$/i, (ctx, m) => changeBill(ctx, m[1], m[2])],
+  [/^(?:the\s+|my\s+)?(.+?)\s+(?:is\s+now|now\s+costs|went\s+up\s+to|goes\s+up\s+to|increased\s+to|went\s+down\s+to)\s+(\S*\d.*)$/i, (ctx, m) => changeBill(ctx, m[1], m[2])],
   [/^skip\s+(?:the\s+)?(.+)$/i, (ctx, m) => skipBill(ctx, m[1])],
   [/^auto(?:[ -]?log)?\s+(.+)$/i, (ctx, m) => autoBill(ctx, m[1])],
 
-  [/^goals?$/i, showGoals],
+  [/^(?:goals?|how much have i saved(?: so far| up)?)\??$/i, showGoals],
   [/^(?:remove|delete|cancel|stop)\s+(?:goal\s+(.+)|(.+?)\s+goal)$/i, (ctx, m) => dropGoal(ctx, m[1] || m[2])],
   [/^(?:new\s+|add\s+|set\s+)?(?:a\s+)?(?:savings?\s+)?goal\s*:?\s+(.+)$/i, (ctx, m) => goal(ctx, m[1])],
-  [/^(?:save|saved|put)\s+(.+)$/i, (ctx, m) => save(ctx, m[1])],
+  // Plans are goals and budgets, not spending: "i want to save 10000 for a holiday by december".
+  [/^(?:i\s+)?(?:want|would like|need|plan|hope|am trying|'m trying)\s+to\s+save\s+(?:up\s+)?(.*\d.*)$/i, (ctx, m) => goal(ctx, m[1])],
+  [/^(?:i\s+am\s+|i'm\s+)?saving\s+(?:up\s+)?for\s+(.*\d.*)$/i, (ctx, m) => goal(ctx, m[1])],
+  [/^(?:limit|cap)\s+(?:my\s+)?(.+?)\s+(?:to|at)\s+(\S*\d.*)$/i, (ctx, m) => budget(ctx, `${m[1]} ${m[2]}`)],
+  [/^(?:i\s+)?(?:want|would like|need|plan|am trying|'m trying)\s+to\s+spend\s+(?:a\s+)?(?:max(?:imum)?|at\s+most|no\s+more\s+than|only|less\s+than|under)?\s*(?:of\s+)?(\S*\d\S*(?:\s\d{3})*)\s+(?:on|for)\s+(.+)$/i, (ctx, m) => budget(ctx, `${m[2]} ${m[1]}`)],
+  [/^(?:save|saved)\s+(.+)$/i, (ctx, m) => save(ctx, m[1])],
+  [/^put\s+(.+)$/i, (ctx, m) => save(ctx, m[1], 1, true)],
+  [/^add\s+(.*\d.*?)\s+to\s+(.+)$/i, (ctx, m) => save(ctx, `${m[1]} ${m[2]}`, 1, true)],
   [/^(?:withdraw|take|took)\s+(.+?)\s+(?:out\s+)?(?:of|from)\s+(.+)$/i, (ctx, m) => save(ctx, `${m[1]} ${m[2]}`, -1)],
 
-  [/^(?:owed|debts?|ious?|who owes(?: me| what)?|what do i owe)\??$/i, owed],
+  [/^(?:owed|debts?|ious?|who owes(?: me| what)?|(?:what|how much) do i owe(?: \S+){0,3}|(?:how much |what )?(?:does|do) \S+(?: \S+)? owe (?:me|us)|do i owe(?: \S+){0,3})\??$/i, owed],
   [new RegExp(`^(?:i\\s+)?(?:lent|loaned|borrowed out)\\s+${PERSON}\\s+(.*\\d.*)$`, 'iu'), (ctx, m) => debt(ctx, m[1], m[2], 1)],
   [new RegExp(`^(?:i\\s+)?(?:lent|loaned)\\s+(\\S*\\d\\S*(?:\\s\\d{3})*)\\s+to\\s+${PERSON}(?:\\s+(for\\s.+))?$`, 'iu'), (ctx, m) => debt(ctx, m[2], `${m[1]} ${m[3] || ''}`, 1)],
   [new RegExp(`^${PERSON}\\s+owes\\s+me\\s+(.+)$`, 'iu'), (ctx, m) => debt(ctx, m[1], m[2], 1)],
   [new RegExp(`^(?:i\\s+)?borrowed\\s+(\\S*\\d\\S*(?:\\s\\d{3})*)\\s+from\\s+${PERSON}(?:\\s+(for\\s.+))?$`, 'iu'), (ctx, m) => debt(ctx, m[2], `${m[1]} ${m[3] || ''}`, -1)],
   [new RegExp(`^i\\s+owe\\s+${PERSON}\\s+(.+)$`, 'iu'), (ctx, m) => debt(ctx, m[1], m[2], -1)],
   [new RegExp(`^(?:settle|settled)(?:\\s+(?:up\\s+)?(?:with\\s+)?)${PERSON}(?:\\s+(.*\\d.*))?$`, 'iu'), async (ctx, m) => (await settle(ctx, m[1], m[2])) || ctx.reply(`There is nothing open with ${m[1]}. Send *owed* to see the list.`)],
-  [new RegExp(`^${PERSON}\\s+paid(?:\\s+me)?(?:\\s+back)?(?:\\s+(.*\\d.*))?$`, 'iu'), (ctx, m) => settle(ctx, m[1], m[2])],
-  [new RegExp(`^(?:i\\s+)?paid(?:\\s+back)?\\s+${PERSON}(?:\\s+back)?(?:\\s+(.*\\d.*))?$`, 'iu'), (ctx, m) => settle(ctx, m[1].replace(/\s+back$/i, ''), m[2])],
-  [/^split\s+(.*\d.*?)\s+(?:with|between me and|between)\s+(.+)$/i, (ctx, m) => (/^\d{1,2}\s*ways?$/i.test(m[1]) ? false : splitNew(ctx, m[1], m[2]))],
+  [new RegExp(`^${PERSON}\\s+paid\\s+for\\s+(.*\\d.*)$`, 'iu'), (ctx, m) => paidForMe(ctx, m[1], m[2])],
+  [new RegExp(`^${PERSON}\\s+(?:paid|repaid|returned|gave|sent)(?:\\s+me)?(?:\\s+back)?(?:\\s+the)?(?:\\s+(.*\\d.*?))?(?:\\s+back)?$`, 'iu'), (ctx, m) => settle(ctx, m[1], m[2], 1)],
+  [new RegExp(`^(?:i\\s+)?got\\s+(?:my\\s+|the\\s+)?(.*\\d.*?)\\s+back\\s+from\\s+${PERSON}$`, 'iu'), (ctx, m) => settle(ctx, m[2], m[1], 1)],
+  [new RegExp(`^(?:i\\s+)?(?:paid|repaid|gave)(?:\\s+back)?\\s+${PERSON}(?:\\s+back)?(?:\\s+(?:his|her|their|the))?(?:\\s+(.*\\d.*))?$`, 'iu'), (ctx, m) => settle(ctx, m[1].replace(/\s+back$/i, ''), m[2], -1)],
+  [/^(?:we\s+)?(?:split|shared?)\s+(.*\d.*?)\s+(\d{1,2})\s*ways?$/i, (ctx, m) => splitWays(ctx, m[1], Number(m[2]))],
+  [/^(?:we\s+)?(?:split|shared?)\s+(.*\d.*?)\s+(?:with|between me and|between)\s+(.+)$/i, (ctx, m) => (/^\d{1,2}\s*ways?$/i.test(m[1]) ? false : splitNew(ctx, m[1], m[2]))],
   [/^(.*\d.*?)\s+split\s+with\s+(.+)$/i, (ctx, m) => splitNew(ctx, m[1], m[2])],
 
   [/^((?:(?:private|personal|business|work)\s+)?(?:trip|drove|drive|travell?ed)\s*:?\s+.+)$/i, (ctx, m) => trip(ctx, m[1])],
-  [/^(\d+(?:[.,]\d+)?\s*km\b.*)$/i, (ctx, m) => trip(ctx, m[1])],
+  [/^(\d+(?:[.,]\d+)?\s*km\b.*)$/i, (ctx, m) => trip(ctx, m[1], { bare: true })],
   [/^(?:trips|logbook|log ?book|mileage|travel logbook)$/i, showLogbook],
   [/^odo(?:meter)?\s*(?:is|reading)?\s*:?\s*([\d\s.,]+)(?:\s*km)?(?:\s+(?:on\s+)?(.+))?$/i, async (ctx, m) => {
     const date = m[2] ? extractDate(m[2], ctx.today).date : ctx.today;
@@ -720,6 +803,7 @@ const COMMANDS = [
   [/^settings$/i, settingsText],
   [/^(?:(?:my|expected|monthly)\s+)+(?:income|salary|pay)\s*(?:is|=|:)?\s*(.+)$/i, (ctx, m) => setIncome(ctx, m[1])],
   [/^(?:income|salary)\s+is\s+(.+)$/i, (ctx, m) => setIncome(ctx, m[1])],
+  [/^i\s+(?:earn|make|get paid)\s+(\S*\d.*?)\s+(?:a|per|every|each)\s+month$/i, (ctx, m) => setIncome(ctx, m[1])],
   [/^(?:set\s+|change\s+)?currency\s+(?:to\s+)?([a-z]{3})$/i, async (ctx, m) => {
     const user = await changeCurrency(ctx.user, m[1]);
     return ctx.reply(`💱 Everything is now shown in *${user.currency}*, converted at the rate on each day.`);
@@ -743,9 +827,11 @@ const COMMANDS = [
     await update(ctx, { reminders: false, summaries: false });
     return ctx.reply('🔕 I will only answer when you write to me. Send *start summary* or *start reminders* to change that.');
   }],
-  [/^(?:my name is|call me)\s+(.{1,40})$/i, async (ctx, m) => {
-    await update(ctx, { name: clean(m[1]) });
-    return ctx.reply(`👋 Nice to meet you, ${clean(m[1])}.`);
+  // Only a name fits here: "call me on 082…" and "call me later" are not one.
+  [new RegExp(`^(?:my name is|call me)\\s+(${NAME}(?:\\s${NAME})?)$`, 'iu'), async (ctx, m) => {
+    if (/^call me\b/i.test(m[0]) && NOT_A_NAME.test(m[1])) return false;
+    await update(ctx, { name: clean(m[1]).slice(0, 40) });
+    return ctx.reply(`👋 Nice to meet you, ${clean(m[1]).slice(0, 40)}.`);
   }],
   [/^(?:export\s+)?(?:my data|all my data)$/i, myData],
   [/^(?:delete|erase|remove)\s+(?:all\s+)?my\s+(?:data|account)$|^forget me$/i, async ctx => {
@@ -770,10 +856,12 @@ const COMMANDS = [
   // A period by itself: "last week", "november", "today"
   [/^.{3,40}$/, (ctx, m) => {
     const period = extractPeriod(/^(?:week|month|year)$/i.test(m[0]) ? `this ${m[0]}` : m[0], ctx.today);
-    return period && !clean(period.rest) && !/\d{1,2}(?:st|nd|rd|th)\b/i.test(m[0]) ? summary(ctx, period) : false;
+    // "24/7" and "10/10" are not dates here.
+    return period && !clean(period.rest) && !/\d{1,2}(?:st|nd|rd|th)\b|^\d{1,2}\/\d{1,2}$/i.test(m[0]) ? summary(ctx, period) : false;
   }],
   // "groceries" or "fuel last month" without an amount: show that category
-  [/^[\p{L} &'-]{3,40}(?:20\d{2})?$/u, async (ctx, m) => {
+  // A bare year is an amount here ("groceries 2000"); a year needs "in" to be a period.
+  [/^[\p{L} &'-]{3,40}(?:\s(?:in|for|during)\s20\d{2})?$/u, async (ctx, m) => {
     const period = extractPeriod(m[0], ctx.today);
     const category = findCategories(period ? period.rest : m[0], ctx.custom);
     if (!category) return false;
@@ -785,6 +873,9 @@ const COMMANDS = [
     return true;
   }],
 ];
+
+/** Only the patterns, for checks on how fast they are. */
+export const COMMAND_PATTERNS = COMMANDS.map(([pattern]) => pattern);
 
 /**
  * Run the command in a message, if there is one.

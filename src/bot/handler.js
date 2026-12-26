@@ -18,7 +18,7 @@ import { createContext } from './context.js';
 import { isUndo } from './corrections.js';
 import { askWhatFor, replyWithSlip, saveEntries, tryCorrection } from './entries.js';
 import { continueFlow, handleAction, offerImport } from './flows.js';
-import { looksLikeQuestion, parseQuickAdd } from './quickAdd.js';
+import { looksLikeQuestion, looksPrivate, parseQuickAdd } from './quickAdd.js';
 
 const HINT = "🤔 I didn't get that. Tell me what you spent (*coffee 45*), send a slip, or ask *how much on groceries this month?*\n\nSend *help* to see everything.";
 const NUMBER_WORDS = /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|honderd|duisend|vyftig|twintig|tien)\b/i;
@@ -70,10 +70,13 @@ async function respond(ctx, message) {
  * @param {Object} [heard] - what Gemini made of a voice note; its transcript is the text
  */
 async function handleText(ctx, input, heard) {
-  const text = String(input || '').trim();
+  let text = String(input || '').trim();
   const { user } = ctx;
   if (!text) return;
-  if (await continueFlow(ctx, text)) return;
+  const answer = await continueFlow(ctx, text);
+  if (answer === true) return;
+  if (answer) text = answer; // the last message again, with the amount put right
+  ctx.said = text;
   if (!heard && isAdmin(user) && await runAdminCommand(ctx, text)) return;
   // Someone who replies to a message, or says "undo", means an earlier expense.
   if ((ctx.replyTo || isUndo(text)) && await tryCorrection(ctx, text)) return;
@@ -91,7 +94,8 @@ async function handleText(ctx, input, heard) {
   const query = entries ? null : parseQuestion(text, ctx);
   if (query) { await ctx.reply(await answerQuestion(user, query, ctx)); return; }
 
-  const worthAsking = /\d/.test(text) || looksLikeQuestion(text) || NUMBER_WORDS.test(text) || text.split(/\s+/).length >= 5;
+  // PINs, codes and phone numbers stay here.
+  const worthAsking = !looksPrivate(text) && (/\d/.test(text) || looksLikeQuestion(text) || NUMBER_WORDS.test(text) || text.split(/\s+/).length >= 5);
   if (!heard && worthAsking) {
     try {
       const read = await askGemini(ctx, text);
