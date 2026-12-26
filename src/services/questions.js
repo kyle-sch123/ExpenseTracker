@@ -112,7 +112,7 @@ export async function answerQuestion(user, query, { today, custom = [] }) {
   const sums = totals(entries);
   const title = `${subject ? `${subject}, ` : ''}${label}`;
 
-  if (!relevant.length) return `🔍 Nothing found: ${title}.`;
+  if (!relevant.length) return `🔍 Nothing found: ${title}.${query.hint ? `\n\n${query.hint}` : ''}`;
   const line = e => `• ${e.merchant}: ${money(e.homeTotal)} (${relativeDay(e.date, today)})`;
   const largest = () => [...relevant].sort((a, b) => b.homeTotal - a.homeTotal).slice(0, 5).map(line).join('\n');
 

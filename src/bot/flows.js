@@ -51,6 +51,17 @@ const STEPS = {
     return true;
   },
 
+  /** "coffee" was looked up; "45" right after it is what the coffee cost. */
+  async 'how-much'(ctx, { what, asked }, text) {
+    const answer = parseQuickAdd(text, ctx);
+    if (answer?.length !== 1 || answer[0].merchant) return false;
+    if (!asked && parseCorrection(text, ctx)) return false; // "it was 50" is about the last expense
+    const entries = parseQuickAdd(`${what} ${text}`, ctx);
+    if (entries?.length !== 1 || !entries[0].merchant) return false;
+    await saveEntries(ctx, entries);
+    return true;
+  },
+
   edit: (ctx, data, text) => answerEdit(ctx, data, text),
   slip: (ctx, data, text) => answerSlip(ctx, data, text),
 

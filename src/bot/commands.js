@@ -8,7 +8,7 @@ import { categoryEmoji, categoryLabel, isIncomeCategory } from '../config/catego
 import { findMerchant, merchantKey } from '../config/merchants.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import {
-  addDays, daysInMonth, extractDate, extractPeriod, formatDay, fromYmd, makeYmd, monthRange, relativeDay,
+  addDays, extractDate, extractPeriod, formatDay, fromYmd, monthRange, relativeDay,
   taxYearOf, toYmd,
 } from '../utils/dates.js';
 import {
@@ -32,7 +32,7 @@ import { taxYearOverview } from '../services/tax.js';
 import { addTrip, currentTaxYear, logbook, recordOdometer } from '../services/trips.js';
 import { resetToken } from '../services/userService.js';
 import { answerQuestion, findCategories } from '../services/questions.js';
-import { readDeadline } from './corrections.js';
+import { goalDeadline } from './corrections.js';
 import { extractAmount, looksLikeQuestion, matchCategory, parseQuickAdd } from './quickAdd.js';
 import { HELP_MENU, entryLine, helpText } from './messages.js';
 import { saveBill, saveEntries, showReview } from './entries.js';
@@ -66,7 +66,7 @@ async function summary(ctx, period, view) {
     budgetStatus(user, today),
   ]);
   const title = period.label === 'this month' ? formatDay(start).split(' ').slice(1).join(' ') : period.label.replace(/^./, c => c.toUpperCase());
-  if (!entries.length) return ctx.reply(`📊 *${title}*\n\nNothing logged yet. Send me something like *coffee 45*.`);
+  if (!entries.length) return ctx.reply(`📊 *${title}*\n\n${toYmd(end) > today ? 'Nothing logged yet. Send me something like *coffee 45*.' : 'Nothing was logged then.'}`);
 
   const sums = totals(entries);
   const old = totals(before).spent;
@@ -334,18 +334,6 @@ async function showGoals(ctx) {
   const goals = await listGoals(ctx.user, ctx.today);
   if (!goals.length) return ctx.reply('🐖 No savings goals yet. Start one like this: *goal holiday 10000 by december*');
   return ctx.reply(`🐖 *Goals*\n\n${goals.map(g => goalLine(ctx, g)).join('\n\n')}\n\n_Add to one with *save 500 ${goals[0].name.toLowerCase()}*._`);
-}
-
-/** "december", "dec 2027", "15 march", "in 6 months" → a date in the future */
-function goalDeadline(text, today) {
-  const month = extractPeriod(`in ${text}`, today);
-  if (month?.kind === 'month' && !clean(month.rest) && !/\d{1,2}\s*[a-z]/i.test(text.replace(/\d{4}/, ''))) {
-    const [year, m] = toYmd(month.start).split('-').map(Number);
-    const lastDay = y => makeYmd(y, m, daysInMonth(y, m));
-    if (/\d{4}/.test(text) || lastDay(year) > today) return lastDay(year);
-    return lastDay(year + 1) > today ? lastDay(year + 1) : lastDay(year + 2);
-  }
-  return readDeadline(text, today);
 }
 
 async function goal(ctx, text) {
@@ -789,7 +777,11 @@ const COMMANDS = [
     const period = extractPeriod(m[0], ctx.today);
     const category = findCategories(period ? period.rest : m[0], ctx.custom);
     if (!category) return false;
-    await ctx.reply(await answerQuestion(ctx.user, { metric: 'total', category, ...(period || currentMonth(ctx.today)) }, ctx));
+    const hint = 'To log one now, just send the amount, like *45*.';
+    const answer = await answerQuestion(ctx.user, { metric: 'total', category, ...(period || { ...currentMonth(ctx.today), hint }) }, ctx);
+    // It may also be an expense without its amount, so a number right after it logs one.
+    if (!period) await setSession(ctx.user.phone, 'how-much', { what: m[0], asked: answer.endsWith(hint) });
+    await ctx.reply(answer);
     return true;
   }],
 ];

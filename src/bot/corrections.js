@@ -5,7 +5,7 @@
 // answers such as "50" or "fuel" are accepted then. Without a reply the wording
 // has to be unmistakable, otherwise "coffee 45" could overwrite the last entry.
 
-import { addDays, addMonths, extractDate } from '../utils/dates.js';
+import { addDays, addMonths, daysInMonth, extractDate, extractPeriod, makeYmd, toYmd } from '../utils/dates.js';
 import { findMerchant } from '../config/merchants.js';
 import { extractAmount, extractFrequency, extractPayment, matchCategory } from './quickAdd.js';
 
@@ -28,6 +28,18 @@ export function readDeadline(text, today, from = today) {
     return addMonths(from, unit === 'year' ? n * 12 : n);
   }
   return extractDate(text, today, { future: true }).date;
+}
+
+/** "december", "dec 2027", "15 march", "in 6 months" → a date in the future */
+export function goalDeadline(text, today) {
+  const month = extractPeriod(`in ${text}`, today);
+  if (month?.kind === 'month' && !month.rest.trim() && !/\d{1,2}\s*[a-z]/i.test(text.replace(/\d{4}/, ''))) {
+    const [year, m] = toYmd(month.start).split('-').map(Number);
+    const lastDay = y => makeYmd(y, m, daysInMonth(y, m));
+    // "By december", said a few days before New Year, means the next one.
+    return /\d{4}/.test(text) || lastDay(year) > addDays(today, 14) ? lastDay(year) : lastDay(year + 1);
+  }
+  return readDeadline(text, today);
 }
 
 /**

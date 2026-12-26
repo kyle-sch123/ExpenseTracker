@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCorrection, readDeadline } from '../src/bot/corrections.js';
+import { goalDeadline, parseCorrection, readDeadline } from '../src/bot/corrections.js';
 
 const TODAY = '2026-12-26';
 const read = (text, options) => parseCorrection(text, { today: TODAY, ...options });
@@ -103,4 +103,19 @@ test('deadlines count from the purchase', () => {
   assert.equal(readDeadline('1 year', TODAY, '2026-01-31'), '2027-01-31');
   assert.equal(readDeadline('6 months', TODAY, '2026-08-31'), '2027-02-28');
   assert.equal(readDeadline('no idea', TODAY), null);
+});
+
+test('a month as the deadline of a goal means its last day', () => {
+  const cases = {
+    'december 2026-12-10': '2026-12-31',
+    'december 2026-12-26': '2027-12-31', // five days left: the next one
+    'december 2026 2026-12-26': '2026-12-31',
+    'march 2026-12-26': '2027-03-31',
+    'june 2028 2026-12-26': '2028-06-30',
+    '15 march 2026-12-26': '2027-03-15',
+    '6 months 2026-12-26': '2027-06-26',
+  };
+  for (const [key, expected] of Object.entries(cases)) {
+    assert.equal(goalDeadline(key.slice(0, -11), key.slice(-10)), expected, key);
+  }
 });

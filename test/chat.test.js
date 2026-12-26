@@ -54,6 +54,26 @@ test('a question left open does not swallow the next expense', async () => {
   assert.deepEqual([entry.merchant, entry.total], ['Coffee', 45]);
 });
 
+test('a word without an amount is looked up, and a number right after it completes it', async () => {
+  assert.match(await say('coffee'), /Nothing found: .*Eating out, this month\.\n\nTo log one now, just send the amount/);
+  assert.match(await say('45 cash'), /Coffee.*R 45\.00/);
+  const total = await say('coffee');
+  assert.match(total, /R 45\.00/);
+  assert.doesNotMatch(total, /To log one/);
+  await say('it was 50'); // not an amount for a new one: the bot had not asked
+  assert.deepEqual((await entries()).map(e => [e.merchant, e.total, e.paymentMethod]), [['Coffee', 50, 'Cash']]);
+  await say('coffee');
+  await say('30');
+  assert.deepEqual((await entries()).map(e => e.total), [50, 30]);
+  assert.match(await say('fuel last month'), /Nothing found: .*Fuel/);
+  assert.match(await say('60'), /What was the/);
+});
+
+test('an empty period says so, now and in the past', async () => {
+  assert.match(await say('summary'), /Nothing logged yet\. Send me something like/);
+  assert.match(await say('last week'), /Nothing was logged then\./);
+});
+
 test('money in is kept apart from money out', async () => {
   await say('salary 25000');
   await say('coffee 45');
