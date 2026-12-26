@@ -30,9 +30,55 @@ export function add(el, children) {
   return el;
 }
 
+// ── Keeping the keyboard in place ────────────────────────────────────────────
+// Most of the page is drawn again after a change. Without this, the control that had the
+// focus is gone and a keyboard or screen reader starts again at the top of the page.
+
+const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex="0"]';
+const sameKind = (root, mark) => [...root.querySelectorAll(FOCUSABLE)].filter(el => el.tagName === mark.tag && el.className === mark.cls && !el.closest('[hidden]'));
+const nameOf = el => el.dataset.focus || el.getAttribute('aria-label') || el.name || el.textContent.trim().slice(0, 80);
+
+/** Describe a control so that its successor can be found after `root` was drawn again. */
+export function focusMark(el, root) {
+  const mark = { root, tag: el.tagName, cls: el.className, name: nameOf(el) };
+  mark.nth = sameKind(root, mark).indexOf(el);
+  return mark;
+}
+
+/** The same control, or the one that took its place: after a row is deleted, that is the next row's. */
+function successor(mark) {
+  const list = sameKind(mark.root, mark);
+  const named = list.filter(el => nameOf(el) === mark.name);
+  return named.length === 1 ? named[0] : list[mark.nth] || list[list.length - 1] || null;
+}
+
+let waiting = null; // a mark whose control was not there yet when it was looked for
+const main = () => document.getElementById('main');
+const isAdrift = el => !el || el === document.body || el === main();
+document.addEventListener('focusin', event => { if (!isAdrift(event.target)) waiting = null; });
+
+/** Focus what `mark` describes. While it is not there (its list is still loading), the page's main part holds the focus. */
+export function focusAgain(mark) {
+  const el = mark.root.isConnected && successor(mark);
+  if (el) { el.focus({ preventScroll: true }); return; }
+  waiting = mark;
+  main().focus({ preventScroll: true });
+}
+
+/** A new page starts at its top: nothing of the page before is looked for. */
+export function focusPage() {
+  waiting = null;
+  main().focus({ preventScroll: true });
+}
+
 export function replace(el, ...children) {
+  const active = document.activeElement;
+  const mark = el !== active && el.contains(active) ? focusMark(active, el) : null;
   el.replaceChildren();
-  return add(el, children);
+  add(el, children);
+  if (mark) focusAgain(mark);
+  else if (waiting && isAdrift(document.activeElement) && (waiting.root === el || waiting.root.contains(el))) focusAgain(waiting);
+  return el;
 }
 
 const SVG = 'http://www.w3.org/2000/svg';

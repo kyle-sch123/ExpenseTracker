@@ -34,9 +34,8 @@ async function shrink(file) {
 
 export function openUpload({ onClose, onChange }) {
   const list = h('ul', { class: 'list' });
-  const input = h('input', { type: 'file', class: 'sr-only', id: 'slip-files', accept: [...TYPES, '.csv'].join(','), multiple: true });
-  const pick = h('label', { class: 'btn btn-primary btn-block', for: 'slip-files', tabindex: '0', role: 'button' }, icon('camera', { size: 18 }), 'Choose photos or PDFs');
-  pick.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); input.click(); } });
+  const input = h('input', { type: 'file', class: 'sr-only', id: 'slip-files', tabindex: '-1', 'aria-hidden': 'true', accept: [...TYPES, '.csv'].join(','), multiple: true });
+  const pick = h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: () => input.click() }, icon('camera', { size: 18 }), 'Choose photos or PDFs');
   const drop = h('div', { class: 'drop stack' },
     h('p', { text: 'Take a photo of a slip or choose files you already have. Each one becomes an entry you can check.' }),
     pick, input,

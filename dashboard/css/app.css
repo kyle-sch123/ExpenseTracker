@@ -1,7 +1,10 @@
 /* Layout and the shared pieces every page uses. Phone first; 768px and 1080px widen it. */
 
 *, *::before, *::after { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+html {
+  -webkit-text-size-adjust: 100%; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
+  scroll-padding-bottom: calc(72px + env(safe-area-inset-bottom)); /* what gets the focus must not land under the tab bar */
+}
 body {
   margin: 0; min-height: 100vh; min-height: 100dvh;
   background: var(--bg); color: var(--text);
@@ -59,6 +62,7 @@ img, svg { display: block; max-width: 100%; }
 }
 
 @media (min-width: 1080px) {
+  html { scroll-padding-bottom: 0; }
   .shell { display: grid; grid-template-columns: 228px minmax(0, 1fr); min-height: 100vh; }
   .side {
     display: flex; flex-direction: column; gap: 28px; position: sticky; top: 0; height: 100vh;
@@ -169,6 +173,7 @@ img, svg { display: block; max-width: 100%; }
   width: 100%; min-width: 0; min-height: var(--tap); padding: 9px 12px; border: 1px solid var(--control-border); border-radius: var(--radius-sm);
   background: var(--surface); color: var(--text); font-size: 1rem; /* 16px keeps iOS from zooming in */
 }
+.input::placeholder { color: var(--text-2); opacity: 1; }
 textarea.input { min-height: 84px; resize: vertical; line-height: 1.45; }
 select.input {
   appearance: none; padding-right: 34px; text-overflow: ellipsis;

@@ -8,6 +8,7 @@ import { diffDays, formatDay, taxYearOf } from '../dates.js';
 import { link, navigate } from '../router.js';
 import { periodLabel, periodPicker, periodQuery, readPeriod, setPeriod } from '../period.js';
 import { dotChart } from '../charts.js';
+import { download } from '../download.js';
 import { actionButton, busy, checkbox, confirmDialog, empty, field, formAlert, formDialog, loadInto, notice, skeletonRows, toast } from '../ui.js';
 
 const TABS = [['downloads', 'Downloads'], ['tax', 'Tax year'], ['logbook', 'Logbook'], ['prices', 'Prices']];
@@ -26,27 +27,6 @@ export function show(root, url) {
 }
 
 // ── Getting a file ───────────────────────────────────────────────────────────
-
-/**
- * Ask the server to prepare a file, then fetch it. The address works once and holds no token.
- * A ZIP of slips can be very large, so the browser downloads that one itself instead of
- * holding it in memory first.
- */
-async function download(body) {
-  const { url } = await api('/exports', { method: 'POST', body });
-  if (body.format === 'zip') { location.assign(url); return; }
-  let response;
-  try { response = await fetch(url); } catch { throw new ApiError('No connection. Check your data or Wi-Fi, then try again.'); }
-  if (!response.ok) throw new ApiError((await response.text().catch(() => '')) || 'The file could not be made. Please try again.', { status: response.status });
-  const name = /filename="?([^";]+)"?/.exec(response.headers.get('content-disposition') || '')?.[1] || `expenses.${body.format}`;
-  const href = URL.createObjectURL(await response.blob());
-  const a = h('a', { href, download: name });
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(href), 60_000);
-  toast(`Downloaded ${name}.`);
-}
 
 const FORMATS = [
   ['xlsx', 'Excel', 'A spreadsheet with every entry and its items. Good for an accountant.'],
@@ -163,14 +143,15 @@ function tax(url) {
           h('div', { class: 'grid grid-3' },
             h('section', { class: 'card stack-sm' }, h('h2', { class: 'card-title', text: 'Business expenses' }),
               h('a', { class: 'figure num', href: entries({ business: 'true' }), text: money(data.business.total) }),
-              h('p', { class: 'small muted', text: `${plural(data.business.count, 'entry', 'entries')} · VAT on the slips ${money(data.business.vat)}` })),
+              h('p', { class: 'small muted', text: `${plural(data.business.count, 'entry', 'entries')} · VAT on the slips ${money(data.business.vat)}` }),
+              data.business.paidBack > 0 && h('p', { class: 'small muted', text: `${money(data.business.paidBack)} of this is paid back by others. If that is not part of your income, leave it out.` })),
             h('section', { class: 'card stack-sm' }, h('h2', { class: 'card-title', text: 'Work travel' }),
               h('a', { class: 'figure num', href: link('/reports', { tab: 'logbook', year: url.searchParams.get('year') || '' }), text: `${data.travel.km.toLocaleString('en-US')} km` }),
               h('p', { class: 'small muted', text: `Worth ${money(data.travel.value, 'ZAR')} at ${data.travel.isRateMissing ? 'the last known SARS rate: the one for this tax year is not in the app yet.' : 'the SARS rate per kilometre.'}` })),
             h('section', { class: 'card stack-sm' }, h('h2', { class: 'card-title', text: 'Other deductions' }),
               data.others.length
                 ? h('ul', { class: 'list' }, data.others.map(o => h('li', { class: 'list-row' },
-                  h('a', { class: 'list-main', href: entries({ taxCategory: o.key, business: 'false' }) }, h('span', { class: 'list-title', text: o.label }), h('span', { class: 'list-sub', text: plural(o.count, 'entry', 'entries') })),
+                  h('a', { class: 'list-main', href: entries({ taxCategory: o.key, business: 'false' }) }, h('span', { class: 'list-title', text: o.label }), h('span', { class: 'list-sub', text: `${plural(o.count, 'entry', 'entries')}${o.paidBack > 0 ? ` · without ${money(o.paidBack)} that others pay back` : ''}` })),
                   h('span', { class: 'num', text: money(o.total) }))))
                 : h('p', { class: 'small muted', text: 'Nothing marked as medical, donation, home office or retirement.' }))),
           h('section', { class: 'card stack' }, h('h2', { class: 'card-title', text: 'Still missing for SARS' }),
@@ -179,8 +160,8 @@ function tax(url) {
                 h('div', { class: 'grow stack-sm' }, h('strong', { text: title }), h('span', { class: 'small', text }), h('span', { class: 'row' }, h('a', { href, text: label }), href2 && h('a', { href: href2, text: label2 }))))))
               : notice('good', h('span', { text: 'Nothing is missing: every tax entry has its slip and the invoice details it needs.' }))),
           h('section', { class: 'stack' }, h('h2', { class: 'card-title', text: 'Take it to your accountant' }), alertBox,
-            formatButtons(() => ({ taxyear: year, business: 'true', view: 'me' }), alertBox),
-            h('p', { class: 'small muted', text: 'These hold the business expenses of the tax year. This page helps you keep records in order; it is not tax advice.' })),
+            formatButtons(() => ({ taxyear: year, tax: 'true', view: 'me' }), alertBox),
+            h('p', { class: 'small muted', text: 'These hold your business expenses and everything else you marked for tax, such as medical costs and donations. The logbook has its own download. This page helps you keep records in order; it is not tax advice.' })),
         ],
     ];
   }, { skeleton: () => skeletonRows(5) });

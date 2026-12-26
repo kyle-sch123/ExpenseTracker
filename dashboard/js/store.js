@@ -5,7 +5,7 @@ import { api } from './api.js';
 
 export const app = {
   me: null, today: '', currency: 'ZAR', categories: [], household: null, review: 0,
-  paymentMethods: [], taxCategories: [], limits: {},
+  paymentMethods: [], taxCategories: [], limits: {}, accounts: [],
 };
 
 const listeners = new Set();
@@ -15,7 +15,7 @@ export function setProfile(profile) {
   Object.assign(app, {
     me: profile.user, today: profile.today, currency: profile.user.currency, categories: profile.categories,
     household: profile.household, review: profile.review, paymentMethods: profile.paymentMethods,
-    taxCategories: profile.taxCategories, limits: profile.limits,
+    taxCategories: profile.taxCategories, limits: profile.limits, accounts: profile.accounts || [],
   });
   for (const fn of listeners) fn(app);
 }

@@ -94,7 +94,7 @@ a.figure:hover { text-decoration-color: var(--accent-text); }
 .tx-main { grid-area: main; display: grid; gap: 1px; min-width: 0; }
 .tx-title { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; font-weight: 500; }
 .tx-amount .small { font-size: 0.75rem; letter-spacing: -0.02em; }
-.tx-sub { color: var(--text-2); font-size: 0.8125rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.tx-sub { color: var(--text-2); font-size: 0.8125rem; min-width: 0; }
 .tx-sub > span + span::before { content: ' · '; }
 .tx-flags { grid-area: flags; display: flex; flex-wrap: wrap; gap: 5px; align-items: center; color: var(--text-2); }
 .tx-flags:empty { display: none; }
@@ -112,11 +112,14 @@ a.figure:hover { text-decoration-color: var(--accent-text); }
 @media (max-width: 767.98px) { .flag-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } }
 .pager { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--border); }
 
+/* The holder sticks, not the bar: a sticky box only travels inside its parent, and the bar's parent is as small as the bar. */
+#tx-bulk { position: sticky; bottom: calc(64px + env(safe-area-inset-bottom)); z-index: 10; }
 .bulk {
-  position: sticky; bottom: calc(64px + env(safe-area-inset-bottom)); z-index: 10; margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px;
+  margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px;
   padding: 10px 12px 10px 18px; border-radius: var(--radius); background: var(--surface-3); border: 1px solid var(--control-border); box-shadow: var(--shadow);
 }
-@media (min-width: 1080px) { .bulk { bottom: 20px; } }
+@media (max-width: 519.98px) { .bulk { padding: 8px 10px; } .bulk .row { gap: 6px; } .bulk .btn { padding-inline: 10px; } }
+@media (min-width: 1080px) { #tx-bulk { bottom: 20px; } }
 
 .cat-pick { border: 0; padding: 0; margin: 0; min-width: 0; }
 .cat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; margin-top: 6px; }
@@ -169,7 +172,10 @@ a.figure:hover { text-decoration-color: var(--accent-text); }
 .import-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; grid-template-areas: 'check main amount' '. cat cat'; gap: 4px 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
 .import-head { grid-template-areas: 'check main main'; border-top: 0; }
 .import-head > span { grid-area: main; }
-.import-row.is-off .import-main, .import-row.is-off .import-amount .num { opacity: 0.55; }
+/* Left out, not switched off: quieter, but still readable. */
+.import-row.is-off .list-title, .import-row.is-off .import-amount .num { color: var(--text-2); font-weight: 400; }
+.import-match { display: flex; align-items: flex-start; gap: 5px; }
+.import-match svg { flex: none; margin-top: 3px; }
 .import-main { grid-area: main; display: grid; gap: 2px; min-width: 0; justify-items: start; }
 .import-main .list-title, .import-main .list-sub { max-width: 100%; }
 .import-cat { grid-area: cat; }
@@ -213,3 +219,10 @@ a.figure:hover { text-decoration-color: var(--accent-text); }
 .code { font-size: 1.25rem; letter-spacing: 0.12em; padding: 8px 14px; border: 1px dashed var(--control-border); border-radius: var(--radius-sm); background: var(--surface-2); }
 
 .pair { display: inline-flex; flex: none; }
+.moves .list-title { white-space: normal; }
+.import-move { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.import-move > span { display: inline-flex; align-items: center; gap: 6px; }
+.have { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 22px; padding-block: 14px; }
+@media (max-width: 767.98px) { .have-list { display: none; } }
+.have-list { display: flex; flex-wrap: wrap; gap: 4px 18px; flex: 1 1 260px; color: var(--text-2); font-size: 0.875rem; }
+.have-list .num { color: var(--text); }

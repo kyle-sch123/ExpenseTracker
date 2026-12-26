@@ -6,7 +6,7 @@ import { app, category, categoriesOf, memberName } from '../store.js';
 import { billText, currencyOptions, money, parseAmount, plural } from '../format.js';
 import { formatDay } from '../dates.js';
 import { navigate } from '../router.js';
-import { actionButton, busy, checkbox, confirmDialog, field, formAlert, formSnapshot, notice, openDialog, toast, wireForm } from '../ui.js';
+import { actionButton, busy, checkbox, confirmDialog, field, formAlert, formSnapshot, notice, openDialog, segmented, toast, toastError, wireForm } from '../ui.js';
 
 const REASONS = {
   duplicate: 'It may be a duplicate.',
@@ -55,7 +55,7 @@ export async function openEntry(id, { onClose, onChange }) {
     replace(side,
       entry.needsReview && reviewBox(entry, { dialog, changed }),
       entry.parts && notice('info', h('span', { text: `This is one part of a slip of ${money(entry.slipTotal, entry.currency)}. The shop, date and payment method change for all its parts.` })),
-      form.el, parts, splitBox(entry), about);
+      form.el, parts, splitBox(entry, changed), about);
     replace(dialog.foot,
       h('button', {
         type: 'button', class: 'btn btn-danger-quiet', onclick: () => confirmDialog({
@@ -161,6 +161,7 @@ function reviewBox(entry, { dialog, changed }) {
           line('Slip', cell(entry.hasFile ? 'Yes' : 'No', other.hasFile ? 'Yes' : 'No'))))),
       h('div', { class: 'row' },
         actionButton('Keep both', () => resolve('keep', 'Kept both.')),
+        h('a', { class: 'btn', href: entryLink(other.id), dataset: { entry: other.id }, text: 'Open the earlier one' }),
         h('button', {
           type: 'button', class: 'btn btn-danger-quiet', text: 'Delete this one…', onclick: () => confirmDialog({
             title: `Delete this ${entry.merchant}, ${money(entry.total, entry.currency)}?`,
@@ -187,6 +188,7 @@ function editForm(entry, { dialog, changed }) {
     merchant: field({ label: 'Shop or description', value: entry.merchant, required: 'Say where the money went.', attrs: { maxlength: 120, autocomplete: 'off' }, class: 'wide' }),
     category: field({ label: 'Category', type: 'select', value: entry.category, options: catOptions() }),
     paymentMethod: field({ label: 'Paid by', type: 'select', value: entry.paymentMethod || '', options: [['', 'Not set'], ...new Set([...app.paymentMethods, entry.paymentMethod].filter(Boolean))].map(o => (Array.isArray(o) ? o : [o, o])) }),
+    account: app.accounts.length > 0 && field({ label: 'Account', type: 'select', value: entry.accountId || '', options: [...app.accounts.map(a => [a.id, a.name]), ['', 'No account']], hint: 'It follows how you paid, unless you choose one here.' }),
     tags: field({ label: 'Tags', optional: true, value: entry.tags.join(' '), hint: 'Separate with spaces. Up to 10.', attrs: { autocapitalize: 'off' }, class: 'wide' }),
     note: field({ label: 'Note', type: 'textarea', optional: true, value: entry.note || '', attrs: { maxlength: 500, rows: 2 }, class: 'wide' }),
     subtotal: field({ label: 'Subtotal', type: 'money', optional: true, value: entry.subtotal ?? '', validate: amountOk }),
@@ -200,7 +202,7 @@ function editForm(entry, { dialog, changed }) {
   };
   const business = checkbox({ label: 'Business expense', checked: entry.isBusiness });
   const isPrivate = app.household && checkbox({ label: 'Keep it private', hint: `${app.household.name} cannot see it.`, checked: !entry.isShared });
-  const learn = checkbox({ label: `Use this category for ${entry.merchant} from now on`, checked: true });
+  const learn = checkbox({ label: `Use this category for ${entry.merchant} from now on`, hint: 'New entries from this shop are filed the same way. Earlier ones stay as they are.', checked: true });
   learn.hidden = true;
   const foreign = h('p', { class: 'small muted wide' });
   const showForeign = () => {
@@ -217,7 +219,10 @@ function editForm(entry, { dialog, changed }) {
     replace(f.category.input, catOptions().map(([value, text]) => h('option', { value, text })));
     business.hidden = type === 'income';
   });
-  f.category.input.addEventListener('change', () => { learn.hidden = type !== 'expense' || f.category.value === entry.category; });
+  f.category.input.addEventListener('change', () => {
+    learn.hidden = type !== 'expense' || f.category.value === entry.category;
+    if (!learn.hidden) learn.scrollIntoView({ block: 'nearest' }); // on a phone it would sit behind the buttons
+  });
   business.hidden = type === 'income';
 
   const items = itemsEditor(entry, () => parseAmount(f.total.value));
@@ -226,7 +231,7 @@ function editForm(entry, { dialog, changed }) {
   const formId = uid('entry');
   const button = h('button', { type: 'submit', class: 'btn btn-primary', form: formId, text: 'Save changes' });
   const el = h('form', { id: formId, class: 'stack' },
-    h('div', { class: 'form-grid' }, f.merchant, f.total, f.currency, foreign, f.date, f.type, f.category, f.paymentMethod, h('div', { class: 'wide' }, learn), f.tags, f.note),
+    h('div', { class: 'form-grid' }, f.merchant, f.total, f.currency, foreign, f.date, f.paymentMethod, f.type, f.category, h('div', { class: 'wide' }, learn), f.account, f.tags, f.note),
     section(`Items${entry.items?.length ? ` (${entry.items.length})` : ''}`, entry.reviewReasons.some(r => r === 'items-total' || r === 'items'), items.el),
     section('Tax and business', entry.isBusiness || Boolean(entry.taxCategory), h('div', { class: 'form-grid' }, h('div', { class: 'wide' }, business), f.taxCategory, f.vatNumber, f.invoiceNumber, f.subtotal, f.tax, f.tip),
       entry.isBusiness && Math.abs(entry.homeTotal) > 5000 && !entry.vatNumber && h('p', { class: 'small muted', text: 'SARS asks for a full tax invoice above R 5,000: it shows the shop’s VAT number and your details.' })),
@@ -247,6 +252,7 @@ function editForm(entry, { dialog, changed }) {
     set('date', f.date.value, entry.date);
     set('category', f.category.value, entry.category);
     set('paymentMethod', f.paymentMethod.value || null, entry.paymentMethod);
+    if (f.account) set('accountId', f.account.value || null, entry.accountId || null);
     set('note', f.note.value || null, entry.note);
     if (f.tags.value.split(/[\s,]+/).filter(Boolean).join(' ') !== entry.tags.join(' ')) out.tags = f.tags.value.split(/[\s,]+/).filter(Boolean);
     for (const key of ['subtotal', 'tax', 'tip']) set(key, num(f[key].value), entry[key]);
@@ -259,7 +265,7 @@ function editForm(entry, { dialog, changed }) {
     return out;
   };
   wireForm(el, {
-    fields: Object.values(f), button, alertBox,
+    fields: Object.values(f).filter(Boolean), button, alertBox,
     submit: async () => {
       const body = patch();
       if (!Object.keys(body).length) { dialog.close(); return; }
@@ -267,12 +273,22 @@ function editForm(entry, { dialog, changed }) {
       saved = true;
       dialog.close();
       const { learned, shares } = result;
-      toast(['Saved.', learned && `${learned.merchant} goes under ${category(learned.category).label} from now on.`, billText(result.bill), shares && `${owes(shares.names)} you ${money(shares.share)} now.`].filter(Boolean).join(' '));
+      toast(['Saved.', learned && `${learned.merchant} goes under ${category(learned.category).label} from now on.`, billText(result.bill), shares && `${owes(shares.names)} you ${money(shares.share)} now.`].filter(Boolean).join(' '),
+        learned ? { action: 'Undo the rule', onAction: () => forget(learned) } : {});
       for (const text of result.alerts || []) setTimeout(() => toast(text.replace(/^\S+\s/, ''), { kind: 'error', seconds: 9 }), 600);
       changed();
     },
   });
   return { el, button, isDirty: () => !saved && (formSnapshot(el) !== start || items.changed()) };
+}
+
+/** Take back the rule a save just made: the shop goes back to the category it had, or to none. */
+async function forget(rule) {
+  try {
+    if (rule.previous) await api('/rules', { method: 'POST', body: { merchant: rule.merchant, category: rule.previous } });
+    else await api(`/rules/${rule.id}`, { method: 'DELETE' });
+    toast(rule.previous ? `${rule.merchant} goes under ${category(rule.previous).label} again. This entry keeps its new category.` : `No rule for ${rule.merchant}. This entry keeps its new category.`);
+  } catch (err) { toastError(err); }
 }
 
 /** Lines of the slip. Each row can be changed or removed; the sum is compared with the total. */
@@ -416,36 +432,96 @@ function partsBox(entry, { open, isBlocked, onDivided, onJoined }) {
 
 const owes = names => `${names.join(' and ')} ${names.length === 1 ? 'owes' : 'each owe'}`;
 
-function splitBox(entry) {
-  if (entry.type !== 'expense') return null;
-  const listBox = h('div');
-  const showDebts = debts => replace(listBox, debts.length > 0 && h('ul', { class: 'list' }, debts.map(d => h('li', { class: 'list-row' },
-    h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: d.person }), h('span', { class: 'list-sub', text: d.settled ? 'Paid back' : 'Still owes you' })),
-    h('span', { class: 'num', text: money(d.amount) })))));
-  showDebts(entry.debts || []);
-  const people = field({ label: 'Split with', hint: 'Names, separated by commas. Each owes you an equal share.', attrs: { autocomplete: 'off', placeholder: 'Lerato, James' }, required: 'Type at least one name.' });
+/**
+ * Money that comes back: friends who owe a share, or someone who pays it back (an employer,
+ * a client, the medical aid). What comes back is not counted as the person's own spending.
+ */
+function splitBox(first, changed) {
+  if (first.type !== 'expense') return null;
+  let entry = first;
+  const cash = n => money(n);
+  const count = h('span');
+  const state = h('div', { class: 'stack-sm' });
   const alertBox = h('div', { role: 'alert' });
-  const button = h('button', { type: 'button', class: 'btn', text: 'Split it' });
-  button.addEventListener('click', () => {
+  const names = h('datalist', { id: uid('names') });
+
+  const attempt = (button, work) => busy(button, async () => {
     replace(alertBox);
-    if (!people.check()) { people.input.focus(); return; }
-    busy(button, async () => {
-      try {
-        const names = people.value.split(',').map(s => s.trim()).filter(Boolean);
-        const result = await api(`/receipts/${entry.id}/split`, { method: 'POST', body: { people: names } });
-        showDebts(result.names.map(person => ({ person, amount: result.share, settled: false })));
-        people.input.value = '';
-        toast(`${owes(result.names)} you ${money(result.share)}.`);
-      } catch (err) {
-        replace(alertBox, formAlert(err.message));
-      }
+    try { await work(); } catch (err) { replace(alertBox, formAlert(err.message)); }
+  });
+  const fresh = async next => {
+    entry = next || await api(`/receipts/${encodeURIComponent(entry.id)}`);
+    draw();
+    changed();
+  };
+
+  const draw = () => {
+    const debts = entry.debts || [];
+    count.textContent = `Shared or paid back${debts.length ? ` (${debts.length})` : ''}`;
+    replace(state,
+      debts.length > 0 && h('ul', { class: 'list' }, debts.map(d => {
+        const undo = d.isClaim && !d.settled && h('button', { type: 'button', class: 'btn btn-quiet', text: 'Take back', 'aria-label': `Take back: ${d.person} no longer pays ${cash(d.amount)} back` });
+        if (undo) undo.addEventListener('click', () => attempt(undo, async () => { await fresh((await api(`/receipts/${entry.id}/claim`, { method: 'DELETE' })).entry); toast(`${d.person} no longer pays this back. It counts as yours again.`); }));
+        return h('li', { class: 'list-row' },
+          h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: d.person }),
+            h('span', { class: 'list-sub', text: d.isClaim ? (d.settled ? 'Paid it back' : 'Pays it back') : (d.settled ? 'Paid their share' : 'Owes you a share') })),
+          h('span', { class: 'num', text: cash(d.amount) }), undo);
+      })),
+      entry.getBack > 0 && h('p', { class: 'small muted', text: `${cash(entry.getBack)} comes back, so ${cash(Math.round((entry.homeTotal - entry.getBack) * 100) / 100)} of this counts as your own spending.` }));
+  };
+  draw();
+
+  const who = field({ label: 'Who pays it back', required: 'Type who pays it back, for example your employer.', hint: 'An employer, a client, the medical aid.', attrs: { maxlength: 40, autocomplete: 'off', list: names.id } });
+  const howMuch = field({
+    label: entry.currency === app.currency ? 'How much' : `How much, in ${app.currency}`, type: 'money', optional: true, hint: 'Leave empty if they pay all of it.',
+    validate: v => (!(parseAmount(v) > 0) ? 'Use numbers only, for example 480.' : null),
+  });
+  const claim = h('button', { type: 'button', class: 'btn', text: 'They pay it back' });
+  claim.addEventListener('click', () => {
+    if (![who.check(), howMuch.check()].every(Boolean)) { (who.input.getAttribute('aria-invalid') ? who : howMuch).input.focus(); return; }
+    attempt(claim, async () => {
+      const body = { person: who.value, ...(howMuch.value && { amount: parseAmount(howMuch.value) }) };
+      await fresh((await api(`/receipts/${entry.id}/claim`, { method: 'POST', body })).entry);
+      toast(`${body.person} pays back ${cash(entry.debts.find(d => d.isClaim && !d.settled)?.amount ?? entry.getBack)}. That part no longer counts as your spending.`);
+      who.input.value = howMuch.input.value = '';
     });
   });
-  people.input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); button.click(); } });
-  return h('details', { class: 'fold', open: (entry.debts || []).length > 0 },
-    h('summary', null, h('span', { text: `Split with people${entry.debts?.length ? ` (${entry.debts.length})` : ''}` })),
-    h('div', { class: 'fold-body stack' }, listBox, people, alertBox, h('div', { class: 'row' }, button, h('a', { href: '/plan?tab=owed', text: 'See who owes whom' })),
-      (entry.debts || []).length > 0 && h('p', { class: 'small muted', text: 'Splitting again replaces the shares that are not paid back yet.' })));
+
+  const people = field({ label: 'Split with', hint: 'Names, separated by commas. Each owes you an equal share.', attrs: { autocomplete: 'off', placeholder: 'Lerato, James' }, required: 'Type at least one name.' });
+  const split = h('button', { type: 'button', class: 'btn', text: 'Split it' });
+  split.addEventListener('click', () => {
+    if (!people.check()) { people.input.focus(); return; }
+    attempt(split, async () => {
+      const result = await api(`/receipts/${entry.id}/split`, { method: 'POST', body: { people: people.value.split(',').map(t => t.trim()).filter(Boolean) } });
+      await fresh();
+      people.input.value = '';
+      toast(`${owes(result.names)} you ${cash(result.share)}.`);
+    });
+  });
+  for (const [input, button] of [[who.input, claim], [howMuch.input, claim], [people.input, split]]) {
+    input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); button.click(); } });
+  }
+
+  const forms = {
+    claim: h('div', { class: 'stack' }, h('div', { class: 'form-grid' }, who, howMuch), h('div', { class: 'row' }, claim)),
+    split: h('div', { class: 'stack' }, people, h('div', { class: 'row' }, split),
+      h('p', { class: 'small muted', text: 'Splitting again replaces the shares that are not paid back yet.' })),
+  };
+  const pick = value => { forms.claim.hidden = value !== 'claim'; forms.split.hidden = value !== 'split'; replace(alertBox); };
+  const kind = segmented({ label: 'What happens with this expense', value: 'claim', options: [['claim', 'Someone pays it back'], ['split', 'Split it']], onChange: pick });
+  pick('claim');
+
+  const box = h('details', { class: 'fold', open: (entry.debts || []).length > 0 },
+    h('summary', null, count),
+    h('div', { class: 'fold-body stack' }, state, kind, forms.claim, forms.split, names, alertBox,
+      h('p', null, h('a', { href: '/plan?tab=owed', text: 'See who owes whom' }))));
+  // Earlier names, so that the same employer or medical aid is spelled the same every time.
+  box.addEventListener('toggle', async () => {
+    if (!box.open || names.children.length) return;
+    const { people: known } = await api('/debts').catch(() => ({ people: [] }));
+    replace(names, [...known].sort((a, b) => b.claims - a.claims).map(p => h('option', { value: p.person })));
+  });
+  return box;
 }
 
 // ── Someone else’s entry ─────────────────────────────────────────────────────

@@ -51,7 +51,7 @@ export async function api(path, { method = 'GET', body, file, query, timeout = f
   const data = await response.json().catch(() => null);
   if (response.ok) return data;
   const error = new ApiError(data?.error || FALLBACK[response.status] || 'Something went wrong on our side. Please try again.', { status: response.status, code: data?.code });
-  if (response.status === 401) onLocked('signed-out', error);
+  if (response.status === 401) onLocked('expired', error);
   else if (response.status === 403 && data?.code === 'NO_ACCESS') onLocked('blocked', error);
   throw error;
 }

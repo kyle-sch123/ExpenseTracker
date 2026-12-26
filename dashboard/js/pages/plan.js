@@ -1,4 +1,4 @@
-// Plan: budgets, bills, savings goals and who owes whom. Each is a tab with its own address.
+// Plan: budgets, bills, savings goals, accounts and who owes whom. Each is a tab with its own address.
 
 import { h, icon, replace } from '../dom.js';
 import { api } from '../api.js';
@@ -8,10 +8,12 @@ import { dueText, formatDay, monthName, shiftMonth } from '../dates.js';
 import { link } from '../router.js';
 import { bar } from '../charts.js';
 import { actionButton, checkbox, confirmDialog, empty, field, formDialog, loadInto, skeletonRows, toast } from '../ui.js';
+import { download } from '../download.js';
 import { budgetBadge } from './overview.js';
+import { accounts } from './accounts.js';
 
-const TABS = [['budgets', 'Budgets'], ['bills', 'Bills'], ['goals', 'Goals'], ['owed', 'Owed']];
-const RENDER = { budgets, bills, goals, owed };
+const TABS = [['budgets', 'Budgets'], ['bills', 'Bills'], ['goals', 'Goals'], ['accounts', 'Accounts'], ['owed', 'Owed']];
+const RENDER = { budgets, bills, goals, owed, accounts: url => accounts(region, url, openIfAsked) };
 const RHYTHMS = ['weekly 1', 'weekly 2', 'weekly 4', 'monthly 1', 'monthly 2', 'monthly 3', 'monthly 6', 'yearly 1', 'yearly 2'];
 
 let region;
@@ -84,7 +86,7 @@ function budgets(url) {
       h('ul', { class: 'small muted stack-sm' },
         current && b.remaining > 0 && h('li', { text: `${money(b.perDay)} a day for the ${plural(b.daysLeft, 'day')} left, today included.` }),
         current && h('li', null, 'The line on the bar is where even spending would be today: ', h('span', { class: 'num', text: rands(b.expected) }), '.'),
-        b.rollover && h('li', { text: b.carried === 0 ? 'Carries over: what is left moves to next month.' : b.carried > 0 ? `Includes ${money(b.carried)} carried over from earlier months.` : `${money(-b.carried)} overspent earlier was taken off this month.` }),
+        (b.carried === 0 ? b.carries : b.rollover) && h('li', { text: b.carried === 0 ? 'Carries over: what is left moves to next month.' : b.carried > 0 ? `Includes ${money(b.carried)} carried over from earlier months.` : `${money(-b.carried)} overspent earlier was taken off this month.` }),
         app.household && h('li', { text: b.shared ? `Shared: everything ${app.household.name} logs counts.` : 'Yours only: only what you log counts.' })),
       h('div', { class: 'row' },
         h('a', { class: 'btn btn-quiet', href: link('/transactions', { month: shownMonth, type: 'expense', category: b.category === 'total' ? '' : b.category, view: b.shared ? '' : 'me' }), text: 'See the entries' }),
@@ -237,7 +239,12 @@ function bills(url) {
           merchant: name.value, amount: parseAmount(amount.value), currency: currency.value, type, ...readRhythm(often.value), nextDue: nextDue.value,
           ...(cat.value && { category: cat.value }), paymentMethod: payment.value || null, remaining: remaining.value || null, autoLog: autoLog.checked,
         };
-        await api(b ? `/bills/${b.id}` : '/bills', { method: b ? 'PATCH' : 'POST', body });
+        try {
+          await api(b ? `/bills/${b.id}` : '/bills', { method: b ? 'PATCH' : 'POST', body });
+        } catch (err) {
+          if (err.status === 409) name.input.focus(); // a bill with this name exists: the name is what to change
+          throw err;
+        }
         toast(b ? 'Bill changed.' : `${name.value} is now tracked.`);
         reload();
       },
@@ -334,7 +341,7 @@ function owed(url) {
           h('span', { class: 'row' }, h('span', { class: `badge ${theyOwe ? 'badge-good' : 'badge-warn'}`, text: theyOwe ? 'Owes you' : 'You owe' }), h('strong', { class: 'num', text: money(Math.abs(p.amount)) }))),
         h('ul', { class: 'list' }, p.entries.map(e => h('li', { class: 'list-row' },
           h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: e.note || (e.amount > 0 ? 'Lent' : 'Borrowed') }),
-            h('span', { class: 'list-sub' }, formatDay(e.date, { today: app.today }), e.receiptId && [' · ', h('a', { href: link('/transactions', { entry: e.receiptId }), text: 'the expense' })])),
+            h('span', { class: 'list-sub' }, formatDay(e.date, { today: app.today }), e.receiptId && [' · ', h('a', { href: link('/transactions', { entry: e.receiptId }), text: 'the expense' })], e.isClaim && ' · pays it back')),
           h('span', { class: 'num', text: `${e.amount > 0 ? '+' : '−'}${money(Math.abs(e.amount))}` }),
           h('button', {
             type: 'button', class: 'icon-btn', 'aria-label': `Remove ${e.note || 'this line'}, ${money(Math.abs(e.amount))}`, onclick: () => confirmDialog({
@@ -348,7 +355,13 @@ function owed(url) {
             toast(`Settled ${money(r.settled)} with ${r.person}.`);
             reload();
           }, { iconName: 'check' }),
-          h('button', { type: 'button', class: 'btn btn-quiet', text: 'Part of it…', onclick: () => settlePart(p) })));
+          h('button', { type: 'button', class: 'btn btn-quiet', text: 'Part of it…', onclick: () => settlePart(p) })),
+        p.claims > 0 && h('div', { class: 'stack-sm claim-send' },
+          h('p', { class: 'small muted', text: `To send to ${p.person}: ${plural(p.claims, 'expense')} they still have to pay back, with the slips.` }),
+          h('div', { class: 'row' },
+            h('a', { class: 'btn btn-quiet', href: link('/transactions', { owedBy: p.person }), dataset: { focus: `entries ${p.person}` }, text: 'See the entries' }),
+            [['pdf', 'PDF'], ['xlsx', 'Excel'], ['zip', 'Slips (ZIP)']].map(([format, label]) =>
+              actionButton(label, () => download({ format, owedBy: p.person }), { iconName: 'download', title: `Download ${label} of what ${p.person} still pays back` })))));
     }))];
   }, { skeleton: () => skeletonRows(4) });
   reload().then(() => openIfAsked(url, () => debtForm()));
