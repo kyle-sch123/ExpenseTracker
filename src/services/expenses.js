@@ -16,7 +16,7 @@ import { getRate, recentRate } from './fx.js';
 import { chooseAccount, followPayment } from './accounts.js';
 import { deleteFiles } from './storage.js';
 import { isLatestPayment, matchRecurring, ownRecurring, planPayment, takeBack, undoPayments } from './recurring.js';
-import { rescaleDebts } from './debts.js';
+import { countShares, readClaim, rescaleDebts } from './debts.js';
 import { budgetAlerts } from './budgets.js';
 
 const MAX_AMOUNT = 100_000_000;
@@ -216,9 +216,10 @@ export async function createEntry(user, input, {
   if (duplicate) reviewReasons.push('duplicate');
 
   // Read again: a payment just before this one may have changed it.
-  const bill = paidBill ? await ownRecurring(user, paidBill.id) : await matchRecurring(user, { type, merchant, category, total, currency, ymd });
+  const bill = paidBill ? await ownRecurring(user, paidBill.id) : await matchRecurring(user, { type, merchant, note: input.note, category, total, currency, ymd });
   const payment = bill && planPayment(bill, { total, currency, ymd }, { isPart });
 
+  const claim = input.claimFrom && type === 'expense' ? readClaim(user, { person: input.claimFrom, amount: input.claimAmount }, homeTotal) : null;
   const items = cleanItems(input.items);
   const paymentMethod = cleanText(input.paymentMethod, 40);
   const accountId = await chooseAccount(user, { accountId: input.accountId, paymentMethod });
@@ -259,6 +260,7 @@ export async function createEntry(user, input, {
       userId: user.id,
       householdId: input.isPrivate ? null : user.householdId,
       ...(bill && { recurringId: bill.id, billChange: payment.record }),
+      ...(claim && { paidBack: claim.amount, debts: { create: { ...claim, isClaim: true, note: merchant, userId: user.id } } }),
       ...(items.length && { items: { create: items } }),
     },
     include: { items: true },
@@ -296,9 +298,9 @@ async function changeOtherParts(user, before, data) {
  */
 async function changePayment(user, before, data) {
   const after = { ...before, ...data };
-  const { type, merchant, category, currency } = after;
+  const { type, merchant, note, category, currency } = after;
   const total = wholeSlip(after);
-  const payment = { type, merchant, category, total, currency, ymd: toYmd(after.date) };
+  const payment = { type, merchant, note, category, total, currency, ymd: toYmd(after.date) };
   const isAlike = merchant === before.merchant && type === before.type;
   if (isAlike && total === wholeSlip(before) && currency === before.currency && +after.date === +before.date) return null;
 
@@ -405,8 +407,8 @@ export async function updateEntry(user, id, patch, { learn = true, today } = {})
     ...changes.map(c => prisma.receipt.update({ where: { id: c.before.id }, data: c.data, include: { items: true } })),
     ...(payment?.updates || []),
   ]);
-  const shares = await rescaleDebts(user, entry, before.homeTotal);
-  for (const { before: part, data: changed } of others) await rescaleDebts(user, { ...part, ...changed }, part.homeTotal);
+  const shares = await rescaleDebts(user, entry, before);
+  for (const { before: part, data: changed } of others) await rescaleDebts(user, { ...part, ...changed }, part);
 
   let learned = null;
   if (learn && has('category') && entry.type === 'expense' && entry.category !== before.category
@@ -495,7 +497,7 @@ export function latestEntry(user, { withinHours = 24 } = {}) {
 /** Convert amounts that were saved while no exchange rate was available. */
 export async function repairExchangeRates(users) {
   users ||= await prisma.user.findMany({ select: { id: true, currency: true } });
-  let fixed = 0;
+  const fixed = [];
   for (const user of users) {
     const entries = await prisma.receipt.findMany({
       where: { userId: user.id, fxRate: null, NOT: { currency: user.currency } }, select: { id: true, currency: true, date: true },
@@ -506,7 +508,8 @@ export async function repairExchangeRates(users) {
       const ids = group.map(e => e.id);
       const rate = await getRate(currency, user.currency, ymd);
       if (rate) {
-        fixed += await prisma.$executeRaw`
+        fixed.push(...ids);
+        await prisma.$executeRaw`
           UPDATE "Receipt" SET "fxRate" = ${rate}::float8, "homeTotal" = ROUND(("total" * ${rate}::float8)::numeric, 2),
             "reviewReasons" = array_remove("reviewReasons", 'no-rate'), "needsReview" = cardinality(array_remove("reviewReasons", 'no-rate')) > 0
           WHERE "id" = ANY(${ids}::text[])`;
@@ -519,7 +522,9 @@ export async function repairExchangeRates(users) {
     // A few days at a time: a rate that is not stored yet has to be looked up.
     while (days.length) await Promise.all(days.splice(0, 5).map(repair));
   }
-  return fixed;
+  const owed = fixed.length ? await prisma.debt.findMany({ where: { receiptId: { in: fixed } }, select: { receiptId: true } }) : [];
+  if (owed.length) await countShares([...new Set(owed.map(d => d.receiptId))]);
+  return fixed.length;
 }
 
 /**
@@ -534,6 +539,8 @@ export async function changeCurrency(user, currency) {
   const rate = await recentRate(user.currency, code);
   if (!rate) throw new UserError(`I don't have exchange rates for ${code}.`);
   const own = { userId: user.id };
+  // What someone owes for an expense follows the rate of that expense.
+  const owed = await prisma.debt.findMany({ where: { ...own, receipt: { NOT: { homeTotal: 0 } } }, include: { receipt: { select: { homeTotal: true } } } });
   const inNew = column => Prisma.sql`${Prisma.raw(`"${column}"`)} = ROUND((${Prisma.raw(`"${column}"`)} * ${rate}::float8)::numeric, 2)`;
   const convertAll = (table, columns, where) => prisma.$executeRaw`
     UPDATE ${Prisma.raw(`"${table}"`)} SET ${Prisma.join(columns.map(inNew))} WHERE ${where}`;
@@ -552,5 +559,12 @@ export async function changeCurrency(user, currency) {
     prisma.$executeRaw`UPDATE "Receipt" SET "homeTotal" = "total" WHERE "userId" = ${user.id} AND "currency" = ${code}`,
   ]);
   await repairExchangeRates([updated]);
+  if (owed.length) {
+    await prisma.$executeRaw`
+      UPDATE "Debt" d SET "amount" = ROUND((o."part" * r."homeTotal")::numeric, 2)
+      FROM unnest(${owed.map(d => d.id)}::text[], ${owed.map(d => d.amount / d.receipt.homeTotal)}::float8[]) AS o("id", "part"), "Receipt" r
+      WHERE d."id" = o."id" AND r."id" = d."receiptId" AND r."homeTotal" <> 0`;
+    await countShares([...new Set(owed.map(d => d.receiptId))]);
+  }
   return updated;
 }

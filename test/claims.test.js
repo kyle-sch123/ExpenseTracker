@@ -1,0 +1,218 @@
+// What others pay back: an employer, a client, the medical aid, or friends a bill was split with.
+
+import { test, beforeEach, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { unzipSync } from 'fflate';
+import { startApp } from './helpers/app.js';
+
+const app = await startApp();
+
+let user;
+beforeEach(async () => { await app.reset(); user = await app.user(); });
+after(() => app.stop());
+
+const day = offset => new Date(Date.now() + 2 * 3_600_000 + offset * 86_400_000).toISOString().slice(0, 10);
+const month = day(0).slice(0, 7);
+const call = async (method, path, body, who = user) => {
+  const { status, data } = await app.api(who, method, path, body);
+  assert.ok(status < 300, `${method} ${path} answered ${status}: ${JSON.stringify(data).slice(0, 300)}`);
+  return data;
+};
+const refused = async (method, path, body, who = user) => {
+  const { status, data } = await app.api(who, method, path, body);
+  assert.ok(status >= 400 && status < 500, `${method} ${path} answered ${status}: ${JSON.stringify(data).slice(0, 200)}`);
+  return data.error;
+};
+const add = async (fields = {}, who = user) => (await call('POST', '/receipts', { merchant: 'Spar', amount: 1000, ...fields }, who)).entry;
+const claim = async (entry, person, amount) => (await call('POST', `/receipts/${entry.id}/claim`, { person, amount })).entry;
+const spent = async (view = 'all', who = user) => (await call('GET', `/overview?view=${view}`, undefined, who)).totals;
+const partner = async () => {
+  const other = await app.user({ name: 'Thandi Nkosi' });
+  const { household } = await call('POST', '/household', { name: 'Home' });
+  await call('POST', '/household/join', { code: household.inviteCode }, other);
+  user = await app.prisma.user.findUnique({ where: { id: user.id } });
+  return app.prisma.user.findUnique({ where: { id: other.id } });
+};
+const download = async body => {
+  const { url } = await call('POST', '/exports', body);
+  const res = await fetch(app.base + url);
+  assert.equal(res.status, 200);
+  return { name: res.headers.get('content-disposition'), buffer: Buffer.from(await res.arrayBuffer()) };
+};
+
+test('what someone else pays back is not spending, anywhere', async () => {
+  await call('PUT', '/budgets', { category: 'travel', amount: 500 });
+  const flight = await add({ merchant: 'FlySafair', category: 'travel', amount: 1200 });
+  await add({ amount: 300 });
+  const claimed = await claim(flight, 'acme');
+  assert.deepEqual(claimed.debts.map(({ id, ...d }) => d), [{ person: 'Acme', amount: 1200, settled: false, isClaim: true }]);
+  assert.deepEqual([claimed.homeTotal, claimed.getBack], [1200, 1200]);
+
+  const { totals, byCategory, byMerchant, days, trend, budgets } = await call('GET', '/overview');
+  assert.deepEqual([totals.spent, totals.getBack, totals.count], [300, 1200, 2]);
+  assert.deepEqual(byCategory.map(c => [c.key, c.total]), [['groceries', 300], ['travel', 0]]);
+  assert.deepEqual([byMerchant[0].total, days[day(0)], trend.at(-1).spent, budgets[0].spent], [300, 300, 300, 0]);
+  assert.equal((await call('GET', '/calendar')).days[day(0)], 300);
+  const list = await call('GET', '/receipts?sort=highest');
+  assert.deepEqual([list.spent, list.getBack, list.entries[0].getBack, list.entries[0].debts[0].person], [300, 1200, 1200, 'Acme']);
+
+  const { people } = await call('GET', '/debts');
+  assert.deepEqual(people.map(p => [p.person, p.amount, p.claims, p.entries[0].isClaim, p.entries[0].receiptId]), [['Acme', 1200, 1, true, flight.id]]);
+  // Once it is paid back it stays somebody else's expense.
+  await call('POST', '/debts/settle', { person: 'Acme' });
+  assert.deepEqual([(await spent()).spent, (await call('GET', '/debts')).people.length], [300, 0]);
+});
+
+test('a part can be claimed, changed and taken back', async () => {
+  const doctor = await add({ merchant: 'Dr Naidoo', category: 'health' });
+  await claim(doctor, 'Discovery', 800);
+  assert.equal((await spent()).spent, 200);
+  await claim(doctor, 'Discovery', 650); // they pay less than expected
+  assert.deepEqual([(await spent()).spent, (await call('GET', '/debts')).people[0].amount], [350, 650]);
+
+  assert.match(await refused('POST', `/receipts/${doctor.id}/claim`, { person: 'Discovery', amount: 1200 }), /more than the R 1,000\.00/);
+  assert.match(await refused('POST', `/receipts/${doctor.id}/claim`, { person: 'Discovery', amount: -5 }), /how much/);
+  assert.match(await refused('POST', `/receipts/${doctor.id}/claim`, { person: ' ' }), /Who pays it back/);
+  assert.equal((await spent()).spent, 350, 'a refused claim changes nothing');
+
+  const { entry } = await call('DELETE', `/receipts/${doctor.id}/claim`);
+  assert.deepEqual([entry.getBack, entry.debts, (await spent()).spent], [0, [], 1000]);
+  await refused('DELETE', `/receipts/${doctor.id}/claim`);
+
+  const salary = await add({ type: 'income', merchant: 'Acme', amount: 5000 });
+  assert.match(await refused('POST', `/receipts/${salary.id}/claim`, { person: 'Acme' }), /cost you money/);
+  const other = await app.user({ name: 'Other' });
+  await refused('POST', `/receipts/${doctor.id}/claim`, { person: 'Me' }, other);
+});
+
+test('an expense can be claimed as it is added, also in another currency', async () => {
+  const hotel = await add({ merchant: 'Hotel', amount: 100, currency: 'USD', claimFrom: 'Acme', claimAmount: 1500 }); // R 1 800
+  assert.deepEqual([hotel.homeTotal, hotel.getBack, (await spent()).spent], [1800, 1500, 300]);
+  assert.match(await refused('POST', '/receipts', { merchant: 'Taxi', amount: 90, claimFrom: 'Acme', claimAmount: 100 }), /more than/);
+  await add({ merchant: 'Taxi', amount: 90, claimFrom: 'Acme' });
+  assert.deepEqual([(await spent()).spent, (await call('GET', '/debts')).people[0].amount], [300, 1590]);
+});
+
+test('a share of friends is theirs, a share of a housemate stays in the family', async () => {
+  const thandi = await partner();
+  await call('PUT', '/budgets', { category: 'dining', amount: 2000, shared: true });
+  await call('PUT', '/budgets', { category: 'groceries', amount: 2000, shared: true });
+  const dinner = await add({ merchant: "Nando's", category: 'dining', amount: 800 });
+  await call('POST', `/receipts/${dinner.id}/split`, { people: ['Pete', 'Zanele', 'Lerato'] });
+  const food = await add({ category: 'groceries', amount: 600 });
+  await call('POST', `/receipts/${food.id}/split`, { people: ['thandi'] });
+
+  assert.deepEqual([(await spent('me')).spent, (await spent('me')).getBack], [500, 900]);
+  assert.deepEqual([(await spent('all')).spent, (await spent('all')).getBack], [800, 600]);
+  assert.equal((await spent('all', thandi)).spent, 800, 'the same for everyone in the household');
+  const { budgets } = await call('GET', '/budgets');
+  assert.deepEqual(Object.fromEntries(budgets.map(b => [b.category, b.spent])), { dining: 200, groceries: 600 });
+  const { byMember } = await call('GET', '/overview');
+  assert.deepEqual(byMember.map(m => [m.label, m.total]), [['Sam', 800]]);
+  assert.equal((await call('GET', `/receipts?member=${user.id}`)).spent, 500, 'what one person really spent');
+
+  // They see that something comes back, but not from whom.
+  const { entries } = await call('GET', '/receipts', undefined, thandi);
+  assert.deepEqual(entries.map(e => [e.merchant, e.getBack, 'debts' in e]).sort(), [["Nando's", 600, false], ['Spar', 0, false]]);
+  const csv = (await call('POST', '/exports', { format: 'csv', month }, thandi)).url;
+  assert.doesNotMatch(await (await fetch(app.base + csv)).text(), /Pete|Lerato/);
+
+  // Kept to yourself, it is no longer the household's.
+  await call('PATCH', `/receipts/${food.id}`, { isPrivate: true });
+  assert.deepEqual([(await spent('all')).spent, (await spent('me')).spent], [500, 500]);
+  await call('PATCH', `/receipts/${food.id}`, { isPrivate: false });
+  await call('POST', '/household/leave');
+  user = await app.prisma.user.findUnique({ where: { id: user.id } });
+  assert.equal((await spent()).spent, 500, 'after leaving, a former housemate owes like anyone else');
+});
+
+test('a claim follows what happens to the expense', async () => {
+  const entry = await add({ claimFrom: 'Acme', claimAmount: 500 });
+  const { shares } = await call('PATCH', `/receipts/${entry.id}`, { total: 2000 });
+  assert.deepEqual([shares, (await spent()).spent], [{ share: 1000, names: ['Acme'] }, 1000]);
+  await call('PATCH', `/receipts/${entry.id}`, { type: 'income' });
+  assert.deepEqual([(await spent()).spent, (await spent()).income], [0, 2000], 'money in is counted in full');
+  await call('PATCH', `/receipts/${entry.id}`, { type: 'expense', category: 'travel' });
+  assert.equal((await spent()).spent, 1000);
+
+  // Split what is left of it, then divide the slip over two categories.
+  await call('POST', `/receipts/${entry.id}/split`, { people: ['Pete'] });
+  assert.deepEqual([(await spent()).spent, (await spent()).getBack], [500, 1500]);
+  const { parts } = await call('POST', `/receipts/${entry.id}/parts`, { parts: [{ amount: 500, category: 'gifts' }] });
+  assert.deepEqual([parts[0].getBack, (await spent()).spent], [375, 500]);
+  assert.deepEqual((await call('GET', '/overview')).byCategory.map(c => [c.key, c.total]), [['travel', 375], ['gifts', 125]]);
+  const { entry: whole } = await call('DELETE', `/receipts/${entry.id}/parts`);
+  const { debts } = await call('GET', `/receipts/${whole.id}`);
+  assert.deepEqual(debts.map(d => [d.person, d.amount, d.isClaim]).sort(), [['Acme', 1000, true], ['Pete', 500, false]]);
+  assert.equal((await spent()).spent, 500);
+
+  // One of them taken off the list: that part is their own cost again.
+  await call('DELETE', `/debts/${debts.find(d => d.person === 'Pete').id}`);
+  assert.equal((await spent()).spent, 1000);
+  await call('DELETE', `/receipts/${whole.id}`);
+  assert.deepEqual([(await call('GET', '/debts')).people, (await spent()).spent], [[], 0]);
+});
+
+test('a settled claim survives dividing, joining and a corrected amount', async () => {
+  const entry = await add({ claimFrom: 'Acme', claimAmount: 600 });
+  await call('POST', '/debts/settle', { person: 'Acme' });
+  await call('POST', `/receipts/${entry.id}/parts`, { parts: [{ amount: 250, category: 'gifts' }] });
+  assert.deepEqual((await call('GET', '/overview')).byCategory.map(c => [c.key, c.total]), [['groceries', 300], ['gifts', 100]]);
+  await call('DELETE', `/receipts/${entry.id}/parts`);
+  await call('PATCH', `/receipts/${entry.id}`, { total: 500 }); // they paid back more than it turned out to cost
+  const { debts, getBack } = await call('GET', `/receipts/${entry.id}`);
+  assert.deepEqual([debts.map(d => [d.amount, d.settled]), getBack, (await spent()).spent], [[[600, true]], 500, 0]);
+  assert.match(await refused('POST', `/receipts/${entry.id}/split`, { people: ['Pete'] }), /already pays back all/);
+});
+
+test('tax: only what the medical aid leaves counts, a business cost stays whole', async () => {
+  await add({ merchant: 'Dr Naidoo', category: 'health', taxCategory: 'medical', claimFrom: 'Discovery', claimAmount: 800 });
+  await add({ merchant: 'FlySafair', category: 'travel', amount: 1200, isBusiness: true, claimFrom: 'Acme' });
+  const { business, others } = await call('GET', '/tax');
+  assert.deepEqual([business.total, business.paidBack], [1200, 1200]);
+  assert.deepEqual(others.map(o => [o.key, o.total, o.paidBack]), [['medical', 200, 800]]);
+});
+
+test('claims are converted along with the main currency', async () => {
+  const entry = await add({ amount: 1800, claimFrom: 'Acme', claimAmount: 900 });
+  await call('PATCH', '/me', { currency: 'USD' });
+  user = await app.prisma.user.findUnique({ where: { id: user.id } });
+  const { homeTotal, getBack, debts } = await call('GET', `/receipts/${entry.id}`);
+  assert.deepEqual([homeTotal, getBack, debts[0].amount, (await spent()).spent], [100, 50, 50, 50]);
+});
+
+test('everything one person still has to pay back, to look at and to send', async () => {
+  await add({ merchant: 'FlySafair', category: 'travel', amount: 1200, claimFrom: 'Acme_1', note: 'Cape Town office', date: day(0) });
+  await add({ merchant: 'Uber', category: 'transport', amount: 250, claimFrom: 'Acme_1', claimAmount: 200, date: day(0) });
+  await add({ merchant: 'Dinner', amount: 400, claimFrom: 'AcmeX1' }); // _ is not a wildcard
+  const paid = await add({ merchant: 'Paid already', amount: 70, claimFrom: 'Pete' });
+  await call('POST', '/debts/settle', { person: 'Pete' });
+  await add({ merchant: 'Own', amount: 10 });
+
+  const names = async query => (await call('GET', `/receipts?${query}`)).entries.map(e => e.merchant).sort();
+  assert.deepEqual(await names('owedBy=acme_1'), ['FlySafair', 'Uber']);
+  assert.deepEqual(await names('owedBy=any'), ['Dinner', 'FlySafair', 'Uber']);
+  assert.deepEqual(await names('owedBy=Pete'), []);
+  assert.ok(paid.id);
+
+  // The file goes to Acme, so it says nothing about anyone else.
+  await call('POST', `/receipts/${(await call('GET', '/receipts?search=uber')).entries[0].id}/split`, { people: ['Zanele'] });
+  const { name, buffer } = await download({ format: 'csv', owedBy: 'Acme_1', from: day(-30), to: day(0) });
+  assert.match(name, /expenses-to-claim-from-acme-1-/);
+  const lines = buffer.toString().trim().split('\r\n');
+  assert.equal(lines.length, 3);
+  assert.match(lines[0], /Paid to.*Note.*To pay back \(ZAR\)/);
+  assert.match(buffer.toString(), /FlySafair,Travel,Cape Town office,1200(\.00)?,ZAR/);
+  assert.match(lines.find(l => l.includes('Uber')), /,200(\.00)?$/);
+  assert.doesNotMatch(buffer.toString(), /Zanele|Own/);
+  const pdf = await download({ format: 'pdf', owedBy: 'Acme_1', from: day(-30), to: day(0) });
+  assert.equal(pdf.buffer.subarray(0, 5).toString(), '%PDF-');
+  const zip = unzipSync(new Uint8Array((await download({ format: 'xlsx', owedBy: 'Acme_1' })).buffer));
+  assert.equal(Object.keys(zip).filter(n => /sheet\d+\.xml$/.test(n)).length, 1, 'one sheet, without tax or trips');
+
+  // The full export has everything, with who pays back what.
+  const all = (await download({ format: 'csv', month })).buffer.toString();
+  assert.match(all.split('\r\n')[0], /Paid back by,Paid back \(ZAR\)$/);
+  assert.match(all, /Paid already.*Pete \(paid\),70/);
+  assert.match(all, /Uber.*"Acme_1, Zanele",225/);
+});

@@ -3,7 +3,7 @@
 
 import { test, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startApp } from './helpers/app.js';
+import { heard, startApp } from './helpers/app.js';
 
 const app = await startApp();
 const { matchBill, monthlyCost, planPayment, rhythm, shiftDue, takeBack } = await import('../src/services/recurring.js');
@@ -128,6 +128,11 @@ test('which bill an entry pays', () => {
   assert.equal(find('Dube Properties', 8000, '2027-01-02', { category: 'groceries' }, bank), undefined, 'known to be something else');
   assert.equal(find('Virgin Active', 500, '2027-01-03', {}, bank), undefined, 'a small round amount');
   assert.equal(find('Netflix Com Amsterdam', 199, '2027-01-05', {}, bank), 'netflix');
+  // Two bills with one company: the whole name decides, or else the amount.
+  bills.push(...[1, 2].map(n => ({ ...RENT, id: `sim${n}`, merchant: `Vodacom contract ${n}`, category: 'phone', amount: 300 + n * 50, nextDue: day('2027-01-05') })));
+  assert.equal(find('vodacom contract 2', 350, '2027-01-05'), 'sim2');
+  assert.equal(find('Vodacom', 350, '2027-01-05'), 'sim1');
+  assert.equal(find('VODACOM 0800', 401, '2027-01-05', {}, bank), 'sim2');
 });
 
 // ── In the app ───────────────────────────────────────────────────────────────
@@ -142,6 +147,50 @@ const addBill = data => app.prisma.recurring.create({
   data: { userId: user.id, merchant: 'Rent', amount: 8000, category: 'home', nextDue: day(inDays(0)), anchorDay: Number(inDays(0).slice(8)), ...data },
 });
 const theBill = async () => { const b = await app.prisma.recurring.findFirst(); return [ymd(b.nextDue), b.amount, b.paidSoFar, b.remaining, ymd(b.lastPaidAt)]; };
+
+test('bills with one company are kept apart by their names', async () => {
+  const names = async () => (await app.prisma.recurring.findMany({ orderBy: { createdAt: 'asc' } })).map(b => [b.merchant, b.amount, b.active]);
+  await say('bill discovery life 890 monthly');
+  await say('bill discovery medical 3200 monthly');
+  await say('bill vodacom contract 1 R399 monthly');
+  await say('bill vodacom contract 2 R599 monthly');
+  assert.deepEqual((await names()).map(([name]) => name.toLowerCase()), ['discovery life', 'discovery medical', 'vodacom contract 1', 'vodacom contract 2']);
+  app.state.aiAnswers.push(heard({ entries: [{ type: 'expense', amount: 580, merchant: 'Vodacom', note: 'contract 2' }] }));
+  await say('vodacom contract 2 R580');
+  assert.equal((await app.prisma.receipt.findFirst({ include: { recurring: true } })).recurring.merchant.toLowerCase(), 'vodacom contract 2');
+  await app.prisma.receipt.deleteMany();
+  // The same name, or another name for the same company, is the same bill.
+  assert.match(await say('bill discovery life 950 monthly'), /R 950\.00 monthly \(was R 890\.00 monthly\)/);
+  await say('bill dstv 929 monthly');
+  await say('bill multichoice 979 monthly');
+  assert.deepEqual((await names()).slice(4).map(([, amount]) => amount), [979]);
+
+  assert.match(await say('skip discovery'), /Which one do you mean: \*Discovery life\* \(R 950\.00\) or \*Discovery medical\* \(R 3,200\.00\)\?/i);
+  assert.match(await say('stop discovery medical'), /Stopped tracking Discovery medical/i);
+  assert.match(await say('skip discovery'), /Skipped Discovery life/i, 'only one left');
+  await say('bill discovery medical 3300 monthly');
+  assert.match(await say('paid discovery 1000'), /Which one do you mean/);
+  assert.match(await say('paid discovery 3300'), /Discovery Medical[\s\S]*Next (?:one|due)/i);
+  const { recurring } = await app.prisma.receipt.findFirst({ include: { recurring: true } });
+  assert.match(recurring.merchant, /medical/i);
+  await say('bill gym 500 monthly');
+  assert.doesNotMatch(await say('paid gym shoes 500'), /Next (?:one|due)/i, 'something else');
+});
+
+test('the dashboard adds a bill next to one with a similar name, but not twice the same', async () => {
+  const add = body => app.api(user, 'POST', '/bills', { amount: 399, frequency: 'monthly', ...body });
+  assert.deepEqual([(await add({ merchant: 'Vodacom contract' })).status, (await add({ merchant: 'Vodacom fibre' })).status], [201, 201]);
+  const { status, data } = await add({ merchant: ' vodacom CONTRACT ', amount: 1 });
+  assert.deepEqual([status, data.code], [409, 'EXISTS']);
+  assert.match(data.error, /already have a bill called "Vodacom contract"/);
+  assert.equal((await add({ merchant: 'Vodacom contract', type: 'income' })).status, 201, 'money in is something else');
+
+  const { data: { bills } } = await app.api(user, 'GET', '/bills');
+  const stopped = bills.find(b => b.merchant === 'Vodacom fibre');
+  await app.api(user, 'PATCH', `/bills/${stopped.id}`, { active: false });
+  const again = await add({ merchant: 'Vodacom fibre', amount: 699 });
+  assert.deepEqual([again.status, again.data.id, again.data.active, again.data.amount], [201, stopped.id, true, 699], 'taken up again');
+});
 
 test('part payments add up, and the rest is what is still to pay', async () => {
   await addBill();

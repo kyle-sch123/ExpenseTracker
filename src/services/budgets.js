@@ -61,14 +61,16 @@ async function spendingByMonth(budget, startYmd, end) {
       type: 'expense',
       date: { gte: fromYmd(startYmd), lt: end },
     },
-    select: { date: true, category: true, homeTotal: true },
+    select: { date: true, category: true, homeTotal: true, paidBack: true, paidBackHome: true },
   });
   const totals = new Map();
   for (const e of entries) {
     const month = toYmd(e.date).slice(0, 7);
+    // What a housemate pays back is still spent by the household.
+    const cost = e.homeTotal - e.paidBack - (budget.householdId ? 0 : e.paidBackHome);
     for (const category of [e.category, 'total']) {
       const key = `${month}|${category}`;
-      totals.set(key, (totals.get(key) || 0) + e.homeTotal);
+      totals.set(key, (totals.get(key) || 0) + cost);
     }
   }
   return (month, category) => totals.get(`${month}|${category}`) || 0;
@@ -107,6 +109,7 @@ function status(budget, spentIn, month, today) {
     rollover: budget.rollover,
     amount: budget.amount,
     carried: round2(carried),
+    carries: budget.rollover && `${month}-01` >= monthStart(carryStart(budget)), // what is left of this month moves on
     limit,
     spent,
     remaining,

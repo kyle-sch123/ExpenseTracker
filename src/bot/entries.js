@@ -83,6 +83,10 @@ const billButtonsFor = bill => [
   !bill.earlier && { id: `bill:del:${bill.id}`, title: '↩️ Undo' },
 ].filter(Boolean);
 
+/** "Vodacom" with the note "contract" is the bill "Vodacom contract", so "Vodacom fibre" can be another one. */
+const billName = ({ merchant, note }) => (
+  /^(?!(?:for|with|on|at|from|to|by|as|via|and|every)\b)[\p{L}\d]+(?: [\p{L}\d]+){0,2}$/iu.test(note || '') ? `${merchant} ${note}` : merchant);
+
 /** Create a bill from "netflix 199 monthly on the 5th". */
 export async function saveBill(ctx, entry) {
   const { user, today } = ctx;
@@ -90,7 +94,7 @@ export async function saveBill(ctx, entry) {
   const recurring = entry.recurring || { frequency: 'monthly' };
   const nextDue = firstDueDate(recurring, today);
   const bill = await createRecurring(user, {
-    type: entry.type || 'expense', merchant: entry.merchant, amount: Math.abs(entry.amount), currency: entry.currency || user.currency,
+    type: entry.type || 'expense', merchant: billName(entry), amount: Math.abs(entry.amount), currency: entry.currency || user.currency,
     ...(entry.category && { category: entry.category }), paymentMethod: entry.paymentMethod,
     frequency: recurring.frequency, interval: recurring.interval || 1, remaining: recurring.remaining ?? null,
     ...(nextDue && { nextDue }), ...(recurring.day && { anchorDay: recurring.day }),
@@ -284,7 +288,7 @@ async function repeatEntry(ctx, entry, recurring) {
   const paidOn = toYmd(entry.date);
   const anchorDay = recurring.day || Number(paidOn.slice(8));
   const bill = await createRecurring(ctx.user, {
-    type: entry.type, merchant: entry.merchant, amount: Math.abs(entry.total), currency: entry.currency,
+    type: entry.type, merchant: billName(entry), amount: Math.abs(entry.total), currency: entry.currency,
     category: entry.category, paymentMethod: entry.paymentMethod,
     frequency: recurring.frequency, interval: recurring.interval || 1, remaining: recurring.remaining ?? null,
     nextDue: recurring.day ? firstDueDate(recurring, ctx.today) : shiftDue({ ...recurring, anchorDay }, paidOn), anchorDay,

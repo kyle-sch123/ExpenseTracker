@@ -3,9 +3,9 @@
 
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
-import { round2 } from '../utils/money.js';
+import { formatMoney, round2 } from '../utils/money.js';
 import { addDays, addMonths, diffDays, fromYmd, isYmd, toYmd, todayIn } from '../utils/dates.js';
-import { findMerchant, merchantKey } from '../config/merchants.js';
+import { findMerchant, merchantKey, normalizeMerchant } from '../config/merchants.js';
 import { isIncomeCategory } from '../config/categories.js';
 import { isValidCategory } from './categories.js';
 import { recentRate } from './fx.js';
@@ -86,16 +86,36 @@ async function clean(user, input, before = {}) {
   return data;
 }
 
-/** Add a bill, or update the one with the same name. `earlier` is how that one was. */
-export async function createRecurring(user, input) {
+/**
+ * What makes a bill the same bill. "Discovery life" and "Discovery medical" are two,
+ * and so are "contract 1" and "contract 2"; "DSTV" and "MultiChoice" are one.
+ */
+function billKey(name) {
+  const text = normalizeMerchant(name);
+  const known = findMerchant(name, { isName: true });
+  return known?.alias === text ? normalizeMerchant(known.name) : text;
+}
+
+/**
+ * Add a bill, or update the one with the same name. `earlier` is how that one was.
+ * @param {{ isNew?: boolean }} [options] - isNew: it is meant as another bill, so an active one is left alone
+ */
+export async function createRecurring(user, input, { isNew = false } = {}) {
   const data = await clean(user, { type: 'expense', frequency: 'monthly', interval: 1, ...input });
   if (!data.merchant || !data.amount) throw new UserError('A bill needs a name and an amount.');
   if (!input.category && data.type === 'expense') data.category = findMerchant(data.merchant, { isName: true })?.category || 'other';
-  const existing = (await prisma.recurring.findMany({ where: { userId: user.id, type: data.type } }))
-    .find(r => merchantKey(r.merchant) === merchantKey(data.merchant));
+  const keyOf = isNew ? name => name.trim().toLowerCase() : billKey;
+  const existing = (await prisma.recurring.findMany({ where: { userId: user.id, type: data.type }, orderBy: { active: 'desc' } }))
+    .find(r => keyOf(r.merchant) === keyOf(data.merchant));
+  if (existing?.active && isNew) {
+    throw new UserError(`You already have a bill called "${existing.merchant}". Change that one, or give this one another name.`, { status: 409, code: 'EXISTS' });
+  }
   if (existing) {
     const isSameDue = !data.nextDue || toYmd(data.nextDue) === toYmd(existing.nextDue);
-    const bill = await prisma.recurring.update({ where: { id: existing.id }, data: { active: true, ...(!isSameDue && { paidSoFar: 0 }), ...data } });
+    const bill = await prisma.recurring.update({
+      where: { id: existing.id },
+      data: { active: true, ...(!isSameDue && { paidSoFar: 0 }), ...(existing.remaining === 0 && { remaining: null }), ...data },
+    });
     return { ...bill, earlier: existing };
   }
   const today = todayIn(user.timezone);
@@ -152,13 +172,24 @@ export async function listRecurring(user, { includeInactive = false } = {}) {
   return bills.map(b => ({ ...b, homeAmount: round2(b.amount * rates.get(b.currency)) }));
 }
 
-/** Find an active bill by (part of) its name. */
+/** Find an active bill by (part of) its name. When it could be one of several, the error asks which and lists them as `bills`. */
 export async function findRecurring(user, name) {
   const bills = await listRecurring(user);
-  const key = merchantKey(name);
-  return bills.find(b => merchantKey(b.merchant) === key)
-    || bills.find(b => merchantKey(b.merchant).includes(key) || key.includes(merchantKey(b.merchant)))
-    || null;
+  const [text, key] = [billKey(name), merchantKey(name)];
+  if (!key) return null;
+  const isPart = (a, b) => ` ${a}`.includes(` ${b}`) || ` ${b}`.includes(` ${a}`); // from the start of a word
+  const found = [
+    b => billKey(b.merchant) === text,
+    b => merchantKey(b.merchant) === key && isPart(billKey(b.merchant), text),
+    b => merchantKey(b.merchant) === key,
+    b => isPart(merchantKey(b.merchant), key),
+  ].map(test => bills.filter(test)).find(list => list.length) || [];
+  if (found.length > 1) {
+    const names = found.slice(0, 5).map(b => `*${b.merchant}* (${formatMoney(b.amount, b.currency)})`);
+    const question = new UserError(`Which one do you mean: ${names.slice(0, -1).join(', ')} or ${names.at(-1)}? Please use its whole name.`);
+    throw Object.assign(question, { bills: found });
+  }
+  return found[0] || null;
 }
 
 // ── Payments ─────────────────────────────────────────────────────────────────
@@ -170,10 +201,10 @@ const startsAlike = (a, b) => a === b || a.startsWith(`${b} `) || b.startsWith(`
  * The bill an entry pays, if any: the same name, about the same amount, and not
  * long before it is due.
  * @param {Object[]} bills
- * @param {{ type, merchant, category, total, currency, ymd }} entry
+ * @param {{ type, merchant, note, category, total, currency, ymd }} entry
  * @param {{ fromBank?: boolean }} options - on a bank statement names differ, but amounts are exact
  */
-export function matchBill(bills, { type, merchant, category, total, currency, ymd }, { fromBank = false } = {}) {
+export function matchBill(bills, { type, merchant, note, category, total, currency, ymd }, { fromBank = false } = {}) {
   if (!(total > 0)) return null;
   const isAbout = b => isNear(total, toPay(b)) || isNear(total, b.amount) || (b.paidSoFar > 0 && total <= toPay(b));
   const daysEarly = b => diffDays(toYmd(b.nextDue), ymd);
@@ -183,8 +214,9 @@ export function matchBill(bills, { type, merchant, category, total, currency, ym
   if (!key) return null;
 
   const isNamed = b => (fromBank ? startsAlike(merchantKey(b.merchant), key) : merchantKey(b.merchant) === key);
+  const isExactly = b => [merchant, `${merchant} ${note}`].some(name => billKey(name) === billKey(b.merchant));
   const apart = b => Math.abs(total - toPay(b));
-  const [named] = likely.filter(isNamed).sort((a, b) => apart(a) - apart(b));
+  const [named] = likely.filter(isNamed).sort((a, b) => isExactly(b) - isExactly(a) || apart(a) - apart(b));
   if (named) return named;
 
   const alike = likely.filter(b => {

@@ -7,7 +7,7 @@ import { formatMoney } from '../utils/money.js';
 import { addDays, addMonths, formatDay, fromYmd, hourIn, monthRange, toYmd, todayIn, weekStart } from '../utils/dates.js';
 import { categoryEmoji } from '../config/categories.js';
 import { settings } from '../config/settings.js';
-import { byCategory, loadEntries, previousPeriod, totals } from './analytics.js';
+import { byCategory, costOf, loadEntries, previousPeriod, totals } from './analytics.js';
 import { budgetStatus, describeBudget } from './budgets.js';
 import { customCategories } from './categories.js';
 import { createEntry, repairExchangeRates } from './expenses.js';
@@ -161,12 +161,12 @@ async function monthlySummary(user, today) {
   const money = n => formatMoney(n, user.currency, { decimals: 0 });
   const now = totals(entries);
   const kept = budgets.filter(b => b.percent <= 100).length;
-  const largest = entries.filter(e => e.type === 'expense').sort((a, b) => b.homeTotal - a.homeTotal)[0];
+  const largest = entries.filter(e => e.type === 'expense').sort((a, b) => costOf(b) - costOf(a))[0];
   return [
     `🗓️ *${formatDay(range.start).split(' ').slice(1).join(' ')} in short*`,
     `Spent: *${money(now.spent)}*${change(now.spent, totals(earlier).spent)}${now.income ? `\nReceived: ${money(now.income)}\n${now.net >= 0 ? `Kept: ${money(now.net)}` : `Short: ${money(-now.net)}`}` : ''}${together ? `\n👪 Household together: ${money(together)}` : ''}`,
     byCategory(entries).slice(0, 5).map(c => `${categoryEmoji(c.key, custom)} ${c.label}: ${money(c.total)} (${c.share}%)`).join('\n'),
-    largest && `Biggest: ${largest.merchant}, ${money(largest.homeTotal)}`,
+    largest && `Biggest: ${largest.merchant}, ${money(costOf(largest))}`,
     budgets.length && `🎯 ${kept} of ${budgets.length} budgets kept`,
     'Send *report last month* for the full PDF.',
   ].filter(Boolean).join('\n\n');

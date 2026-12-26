@@ -299,7 +299,7 @@ test('the tax year adds up business, other deductions and travel', async () => {
     { userId: user.id, date: day('2026-12-02'), km: 100, isBusiness: true }, { userId: user.id, date: day('2026-12-03'), km: 40, isBusiness: false },
   ] });
   const year = await taxYearOverview(user, 2027);
-  assert.deepEqual(year.business, { total: 14450, count: 3, vat: 1830 });
+  assert.deepEqual(year.business, { total: 14450, count: 3, paidBack: 0, vat: 1830 });
   assert.deepEqual(year.others.map(o => [o.key, o.total]), [['medical', 400]]);
   assert.deepEqual([year.travel.km, year.travel.value, year.travel.isRateMissing, year.withoutSlip, year.withoutInvoice], [100, 495, false, 2, 1]);
   // A year without a rate says so.

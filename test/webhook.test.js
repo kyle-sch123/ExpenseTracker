@@ -2,7 +2,7 @@
 
 import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startApp } from './helpers/app.js';
+import { heard, startApp } from './helpers/app.js';
 
 let app;
 before(async () => { app = await startApp(); });
@@ -114,6 +114,7 @@ test('typed admin commands: approve, block, users, remove', async () => {
 
 test('other people cannot use admin commands or buttons', async () => {
   const [user, other] = [await app.user(), await app.user()];
+  app.state.answerAi = () => heard({ intent: 'other' });
   await app.say(user, `block ${other.phone}`);
   await app.say(user, `remove ${other.phone}`);
   await app.tap(user, `adm:block:${other.phone}`);

@@ -16,10 +16,10 @@ import {
   ACCOUNT_KINDS, accountJson, addTransfer, createAccount, deleteAccount, deleteTransfer, listAccounts, listTransfers, ownAccounts,
   payOff, setBalance, together, transferJson, updateAccount,
 } from '../services/accounts.js';
-import { buildWhere, byDay, loadEntries, overview, priceHistory, upcomingJson } from '../services/analytics.js';
+import { buildWhere, byDay, loadEntries, overview, paidBackOf, priceHistory, upcomingJson } from '../services/analytics.js';
 import { budgetStatus, removeBudget, setBudget } from '../services/budgets.js';
 import { addCategory, listCategories, removeCategory } from '../services/categories.js';
-import { addDebt, deleteDebt, openDebts, settleDebt, splitEntry } from '../services/debts.js';
+import { addDebt, claimEntry, deleteDebt, dropShares, openDebts, settleDebt, splitEntry } from '../services/debts.js';
 import {
   changeCurrency, checkRoom, createEntry, deleteBatch, deleteEntry, ownEntry, resolveReview, updateEntry, visibleTo,
 } from '../services/expenses.js';
@@ -169,18 +169,23 @@ const SORTS = {
 
 router.get('/receipts', route(async req => {
   const { page, limit, skip } = readPage(req.query);
-  const where = buildWhere(req.user, readFilters(req.query, req.user));
+  const filters = readFilters(req.query, req.user);
+  const where = buildWhere(req.user, filters);
   const [entries, groups] = await Promise.all([
-    prisma.receipt.findMany({ where, orderBy: Object.hasOwn(SORTS, req.query.sort) ? SORTS[req.query.sort] : SORTS.newest, skip, take: limit }),
-    prisma.receipt.groupBy({ by: ['type'], where, _sum: { homeTotal: true }, _count: true }),
+    prisma.receipt.findMany({
+      where, include: { debts: true }, orderBy: Object.hasOwn(SORTS, req.query.sort) ? SORTS[req.query.sort] : SORTS.newest, skip, take: limit,
+    }),
+    prisma.receipt.groupBy({ by: ['type'], where, _sum: { homeTotal: true, paidBack: true, paidBackHome: true }, _count: true }),
   ]);
-  const group = type => groups.find(g => g.type === type);
+  const sums = type => groups.find(g => g.type === type)?._sum || {};
   const total = groups.reduce((n, g) => n + g._count, 0);
+  const getBack = paidBackOf(req.user, filters, sums('expense'));
   return {
     entries: entries.map(e => entryJson(e, req.user)),
     page, limit, total, pages: Math.max(1, Math.ceil(total / limit)),
-    spent: round2(group('expense')?._sum.homeTotal || 0),
-    received: round2(group('income')?._sum.homeTotal || 0),
+    spent: round2((sums('expense').homeTotal || 0) - getBack),
+    received: round2(sums('income').homeTotal || 0),
+    getBack,
   };
 }));
 
@@ -264,7 +269,6 @@ router.get('/receipts/:id', route(async req => {
     where: { AND: [{ id: req.params.id }, visible] }, include: { items: { orderBy: { id: 'asc' } }, debts: true },
   });
   if (!entry) throw new UserError('That expense was not found.', { status: 404 });
-  if (entry.userId !== req.user.id) entry.debts = [];
   const [original, parts] = await Promise.all([
     entry.duplicateOfId ? prisma.receipt.findFirst({ where: { AND: [{ id: entry.duplicateOfId }, visible] } }) : null,
     entry.slipId ? prisma.receipt.findMany({ where: { AND: [{ slipId: entry.slipId }, visible] }, orderBy: { createdAt: 'desc' } }) : [],
@@ -312,6 +316,20 @@ router.post('/receipts/:id/split', route(async req => {
   return splitEntry(req.user, entry, people, req.body?.ways ? Number(req.body.ways) : undefined);
 }));
 
+/** An employer, a client or the medical aid pays this back. */
+const withDebts = async (req, id) => ({ entry: entryJson(await prisma.receipt.findUnique({ where: { id }, include: { items: true, debts: true } }), req.user) });
+router.post('/receipts/:id/claim', route(async req => {
+  const { person, amount } = req.body || {};
+  const entry = await ownEntry(req.user, req.params.id);
+  await claimEntry(req.user, entry, { person, amount });
+  return withDebts(req, entry.id);
+}));
+router.delete('/receipts/:id/claim', route(async req => {
+  const { id } = await ownEntry(req.user, req.params.id);
+  if (!await dropShares(req.user, id, { isClaim: true })) throw new UserError('Nobody still has to pay this back.', { status: 404, code: 'NOT_FOUND' });
+  return withDebts(req, id);
+}));
+
 router.delete('/batches/:id', route(async req => ({ removed: (await deleteBatch(req.user, req.params.id)).length })));
 
 // ── Budgets ──────────────────────────────────────────────────────────────────
@@ -341,7 +359,11 @@ router.get('/bills', route(async req => {
     suggestions: suggestions.map(({ entryIds, lastPaidAt, anchorDay, ...s }) => s),
   };
 }));
-router.post('/bills', route(async (req, res) => { res.status(201); return billJson(await createRecurring(req.user, req.body || {})); }));
+router.post('/bills', route(async (req, res) => {
+  const bill = await createRecurring(req.user, req.body || {}, { isNew: true });
+  res.status(201);
+  return billJson(bill);
+}));
 router.post('/bills/suggestions', route(async req => {
   const bill = await answerSuggestion(req.user, String(req.body?.key || ''), Boolean(req.body?.accept), today(req));
   if (!bill) throw new UserError('That suggestion is already sorted.', { status: 404 });
@@ -405,8 +427,8 @@ router.post('/goals/:id/entries', route(async req => {
 
 router.get('/debts', route(async req => ({
   people: (await openDebts(req.user)).map(p => ({
-    person: p.person, amount: p.amount,
-    entries: p.entries.map(({ id, amount, note, receiptId, createdAt }) => ({ id, amount, note, receiptId, date: toYmd(createdAt) })),
+    person: p.person, amount: p.amount, claims: p.claims,
+    entries: p.entries.map(({ id, amount, note, receiptId, isClaim, createdAt }) => ({ id, amount, note, receiptId, isClaim, date: toYmd(createdAt) })),
   })),
 })));
 router.post('/debts', route(async (req, res) => {

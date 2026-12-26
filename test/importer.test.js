@@ -193,6 +193,17 @@ test('what is already logged is not imported twice', async () => {
   assert.deepEqual(p.rows.map(r => Boolean(r.duplicateOf)), [true, false, true, false, true, false]);
   assert.deepEqual(p.rows.map(r => r.include), [false, true, false, true, false, false]);
   assert.equal(p.duplicates, 3);
+  assert.deepEqual(p.rows.map(r => r.duplicateOf?.sure), [true, undefined, false, undefined, true, undefined], 'lunch at Ocean Basket is only likely');
+});
+
+test('the same amount at another shop is another purchase', async () => {
+  const day = ymd => new Date(`${ymd}T00:00:00Z`);
+  await app.prisma.receipt.createMany({ data: [
+    { userId: user.id, merchant: 'Checkers', total: 100, homeTotal: 100, category: 'groceries', date: day('2026-12-01') },
+    { userId: user.id, merchant: 'Birthday', total: 60, homeTotal: 60, category: 'gifts', date: day('2026-12-01') },
+  ] });
+  const p = await preview(['Date,Description,Amount', '2026-12-01,WOOLWORTHS SANDTON,-100.00', '2026-12-01,TYPO MENLYN,-60.00', '2026-12-01,SOME CAFE,-100.00']);
+  assert.deepEqual(p.rows.map(r => r.duplicateOf && [r.duplicateOf.merchant, r.duplicateOf.sure]), [undefined, ['Birthday', false], ['Checkers', false]]);
 });
 
 test('files that are not statements get a clear answer', async () => {

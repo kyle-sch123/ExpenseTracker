@@ -139,12 +139,15 @@ function toRow({ date, amount, texts, mainTexts = texts, isFee, category }, cust
 
 // ── Already logged? ──────────────────────────────────────────────────────────
 
-const sameShop = (a, b) => {
-  const [x, y] = [merchantKey(a), merchantKey(b)];
-  return x === y || x.startsWith(`${y} `) || y.startsWith(`${x} `);
-};
+const shopOf = name => ({ key: merchantKey(name), isKnown: Boolean(findMerchant(name, { isName: true })) });
+const sameShop = ({ key: a }, { key: b }) => a === b || a.startsWith(`${b} `) || b.startsWith(`${a} `);
+/** The bank may write a shop's name in its own way, but Checkers is never Woolworths. */
+const mayBeSameShop = (a, b) => !(a.isKnown && b.isKnown) || sameShop(a, b);
 
-/** Mark rows that match something already logged. Each entry is matched once. */
+/**
+ * Mark rows that match something already logged. Each entry is matched once.
+ * `sure` tells whether it is the same shop too, or only the same amount around the same day.
+ */
 async function markDuplicates(user, rows) {
   if (!rows.length) return;
   const days = rows.map(r => r.date).sort();
@@ -158,27 +161,28 @@ async function markDuplicates(user, rows) {
   });
   // The bank sees a slip that was divided over categories as one payment.
   const existing = [...Map.groupBy(logged, e => e.slipId || e.id).values()]
-    .map(([e]) => ({ ...e, total: wholeSlip(e), homeTotal: e.homeTotal * wholeSlip(e) / (e.total || 1) }));
+    .map(([e]) => ({ ...e, total: wholeSlip(e), homeTotal: e.homeTotal * wholeSlip(e) / (e.total || 1), shop: shopOf(e.merchant) }));
   const byAmount = Map.groupBy(existing.filter(e => e.currency === user.currency), e => `${e.type}|${round2(e.total)}`);
   const foreign = existing.filter(e => e.currency !== user.currency);
   const used = new Set();
+  const shops = new Map(rows.map(row => [row, shopOf(row.merchant)]));
   const apart = (e, row) => Math.abs(diffDays(toYmd(e.date), row.date));
-  const claim = (row, candidates, accept = () => true) => {
+  const claim = (row, candidates, accept, sure) => {
     if (row.duplicateOf) return;
     const match = candidates.filter(e => !used.has(e.id) && apart(e, row) <= POSTING_DELAY_DAYS && accept(e))
       .sort((a, b) => apart(a, row) - apart(b, row))[0];
     if (!match) return;
     used.add(match.id);
-    row.duplicateOf = { id: match.id, merchant: match.merchant, date: toYmd(match.date) };
+    row.duplicateOf = { id: match.id, merchant: match.merchant, date: toYmd(match.date), sure };
   };
   const sameAmount = row => byAmount.get(`${row.type}|${row.amount}`) || [];
   // Same shop first, so an exact match is not used up by a lookalike.
-  for (const row of rows) claim(row, sameAmount(row), e => sameShop(e.merchant, row.merchant));
-  for (const row of rows) claim(row, sameAmount(row));
+  for (const row of rows) claim(row, sameAmount(row), e => sameShop(e.shop, shops.get(row)), true);
+  for (const row of rows) claim(row, sameAmount(row), e => mayBeSameShop(e.shop, shops.get(row)), false);
   if (foreign.length) {
     for (const row of rows) {
-      claim(row, foreign, e => e.type === row.type && sameShop(e.merchant, row.merchant)
-        && Math.abs(e.homeTotal - row.amount) <= Math.abs(e.homeTotal) * RATE_DIFFERENCE);
+      claim(row, foreign, e => e.type === row.type && sameShop(e.shop, shops.get(row))
+        && Math.abs(e.homeTotal - row.amount) <= Math.abs(e.homeTotal) * RATE_DIFFERENCE, true);
     }
   }
 }

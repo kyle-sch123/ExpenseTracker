@@ -636,7 +636,7 @@ test('commands need the whole message to fit', async () => {
   assert.equal(await app.prisma.trip.count(), 0);
   assert.deepEqual(await amounts(), ['5km Run Entry150', '10 Km Taxi30']);
   assert.match(await say('my name is Thandi'), /Nice to meet you, Thandi/);
-  app.state.aiAnswers.push({ status: 500, error: 'down' }, { status: 500, error: 'down' }, { status: 500, error: 'down' });
+  app.state.aiAnswers.push(heard({ intent: 'other' }));
   await say('my name is Sipho and I spent 200 on taxi');
   assert.equal((await app.prisma.user.findUnique({ where: { id: user.id } })).name, 'Thandi');
 });

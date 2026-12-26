@@ -13,6 +13,7 @@ import { isIncomeCategory } from '../config/categories.js';
 import { isValidCategory } from './categories.js';
 import { cleanTags, cleanText, ownEntry } from './expenses.js';
 import { budgetAlerts } from './budgets.js';
+import { countShares } from './debts.js';
 
 const MAX_PARTS = 20;
 // The share of a slip from which another category is worth a question.
@@ -64,7 +65,7 @@ export async function divideEntry(user, id, input, { today = todayIn(user.timezo
   const wanted = await readParts(user, entry, input);
   const [earlier, shares] = await Promise.all([
     entry.slipId ? prisma.receipt.count({ where: { userId: user.id, slipId: entry.slipId } }) : 0,
-    prisma.debt.findMany({ where: { userId: user.id, receiptId: entry.id, settledAt: null } }),
+    prisma.debt.findMany({ where: { userId: user.id, receiptId: entry.id } }),
   ]);
 
   // VAT, a tip and what others owe are spread in proportion.
@@ -88,7 +89,7 @@ export async function divideEntry(user, id, input, { today = todayIn(user.timezo
   });
   const rest = key => (entry[key] === null ? null : round2(entry[key] - sum(parts, p => p[key])));
   const owed = shares.map(share => wanted.map((part, i) => ({
-    userId: user.id, receiptId: parts[i].id, person: share.person, note: share.note, createdAt: share.createdAt, amount: portion(share.amount, part),
+    ...share, id: undefined, receiptId: parts[i].id, amount: portion(share.amount, part),
   })));
 
   await prisma.$transaction([
@@ -102,6 +103,7 @@ export async function divideEntry(user, id, input, { today = todayIn(user.timezo
     prisma.debt.createMany({ data: owed.flat() }),
     ...shares.map((share, i) => prisma.debt.update({ where: { id: share.id }, data: { amount: round2(share.amount - sum(owed[i], o => o.amount)) } })),
   ]);
+  if (shares.length) await countShares([entry.id, ...parts.map(p => p.id)]);
 
   const saved = await slipParts(user, slip);
   const added = parts.map(p => saved.find(s => s.id === p.id));
@@ -112,7 +114,7 @@ export async function divideEntry(user, id, input, { today = todayIn(user.timezo
 
 /** All parts of someone's divided slip, the main one first. */
 export const slipParts = (user, { slipId }) => prisma.receipt.findMany({
-  where: { userId: user.id, slipId }, include: { items: true, debts: { where: { settledAt: null } } }, orderBy: { createdAt: 'desc' },
+  where: { userId: user.id, slipId }, include: { items: true, debts: true }, orderBy: { createdAt: 'desc' },
 });
 
 /**
@@ -131,7 +133,8 @@ export async function joinParts(user, id, only = null) {
   const add = key => (parts.every(p => p[key] === null) ? null : sum(parts, p => p[key]));
 
   // One share per person again.
-  const shares = Map.groupBy(parts.flatMap(p => p.debts), debt => debt.person.toLowerCase());
+  const debts = parts.flatMap(p => p.debts);
+  const shares = Map.groupBy(debts, d => `${d.person.toLowerCase()}|${d.isClaim}|${Boolean(d.settledAt)}`);
   const [entry] = await prisma.$transaction([
     prisma.receipt.update({
       where: { id: main.id },
@@ -150,6 +153,7 @@ export async function joinParts(user, id, only = null) {
     prisma.receiptItem.updateMany({ where: { receiptId: { in: ids } }, data: { receiptId: main.id } }),
     prisma.receipt.deleteMany({ where: { id: { in: ids } } }), // the photo stays: the main part has it too
   ]);
+  if (debts.length) await countShares([entry.id]);
   return ownEntry(user, entry.id);
 }
 

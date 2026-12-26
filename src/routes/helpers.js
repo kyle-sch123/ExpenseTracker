@@ -1,4 +1,5 @@
 import { UserError } from '../utils/errors.js';
+import { round2 } from '../utils/money.js';
 import {
   addDays, formatDay, fromYmd, isYmd, monthRange, taxYearOf, taxYearRange, toYmd, todayIn, weekStart, yearRange,
 } from '../utils/dates.js';
@@ -71,7 +72,8 @@ export function readFilters(query, user) {
     merchant: text(query.merchant), item: text(query.item), search: text(query.search),
     paymentMethod: text(query.payment), tag: text(query.tag), member: text(query.member), source: text(query.source),
     business: flag(query.business), review: flag(query.review),
-    taxCategory: text(query.taxCategory), slip: flag(query.slip), invoice: flag(query.invoice), account: text(query.account),
+    taxCategory: text(query.taxCategory), tax: flag(query.tax), slip: flag(query.slip), invoice: flag(query.invoice),
+    account: text(query.account), owedBy: text(query.owedBy),
   };
 }
 
@@ -80,8 +82,10 @@ const day = date => (date ? toYmd(date) : null);
 /** An entry as the dashboard sees it. File addresses and raw AI output stay here. */
 export function entryJson(entry, user) {
   const {
-    imageUrl, rawJson, fileHash, householdId, recurring, billChange, messageRefs, date, warrantyUntil, returnBy, items, debts, user: owner, ...rest
+    imageUrl, rawJson, fileHash, householdId, recurring, billChange, messageRefs, date, warrantyUntil, returnBy, items, debts,
+    paidBack, paidBackHome, user: owner, ...rest
   } = entry;
+  const isMine = entry.userId === user.id;
   return {
     ...rest,
     date: day(date),
@@ -89,10 +93,13 @@ export function entryJson(entry, user) {
     returnBy: day(returnBy),
     hasFile: Boolean(imageUrl),
     isShared: Boolean(householdId),
-    isMine: entry.userId === user.id,
-    ...(entry.userId !== user.id && { accountId: undefined }), // what someone holds is their own business
+    isMine,
+    getBack: round2(paidBack + (isMine ? paidBackHome : 0)), // of homeTotal, and so not counted as spent
+    ...(!isMine && { accountId: undefined }), // what someone holds is their own business
     ...(items && { items: items.map(({ receiptId, ...item }) => item) }),
-    ...(debts && { debts: debts.map(d => ({ id: d.id, person: d.person, amount: d.amount, settled: Boolean(d.settledAt) })) }),
+    ...(isMine && debts && {
+      debts: debts.map(d => ({ id: d.id, person: d.person, amount: d.amount, settled: Boolean(d.settledAt), isClaim: d.isClaim })),
+    }),
   };
 }
 
