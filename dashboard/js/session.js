@@ -1,6 +1,8 @@
 // The private link. The token arrives behind "#token=" (older links: "?token="),
 // is kept on this device and removed from the address straight away.
 
+import { device } from './storage.js';
+
 const KEY = 'dashboardToken';
 
 export function readTokenFromAddress() {
@@ -9,23 +11,11 @@ export function readTokenFromAddress() {
   const fromQuery = url.searchParams.get('token');
   const token = fromHash || fromQuery;
   if (!token) return;
-  try { localStorage.setItem(KEY, token); } catch { memory = token; }
+  device.set(KEY, token);
   url.searchParams.delete('token');
   history.replaceState(history.state, '', url.pathname + url.search);
 }
 
-let memory = null; // when storage is blocked (private browsing), the token lasts until the tab closes
-
-export function getToken() {
-  try { return localStorage.getItem(KEY) || memory; } catch { return memory; }
-}
-
-export function setToken(token) {
-  memory = token;
-  try { localStorage.setItem(KEY, token); } catch { /* kept in memory */ }
-}
-
-export function clearToken() {
-  memory = null;
-  try { localStorage.removeItem(KEY); } catch { /* nothing stored */ }
-}
+export const getToken = () => device.get(KEY);
+export const setToken = token => device.set(KEY, token);
+export const clearToken = () => device.remove(KEY);

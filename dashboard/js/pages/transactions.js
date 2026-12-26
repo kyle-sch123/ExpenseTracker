@@ -8,6 +8,7 @@ import { billText, currencyOptions, money, parseAmount as parseMoney, plural } f
 import { formatDay, relativeDay } from '../dates.js';
 import { goBack, link, navigate } from '../router.js';
 import { periodLabel, periodPicker, periodQuery, readPeriod, setPeriod } from '../period.js';
+import { visit } from '../storage.js';
 import { actionButton, checkbox, confirmDialog, empty, field, formDialog, loadInto, skeletonRows, toast, toastError } from '../ui.js';
 
 const SORTS = [['newest', 'Newest first'], ['oldest', 'Oldest first'], ['highest', 'Largest amount'], ['lowest', 'Smallest amount'], ['merchant', 'Shop, A to Z'], ['added', 'Last added']];
@@ -192,6 +193,10 @@ function renderList(data, url) {
       data.received > 0 && h('span', null, 'Received ', h('strong', { class: 'num tx-total', text: money(data.received) }))));
 
   if (!data.entries.length) {
+    const onlyToCheck = q.get('review') === 'true' && FILTERS.every(k => k === 'review' || k === 'view' || !q.get(k)) && readPeriod(q, 'all').kind === 'all';
+    if (onlyToCheck) {
+      return [head, empty({ title: 'All checked', text: 'Nothing needs a second look right now.', actions: [h('button', { type: 'button', class: 'btn btn-primary', text: 'Show all transactions', onclick: () => navigate('/transactions') })] })];
+    }
     return [head, filtered
       ? empty({ title: 'Nothing matches these filters', text: 'Try a wider period or fewer filters.', actions: [h('button', { type: 'button', class: 'btn btn-primary', text: 'Clear all filters', onclick: () => navigate('/transactions') })] })
       : empty({
@@ -322,11 +327,19 @@ function openBulkChange(ids, done) {
 async function showOverlay(url) {
   const key = OVERLAYS.map(k => url.searchParams.get(k) && `${k}=${url.searchParams.get(k)}`).find(Boolean) || null;
   if (overlay?.key === key) return;
-  if (overlay) { const old = overlay; overlay = null; old.dialog.close(); }
-  if (!key) return;
+  if (overlay) {
+    if (overlay.dialog.isDirty?.()) {
+      // Back was pressed over unsaved changes: put the address back and ask, as Escape does.
+      history.pushState({ inApp: true }, '', overlay.href);
+      overlay.dialog.tryClose();
+      return;
+    }
+    const old = overlay; overlay = null; old.dialog.close();
+  }
+  if (!key || url.pathname !== '/transactions') return;
   const back = () => { if (overlay?.key === key) { overlay = null; goBack(listUrl(new URL(location.href))); } };
   const [kind, value] = key.split('=');
-  const holder = overlay = { key, dialog: { close() {} } };
+  const holder = overlay = { key, href: url.pathname + url.search, dialog: { close() {} } };
   try {
     let dialog;
     if (kind === 'entry') dialog = await (await import('./entry.js')).openEntry(value, { onClose: back, onChange: refreshAll });
@@ -340,6 +353,9 @@ async function showOverlay(url) {
   }
 }
 
+/** Another page is shown: what was open on top of the list goes with it (after asking, if it has changes). */
+export const leave = url => showOverlay(url);
+
 function refreshAll() {
   refreshList();
   options = null;
@@ -351,8 +367,7 @@ function refreshAll() {
 const DRAFT = 'draft:new-entry';
 
 function openNew(startType, onClose) {
-  let draft = {};
-  try { draft = JSON.parse(sessionStorage.getItem(DRAFT) || '{}'); } catch { /* start clean */ }
+  const draft = visit.getJson(DRAFT) || {};
   let type = draft.type || startType;
   const isIncome = () => type === 'income';
   const catOptions = () => categoriesOf(type).map(c => [c.key, `${c.emoji} ${c.label}`]);
@@ -391,7 +406,7 @@ function openNew(startType, onClose) {
     extra: h('div', null, business, isPrivate),
     onClose: () => {
       // Closing by accident (or a reload) should not cost what was typed.
-      if (!saved && (amount.value || merchant.value)) sessionStorage.setItem(DRAFT, JSON.stringify(values()));
+      if (!saved && (amount.value || merchant.value)) visit.setJson(DRAFT, values());
       onClose();
     },
     submit: async () => {
@@ -401,15 +416,15 @@ function openNew(startType, onClose) {
         body: { ...v, amount: parseMoney(v.amount), category: v.category || undefined, paymentMethod: v.paymentMethod || undefined, tags: v.tags.split(/[\s,]+/).filter(Boolean) },
       });
       saved = true;
-      sessionStorage.removeItem(DRAFT);
+      visit.remove(DRAFT);
       refreshAll();
       announceSaved(result);
     },
   });
   business.hidden = isIncome();
-  dialog.el.addEventListener('input', () => sessionStorage.setItem(DRAFT, JSON.stringify(values())));
+  dialog.el.addEventListener('input', () => visit.setJson(DRAFT, values()));
   if (draft.amount || draft.merchant) toast('Picked up where you left off.', { action: 'Start again', onAction: () => {
-    sessionStorage.removeItem(DRAFT);
+    visit.remove(DRAFT);
     for (const f of [amount, merchant, tags, note]) f.input.value = '';
     date.input.value = app.today;
     amount.input.focus();

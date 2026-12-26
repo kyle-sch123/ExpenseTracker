@@ -3,6 +3,7 @@
 import { h, icon, replace } from '../dom.js';
 import { api, lock } from '../api.js';
 import { setToken } from '../session.js';
+import { device } from '../storage.js';
 import { app, categoriesOf, category, loadProfile, setProfile } from '../store.js';
 import { CURRENCIES, money, parseAmount, plural } from '../format.js';
 import { actionButton, checkbox, confirmDialog, copyText, field, formAlert, formDialog, loadInto, notice, segmented, skeletonRows, toast, toastError, wireForm } from '../ui.js';
@@ -215,10 +216,9 @@ function rules() {
 // ── Look ─────────────────────────────────────────────────────────────────────
 
 function appearance() {
-  let choice = 'system';
-  try { choice = localStorage.getItem('theme') || 'system'; } catch { /* private mode */ }
+  const choice = device.get('theme') || 'system';
   const apply = value => {
-    try { localStorage.setItem('theme', value); } catch { /* lasts until reload */ }
+    device.set('theme', value);
     const light = value === 'light' || (value === 'system' && matchMedia('(prefers-color-scheme: light)').matches);
     document.documentElement.dataset.theme = light ? 'light' : 'dark';
     document.querySelector('meta[name=theme-color]').content = light ? '#efeee6' : '#08090c';
@@ -254,6 +254,8 @@ function data() {
         const address = `${location.origin}/#token=${fresh}`;
         replace(linkBox, notice('good', h('strong', { text: 'Your new link is ready.' }),
           h('span', { class: 'small', text: 'The old one no longer works. Copy the new one for your other devices, or send “dashboard” to the bot to get it in WhatsApp.' }),
+          // Shown as well as copied: where copying is refused, this is the only place the new link exists.
+          h('input', { class: 'input', readOnly: true, value: address, 'aria-label': 'Your new link', onfocus: event => event.target.select() }),
           h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', onclick: () => copyText(address, 'Link copied. Keep it to yourself.') }, icon('copy', { size: 16 }), 'Copy the new link'))));
       });
     },

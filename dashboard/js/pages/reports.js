@@ -179,8 +179,8 @@ function tax(url) {
                 h('div', { class: 'grow stack-sm' }, h('strong', { text: title }), h('span', { class: 'small', text }), h('span', { class: 'row' }, h('a', { href, text: label }), href2 && h('a', { href: href2, text: label2 }))))))
               : notice('good', h('span', { text: 'Nothing is missing: every tax entry has its slip and the invoice details it needs.' }))),
           h('section', { class: 'stack' }, h('h2', { class: 'card-title', text: 'Take it to your accountant' }), alertBox,
-            formatButtons(() => ({ taxyear: year, business: 'true', view: 'me' }), alertBox),
-            h('p', { class: 'small muted', text: 'These hold the business expenses of the tax year. This page helps you keep records in order; it is not tax advice.' })),
+            formatButtons(() => ({ taxyear: year, tax: 'true', view: 'me' }), alertBox),
+            h('p', { class: 'small muted', text: 'These hold your business expenses and everything else you marked for tax, such as medical costs and donations. The logbook has its own download. This page helps you keep records in order; it is not tax advice.' })),
         ],
     ];
   }, { skeleton: () => skeletonRows(5) });

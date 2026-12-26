@@ -1,6 +1,6 @@
 // Shared pieces: messages, dialogs, form fields, loading and empty states.
 
-import { h, add, icon, replace, uid } from './dom.js';
+import { h, add, focusAgain, focusMark, icon, replace, uid } from './dom.js';
 
 // ── Messages ─────────────────────────────────────────────────────────────────
 
@@ -52,13 +52,15 @@ export function actionButton(label, work, { class: cls = 'btn', iconName, title 
 
 /**
  * Open a dialog. The browser's own <dialog> keeps focus inside, closes on Escape and
- * hands focus back to whatever opened it.
+ * we hand focus back to whatever opened it, or to what took its place.
  * @param {'sheet'|'small'|'wide'} size - sheet slides in from the right and is full screen on a phone
  * @param {() => boolean} isDirty - when true, closing first asks whether to discard
  * @returns {{ el, body, foot, close }}
  */
 export function openDialog({ title, size = 'sheet', body, foot, onClose, isDirty }) {
   const opener = document.activeElement;
+  // What opened it is often drawn again by the time it closes (a saved row, a changed card).
+  const mark = opener && opener !== document.body ? focusMark(opener, opener.closest('dialog, main') || document.body) : null;
   const titleId = uid('dlg');
   const closeButton = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', onclick: () => tryClose() }, icon('close'));
   const bodyEl = h('div', { class: 'dlg-body' }, body);
@@ -76,6 +78,7 @@ export function openDialog({ title, size = 'sheet', body, foot, onClose, isDirty
     el.close();
     el.remove();
     if (opener?.isConnected) opener.focus();
+    else if (mark) focusAgain(mark);
     onClose?.(result);
   }
   function tryClose() {
@@ -97,7 +100,7 @@ export function openDialog({ title, size = 'sheet', body, foot, onClose, isDirty
   document.body.append(el);
   el.showModal();
   (bodyEl.querySelector('[autofocus]') || el.querySelector('.dlg-title')).focus();
-  return { el, body: bodyEl, foot: footEl, close, setTitle: text => { el.querySelector('.dlg-title').textContent = text; } };
+  return { el, body: bodyEl, foot: footEl, close, tryClose, isDirty: () => Boolean(isDirty?.()), setTitle: text => { el.querySelector('.dlg-title').textContent = text; } };
 }
 
 /**

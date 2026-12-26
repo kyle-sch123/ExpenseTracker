@@ -84,7 +84,7 @@ function budgets(url) {
       h('ul', { class: 'small muted stack-sm' },
         current && b.remaining > 0 && h('li', { text: `${money(b.perDay)} a day for the ${plural(b.daysLeft, 'day')} left, today included.` }),
         current && h('li', null, 'The line on the bar is where even spending would be today: ', h('span', { class: 'num', text: rands(b.expected) }), '.'),
-        b.rollover && h('li', { text: b.carried === 0 ? 'Carries over: what is left moves to next month.' : b.carried > 0 ? `Includes ${money(b.carried)} carried over from earlier months.` : `${money(-b.carried)} overspent earlier was taken off this month.` }),
+        (b.carried === 0 ? b.carries : b.rollover) && h('li', { text: b.carried === 0 ? 'Carries over: what is left moves to next month.' : b.carried > 0 ? `Includes ${money(b.carried)} carried over from earlier months.` : `${money(-b.carried)} overspent earlier was taken off this month.` }),
         app.household && h('li', { text: b.shared ? `Shared: everything ${app.household.name} logs counts.` : 'Yours only: only what you log counts.' })),
       h('div', { class: 'row' },
         h('a', { class: 'btn btn-quiet', href: link('/transactions', { month: shownMonth, type: 'expense', category: b.category === 'total' ? '' : b.category, view: b.shared ? '' : 'me' }), text: 'See the entries' }),
@@ -237,7 +237,12 @@ function bills(url) {
           merchant: name.value, amount: parseAmount(amount.value), currency: currency.value, type, ...readRhythm(often.value), nextDue: nextDue.value,
           ...(cat.value && { category: cat.value }), paymentMethod: payment.value || null, remaining: remaining.value || null, autoLog: autoLog.checked,
         };
-        await api(b ? `/bills/${b.id}` : '/bills', { method: b ? 'PATCH' : 'POST', body });
+        try {
+          await api(b ? `/bills/${b.id}` : '/bills', { method: b ? 'PATCH' : 'POST', body });
+        } catch (err) {
+          if (err.status === 409) name.input.focus(); // a bill with this name exists: the name is what to change
+          throw err;
+        }
         toast(b ? 'Bill changed.' : `${name.value} is now tracked.`);
         reload();
       },

@@ -164,7 +164,7 @@ export function columnChart({ bars, formatAxis, height = 200, onOpen }) {
       const yTop = pad.top + innerH - barH;
       // Rounded at the data end, square on the baseline.
       const shape = `M${x0} ${pad.top + innerH}V${yTop + r}Q${x0} ${yTop} ${x0 + r} ${yTop}H${x0 + barW - r}Q${x0 + barW} ${yTop} ${x0 + barW} ${yTop + r}V${pad.top + innerH}Z`;
-      const link = svg('a', { href: bar.href, role: 'listitem', 'aria-label': bar.title },
+      const link = svg('a', { href: bar.href, 'aria-label': bar.title },
         svg('rect', { class: 'c-hit', x: pad.left + slot * i + 1, y: pad.top, width: slot - 2, height: innerH + 22, rx: 6 }),
         svg('path', { class: bar.current ? 'c-bar' : 'c-bar-context', d: shape }),
         bar.mark > 0 && svg('line', { class: 'c-income', x1: cx - barW / 2 - 5, x2: cx + barW / 2 + 5, y1: y(bar.mark), y2: y(bar.mark) }),
@@ -175,7 +175,7 @@ export function columnChart({ bars, formatAxis, height = 200, onOpen }) {
       link.addEventListener('focus', show);
       link.addEventListener('pointerleave', tip.hide);
       link.addEventListener('blur', tip.hide);
-      root.append(link);
+      root.append(svg('g', { role: 'listitem' }, link));
     });
     return [root, tip.el];
   });
@@ -209,6 +209,9 @@ export function heatmap({ days, monthLabels, onOpen }) {
     const first = week.find(d => d.ymd.endsWith('-01'));
     const label = first && monthLabels.get(first.ymd.slice(0, 7));
     if (label) root.append(svg('text', { class: 'c-axis', x: left + w * (cell + gap), y: 11, text: label, 'aria-hidden': 'true' }));
+    // A grid is read as rows of cells; here a row is one week, drawn as a column.
+    const row = svg('g', { role: 'row' });
+    root.append(row);
     for (const day of week) {
       const x = left + w * (cell + gap);
       const y = top + day.weekdayIndex * (cell + gap);
@@ -220,7 +223,7 @@ export function heatmap({ days, monthLabels, onOpen }) {
       rect.week = w;
       rect.day = day;
       cells.push(rect);
-      root.append(rect);
+      row.append(rect);
     }
   });
   if (cells.length) cells[cells.length - 1].setAttribute('tabindex', '0');

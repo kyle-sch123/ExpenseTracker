@@ -6,7 +6,7 @@ import { app, category, categoriesOf, memberName } from '../store.js';
 import { billText, currencyOptions, money, parseAmount, plural } from '../format.js';
 import { formatDay } from '../dates.js';
 import { navigate } from '../router.js';
-import { actionButton, busy, checkbox, confirmDialog, field, formAlert, formSnapshot, notice, openDialog, toast, wireForm } from '../ui.js';
+import { actionButton, busy, checkbox, confirmDialog, field, formAlert, formSnapshot, notice, openDialog, toast, toastError, wireForm } from '../ui.js';
 
 const REASONS = {
   duplicate: 'It may be a duplicate.',
@@ -161,6 +161,7 @@ function reviewBox(entry, { dialog, changed }) {
           line('Slip', cell(entry.hasFile ? 'Yes' : 'No', other.hasFile ? 'Yes' : 'No'))))),
       h('div', { class: 'row' },
         actionButton('Keep both', () => resolve('keep', 'Kept both.')),
+        h('a', { class: 'btn', href: entryLink(other.id), dataset: { entry: other.id }, text: 'Open the earlier one' }),
         h('button', {
           type: 'button', class: 'btn btn-danger-quiet', text: 'Delete this one…', onclick: () => confirmDialog({
             title: `Delete this ${entry.merchant}, ${money(entry.total, entry.currency)}?`,
@@ -200,7 +201,7 @@ function editForm(entry, { dialog, changed }) {
   };
   const business = checkbox({ label: 'Business expense', checked: entry.isBusiness });
   const isPrivate = app.household && checkbox({ label: 'Keep it private', hint: `${app.household.name} cannot see it.`, checked: !entry.isShared });
-  const learn = checkbox({ label: `Use this category for ${entry.merchant} from now on`, checked: true });
+  const learn = checkbox({ label: `Use this category for ${entry.merchant} from now on`, hint: 'New entries from this shop are filed the same way. Earlier ones stay as they are.', checked: true });
   learn.hidden = true;
   const foreign = h('p', { class: 'small muted wide' });
   const showForeign = () => {
@@ -217,7 +218,10 @@ function editForm(entry, { dialog, changed }) {
     replace(f.category.input, catOptions().map(([value, text]) => h('option', { value, text })));
     business.hidden = type === 'income';
   });
-  f.category.input.addEventListener('change', () => { learn.hidden = type !== 'expense' || f.category.value === entry.category; });
+  f.category.input.addEventListener('change', () => {
+    learn.hidden = type !== 'expense' || f.category.value === entry.category;
+    if (!learn.hidden) learn.scrollIntoView({ block: 'nearest' }); // on a phone it would sit behind the buttons
+  });
   business.hidden = type === 'income';
 
   const items = itemsEditor(entry, () => parseAmount(f.total.value));
@@ -226,7 +230,7 @@ function editForm(entry, { dialog, changed }) {
   const formId = uid('entry');
   const button = h('button', { type: 'submit', class: 'btn btn-primary', form: formId, text: 'Save changes' });
   const el = h('form', { id: formId, class: 'stack' },
-    h('div', { class: 'form-grid' }, f.merchant, f.total, f.currency, foreign, f.date, f.type, f.category, f.paymentMethod, h('div', { class: 'wide' }, learn), f.tags, f.note),
+    h('div', { class: 'form-grid' }, f.merchant, f.total, f.currency, foreign, f.date, f.paymentMethod, f.type, f.category, h('div', { class: 'wide' }, learn), f.tags, f.note),
     section(`Items${entry.items?.length ? ` (${entry.items.length})` : ''}`, entry.reviewReasons.some(r => r === 'items-total' || r === 'items'), items.el),
     section('Tax and business', entry.isBusiness || Boolean(entry.taxCategory), h('div', { class: 'form-grid' }, h('div', { class: 'wide' }, business), f.taxCategory, f.vatNumber, f.invoiceNumber, f.subtotal, f.tax, f.tip),
       entry.isBusiness && Math.abs(entry.homeTotal) > 5000 && !entry.vatNumber && h('p', { class: 'small muted', text: 'SARS asks for a full tax invoice above R 5,000: it shows the shop’s VAT number and your details.' })),
@@ -267,12 +271,22 @@ function editForm(entry, { dialog, changed }) {
       saved = true;
       dialog.close();
       const { learned, shares } = result;
-      toast(['Saved.', learned && `${learned.merchant} goes under ${category(learned.category).label} from now on.`, billText(result.bill), shares && `${owes(shares.names)} you ${money(shares.share)} now.`].filter(Boolean).join(' '));
+      toast(['Saved.', learned && `${learned.merchant} goes under ${category(learned.category).label} from now on.`, billText(result.bill), shares && `${owes(shares.names)} you ${money(shares.share)} now.`].filter(Boolean).join(' '),
+        learned ? { action: 'Undo the rule', onAction: () => forget(learned) } : {});
       for (const text of result.alerts || []) setTimeout(() => toast(text.replace(/^\S+\s/, ''), { kind: 'error', seconds: 9 }), 600);
       changed();
     },
   });
   return { el, button, isDirty: () => !saved && (formSnapshot(el) !== start || items.changed()) };
+}
+
+/** Take back the rule a save just made: the shop goes back to the category it had, or to none. */
+async function forget(rule) {
+  try {
+    if (rule.previous) await api('/rules', { method: 'POST', body: { merchant: rule.merchant, category: rule.previous } });
+    else await api(`/rules/${rule.id}`, { method: 'DELETE' });
+    toast(rule.previous ? `${rule.merchant} goes under ${category(rule.previous).label} again. This entry keeps its new category.` : `No rule for ${rule.merchant}. This entry keeps its new category.`);
+  } catch (err) { toastError(err); }
 }
 
 /** Lines of the slip. Each row can be changed or removed; the sum is compared with the total. */

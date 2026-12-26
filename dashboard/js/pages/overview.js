@@ -121,9 +121,9 @@ function hero(data, period, to) {
     h('hr', { class: 'till' }),
     h('div', { class: 'stat-row' },
       small('Money in', money(totals.income), totals.income ? to({ type: 'income' }) : null),
-      small(totals.net < 0 ? 'Short by' : 'Money in less spending', money(Math.abs(totals.net)), null, totals.net < 0 ? 'More went out than came in' : null),
+      small(totals.net < 0 ? 'Short by' : 'Money in less spending', money(Math.abs(totals.net)), null, totals.net < 0 ? 'Money in so far, less what was spent so far' : null),
       small('Expenses', totals.count.toLocaleString('en-US'), to({ type: 'expense' }), totals.count ? `${money(totals.average)} on average` : null),
-      totals.business > 0 && small('For business', money(totals.business), to({ business: 'true' }), totals.vat > 0 ? `VAT on slips ${money(totals.vat)}` : null)));
+      totals.business > 0 && small('For business', money(totals.business), to({ business: 'true' }), totals.businessVat > 0 ? `VAT on these slips ${money(totals.businessVat)}` : null)));
 }
 
 function leftToSpend(left) {
@@ -139,7 +139,7 @@ function leftToSpend(left) {
     ? { title: 'Left to spend', figure: left.left, tone: '', text: left.left > 0 ? `${money(left.perDay)} a day for ${plural(left.daysLeft, 'day')}, today included` : 'Income is used up for this month.' }
     : room >= 0
       ? { title: 'Not enough for your goals', figure: -left.left, tone: 'is-warn', text: `${money(room)} is left, and your goals ask for ${money(left.forGoals)} this month.` }
-      : { title: 'Over your income', figure: -room, tone: 'is-bad', text: `More goes out than comes in this month.${left.forGoals > 0 ? ` Your goals (${money(left.forGoals)}) come on top.` : ''}` };
+      : { title: 'Over your income', figure: -room, tone: 'is-bad', text: `Your income for the month does not cover what you spent and the bills still to come.${left.forGoals > 0 ? ` Your goals (${money(left.forGoals)}) come on top.` : ''}` };
   return h('section', { class: 'card' },
     h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: state.title })),
     h('p', { class: `figure num ${state.tone}`, text: money(state.figure) }),
@@ -148,7 +148,11 @@ function leftToSpend(left) {
       line('Income this month', left.expected, ''),
       line('Spent by you', left.spent, '− '),
       line('Bills still to come', left.comingBills, '− '),
-      left.forGoals > 0 && line('Set aside for goals', left.forGoals, '− '),
+      left.forGoals > 0 && [
+        h('hr', { class: 'till' }),
+        h('div', { class: 'spread sum-line' }, h('span', { text: 'Left before goals' }), h('span', { class: 'num', text: money(room) })),
+        line('Set aside for goals', left.forGoals, '− '),
+      ],
       h('hr', { class: 'till' }),
       h('div', { class: 'spread sum-line strong' }, h('span', { text: 'Left' }), h('span', { class: 'num', text: money(left.left) })),
       app.household && h('p', { class: 'small muted', text: 'This is your own money only, not the household’s.' })));
@@ -319,7 +323,8 @@ function trend(months, period, view) {
       bars: months.map(m => ({
         label: m.label, value: m.spent, mark: m.income, current: m.month === shown,
         href: link('/', { month: m.month, view: view === 'me' ? 'me' : '' }),
-        title: `${monthName(m.month)}: spent ${money(m.spent)}, money in ${money(m.income)}. Open this month.`,
+        // Starts with the label under the bar, so that saying what is seen ("Jul") reaches it.
+        title: `${m.label} ${m.month.slice(0, 4)}: spent ${money(m.spent)}, money in ${money(m.income)}. Open this month.`,
         tip: () => [h('strong', { text: monthName(m.month) }),
           h('div', { class: 'tip-row' }, h('span', { text: 'Spent' }), h('strong', { class: 'num', text: money(m.spent) })),
           h('div', { class: 'tip-row' }, h('span', { text: 'Money in' }), h('strong', { class: 'num', text: money(m.income) }))],

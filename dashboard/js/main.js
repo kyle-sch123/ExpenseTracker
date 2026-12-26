@@ -1,9 +1,10 @@
 // Start-up: the session, the five pages and moving between them.
 
-import { h, icon, replace } from './dom.js';
+import { focusPage, h, icon, replace } from './dom.js';
 import { whenLocked } from './api.js';
 import { clearToken, getToken, readTokenFromAddress } from './session.js';
 import { app, loadProfile, onProfile } from './store.js';
+import { visit } from './storage.js';
 import { actionButton } from './ui.js';
 import { navigate, onRoute } from './router.js';
 
@@ -23,6 +24,22 @@ const main = document.getElementById('main');
 // ── Moving between pages ─────────────────────────────────────────────────────
 
 let shownPath = null;
+let shownModule = null;
+
+// "Just me" or "Everyone" is one choice for the visit: these pages show it, and the menu takes it along.
+const VIEW_PAGES = ['/', '/transactions'];
+const VIEW = 'view';
+
+function keepView(url, path, changed) {
+  if (!VIEW_PAGES.includes(path)) return;
+  // Arriving through a link that names no one (a shared budget's entries) is not a change of mind.
+  if (url.searchParams.get('view') === 'me') visit.set(VIEW, 'me');
+  else if (!changed) visit.set(VIEW, 'all');
+  const mine = app.household && visit.get(VIEW) === 'me';
+  for (const a of document.querySelectorAll('[data-nav] a')) {
+    if (VIEW_PAGES.includes(a.pathname)) a.search = mine ? '?view=me' : '';
+  }
+}
 
 async function route() {
   const url = new URL(location.href);
@@ -34,10 +51,14 @@ async function route() {
   document.title = `${found.label} · Expenses`;
   const changed = shownPath !== found.path;
   shownPath = found.path;
+  keepView(url, found.path, changed);
   try {
     const module = await found.load();
     if (shownPath !== found.path) return; // moved on while the page's code was loading
     if (changed) {
+      shownModule?.leave?.(url); // a page may have something open on top of itself
+      shownModule = module;
+      if (page.contains(document.activeElement)) focusPage();
       replace(page);
       scrollTo(0, 0);
     }
@@ -93,8 +114,8 @@ function showGate(kind, error) {
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.remove();
   const content = {
     'signed-out': () => [
-      h('h1', { class: 'gate-title', text: 'Open your dashboard from WhatsApp' }),
-      h('p', { class: 'muted', text: 'This page opens with your own private link. Here is how to get it:' }),
+      h('h1', { class: 'gate-title', text: kind === 'expired' ? 'This link no longer works' : 'Open your dashboard from WhatsApp' }),
+      h('p', { class: 'muted', text: kind === 'expired' ? 'A newer link replaced it, or it was switched off. Here is how to get a new one:' : 'This page opens with your own private link. Here is how to get it:' }),
       h('ol', { class: 'gate-steps' },
         h('li', null, h('span', { text: 'Open your chat with the expense bot on WhatsApp.' })),
         h('li', null, h('span', null, 'Send the word ', h('strong', { class: 'say', text: 'dashboard' }), '.')),
@@ -111,14 +132,14 @@ function showGate(kind, error) {
       h('p', { class: 'muted', text: error?.message || 'Check your connection, then try again.' }),
       h('div', { class: 'row' }, actionButton('Try again', start, { class: 'btn btn-primary' })),
     ],
-  }[kind]();
+  }[kind === 'expired' ? 'signed-out' : kind]();
   replace(gate, h('main', { class: 'gate' }, h('div', { class: 'gate-card' },
     h('div', { class: 'brand' }, icon('slip', { size: 22 }), h('span', { text: 'expenses' })), content)));
   document.title = 'Expenses';
 }
 
 whenLocked(kind => {
-  if (kind === 'signed-out') clearToken();
+  if (kind !== 'blocked') clearToken();
   showGate(kind);
 });
 
