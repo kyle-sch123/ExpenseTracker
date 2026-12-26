@@ -16,7 +16,7 @@ import {
   ACCOUNT_KINDS, accountJson, addTransfer, createAccount, deleteAccount, deleteTransfer, listAccounts, listTransfers, ownAccounts, withCards,
   payOff, setBalance, together, transferJson, updateAccount,
 } from '../services/accounts.js';
-import { buildWhere, byDay, loadEntries, overview, paidBackOf, priceHistory, upcomingJson } from '../services/analytics.js';
+import { buildWhere, byDay, comingUp, loadEntries, overview, paidBackOf, priceHistory } from '../services/analytics.js';
 import { budgetStatus, removeBudget, setBudget } from '../services/budgets.js';
 import { addCategory, listCategories, removeCategory } from '../services/categories.js';
 import { addDebt, claimEntry, deleteDebt, dropShares, knownPeople, openDebts, settleDebt, splitEntry } from '../services/debts.js';
@@ -32,7 +32,7 @@ import { commitImport, previewCsv, previewTransactions } from '../services/impor
 import { divideEntry, joinParts, suggestParts } from '../services/parts.js';
 import { extractStatement } from '../services/gemini.js';
 import {
-  answerSuggestion, createRecurring, deleteRecurring, dueBetween, listRecurring, monthlyCost, ownRecurring,
+  answerSuggestion, createRecurring, deleteRecurring, listRecurring, monthlyCost, ownRecurring,
   skipRecurring, suggestRecurring, toPay, updateRecurring,
 } from '../services/recurring.js';
 import { applyRuleToPast, deleteRule, learnRule, listRules } from '../services/rules.js';
@@ -358,7 +358,7 @@ router.get('/bills', route(async req => {
   return {
     bills: bills.map(b => ({ ...billJson(b), perMonth: monthlyCost(b), overdue: b.active && toYmd(b.nextDue) < now })),
     perMonth: round2(out.reduce((n, b) => n + monthlyCost(b), 0)),
-    upcoming: dueBetween(active, now, addDays(now, 62)).map(upcomingJson),
+    upcoming: await comingUp(req.user, active, now, addDays(now, 62)),
     suggestions: suggestions.map(({ entryIds, lastPaidAt, anchorDay, ...s }) => s),
   };
 }));

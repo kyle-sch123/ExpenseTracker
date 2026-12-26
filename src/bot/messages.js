@@ -162,14 +162,17 @@ export function helpText() {
 summary · last week · compare · recent · left · search spar · price milk
 
 *Plan*
-budget groceries 3000 · bills · bill netflix 199 monthly · goal holiday 10000 by december · save 500 holiday
+budget groceries 3000 · goal holiday 10000 by december · save 500 holiday
+
+*Bills and reminders*
+bills · bill netflix 199 monthly · remind me to pay the plumber 850 on friday · laptop 4800 in 10x · credit card due on the 10th
 
 *Fix something*
 undo · it was 50 · category fuel · paid cash · #holiday · for work · 200 of that was gifts
 _Or reply to any of my messages with the change._
 
 *What is in your accounts*
-balance 12000 · balance savings 5000 · moved 500 to savings · withdrew 300 · coffee 45 from fnb
+balance 12000 · balance savings 5000 · moved 500 to savings · withdrew 300 · coffee 45 from fnb · credit card limit 20000
 
 *Others*
 split with Sam · owed · claim from Acme · claims · household

@@ -80,7 +80,7 @@ export async function seed(prisma, state) {
   const bank = await createAccount(user, { name: 'FNB cheque', kind: 'bank', balance: 9800 });
   const cash = await createAccount(user, { name: 'Cash', kind: 'cash', balance: 1500 });
   const savings = await createAccount(user, { name: 'Savings pocket', kind: 'savings', balance: 42000 });
-  const card = await createAccount(user, { name: 'Credit card', kind: 'card', balance: -6200, interest: 21.75, monthly: 900 });
+  const card = await createAccount(user, { name: 'Credit card', kind: 'card', balance: -6200, interest: 21.75, monthly: 900, creditLimit: 25000, statementDay: Number(addDays(today, -12).slice(8)), dueDay: Number(addDays(today, 3).slice(8)) });
   await createAccount(user, { name: 'Car loan', kind: 'loan', balance: -86400, interest: 11.75, monthly: 3150 });
   await prisma.account.updateMany({ where: { userId: user.id }, data: { balanceDay: fromYmd(addDays(todayIn(), -10)) } });
 
@@ -95,6 +95,8 @@ export async function seed(prisma, state) {
   }
   await createRecurring(user, { merchant: 'Pool service', amount: 850, category: 'home', paymentMethod: 'EFT', frequency: 'monthly', interval: 3, nextDue: addDays(today, 16) });
   await createRecurring(user, { merchant: 'School fees', amount: 4200, category: 'education', paymentMethod: 'EFT', frequency: 'monthly', nextDue: addDays(today, 2), remaining: 10 });
+  await createRecurring(user, { merchant: 'Plumber', amount: 850, category: 'home', nextDue: addDays(today, 4), remaining: 1 });
+  await createRecurring(user, { merchant: 'Dentist', amount: 950, category: 'health', nextDue: addDays(today, -6), remaining: 1 });
   await createRecurring(user, { type: 'income', merchant: 'Salary', amount: 38000, category: 'salary', nextDue: addDays(addMonths(monthStart, -5), 24), anchorDay: 25 });
 
   const everyday = [
@@ -137,6 +139,8 @@ export async function seed(prisma, state) {
     { name: 'Chicken breasts', quantity: 1, unitPrice: 129.99 }, { name: 'Salad and vegetables', quantity: 1, unitPrice: 182.43 }, { name: 'Bath salts gift set', quantity: 1, unitPrice: 249.99, category: 'gifts' }, { name: 'Sourdough bread', quantity: 1, unitPrice: 49.99 },
   ] }, { source: 'photo', today });
   await createEntry(user, { amount: 1349, merchant: 'Takealot', category: 'shopping', paymentMethod: 'Credit card', date: addDays(today, -3) }, { source: 'text', today });
+  await createEntry(user, { amount: 950, merchant: 'Dentist', category: 'health', paymentMethod: 'Card', date: addDays(today, -6) }, { source: 'text', today });
+  await addTransfer(user, { from: bank.id, to: card.id, amount: 1500, date: addDays(today, -5) });
   await addTransfer(user, { from: bank.id, to: savings.id, amount: 2000, date: addDays(today, -1), note: 'Monthly saving' });
   await addTransfer(user, { from: bank.id, to: cash.id, amount: 1000, date: addDays(today, -5), note: 'ATM' });
   await addTransfer(user, { from: bank.id, to: card.id, amount: 900, date: addDays(today, -2) });

@@ -285,7 +285,7 @@ button.list-row { width: 100%; border: 0; background: none; text-align: left; cu
 .bar-thin { height: 6px; }
 
 .delta { display: inline-flex; align-items: center; gap: 3px; font-size: 0.8125rem; white-space: nowrap; color: var(--text-2); }
-.delta.is-bad { color: var(--danger); }
+.delta.is-bad, .is-bad { color: var(--danger); }
 .delta.is-good { color: var(--accent-text); }
 
 /* ── Dialogs ────────────────────────────────────────────────────────────── */

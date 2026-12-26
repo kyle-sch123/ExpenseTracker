@@ -47,7 +47,7 @@ a.figure:hover { text-decoration-color: var(--accent-text); }
 .figure.is-warn { color: var(--warn); }
 
 .sum { margin-top: 10px; }
-.sum summary, .fold summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: center; gap: 8px; color: var(--accent-text); }
+.sum summary, .fold > summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: center; gap: 8px; color: var(--accent-text); }
 .sum summary { font-size: 0.875rem; }
 .sum-line { padding: 5px 0; font-size: 0.875rem; }
 .sum .till { margin: 6px 0; }
@@ -142,10 +142,10 @@ a.figure:hover { text-decoration-color: var(--accent-text); }
 .slip-skel { height: 240px; }
 .slip-pdf { justify-items: start; padding: 20px; border: 1px dashed var(--control-border); border-radius: var(--radius-sm); }
 .fold { border-top: 1px solid var(--border); }
-.fold summary { font-weight: 500; color: var(--text); list-style: none; justify-content: space-between; }
-.fold summary::-webkit-details-marker { display: none; }
-.fold summary::after { content: ''; width: 8px; height: 8px; border-right: 2px solid var(--text-2); border-bottom: 2px solid var(--text-2); rotate: 45deg; margin-right: 6px; }
-.fold[open] summary::after { rotate: -135deg; }
+.fold > summary { font-weight: 500; color: var(--text); list-style: none; justify-content: space-between; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary::after { content: ''; width: 8px; height: 8px; border-right: 2px solid var(--text-2); border-bottom: 2px solid var(--text-2); rotate: 45deg; margin-right: 6px; }
+.fold[open] > summary::after { rotate: -135deg; }
 .fold-body { padding: 4px 0 16px; }
 .bullets { list-style: disc; padding-left: 18px; }
 .dup-table th[scope='row'] { color: var(--text-2); font-weight: 400; }

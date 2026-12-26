@@ -14,6 +14,7 @@ import { visibleTo } from './expenses.js';
 import { getHousehold, memberName } from './household.js';
 import { monthsLeft } from './goals.js';
 import { dueBetween, listRecurring, monthlyCost } from './recurring.js';
+import { cardsToPay } from './reminders.js';
 import { budgetStatus } from './budgets.js';
 
 const FIELDS = {
@@ -299,7 +300,16 @@ export async function priceHistory(user, item) {
 }
 
 /** An item from dueBetween() as the dashboard sees it. */
-export const upcomingJson = ({ bill: { id, merchant, currency, type, category }, ...due }) => ({ id, merchant, currency, type, category, ...due });
+const billDue = ({ bill: { id, merchant, currency, type, category }, ...due }) => ({ id, merchant, currency, type, category, ...due });
+// Not an expense: what was bought with the card is counted already.
+const cardDue = currency => ({ id, name, statement: { left, dueOn, isLate } }) =>
+  ({ id, merchant: name, currency, type: 'card', category: null, date: dueOn, overdue: isLate, amount: left, homeAmount: left });
+
+/** Bills, and credit cards to pay off, that are due before a day. What is overdue is in it too. */
+export async function comingUp(user, bills, today, end) {
+  const cards = (await cardsToPay(user, bills, today)).map(cardDue(user.currency)).filter(c => c.date < end);
+  return [...cards, ...dueBetween(bills, today, end).map(billDue)].sort((a, b) => a.date.localeCompare(b.date));
+}
 
 /** Everything the overview page shows, in one answer to keep data use low. */
 export async function overview(user, { period, view, today }) {
@@ -337,6 +347,6 @@ export async function overview(user, { period, view, today }) {
     forecast: isCurrentMonth && isOwn ? forecast(entries.filter(e => toYmd(e.date) <= today), bills, today) : null,
     left: isCurrentMonth ? await leftToSpend(user, today) : null,
     insights: isCurrentMonth ? await insights(user, { today, view }) : [],
-    upcoming: dueBetween(bills, today, addDays(today, 31)).slice(0, 6).map(upcomingJson),
+    upcoming: (await comingUp(user, bills, today, addDays(today, 31))).slice(0, 6),
   };
 }

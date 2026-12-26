@@ -234,6 +234,17 @@ test('a move on a statement is a move, whatever else cost the same', async () =>
   assert.deepEqual(rows.map(r => [r.moveName, r.include, r.duplicateOf]), [['Savings', true, undefined]]);
 });
 
+test('what is coming up has the credit card in it, but not as a bill', async () => {
+  const card = await account({ kind: 'card', balance: -500, dueDay: Number(day(5).slice(8)) });
+  await call('POST', '/bills', { merchant: 'Netflix', amount: 199, nextDue: day(9) });
+  const { upcoming, perMonth, bills } = await call('GET', '/bills');
+  assert.deepEqual(upcoming.filter(u => u.date < day(20)).map(u => [u.merchant, u.type, u.date, u.amount]), [['Credit card', 'card', day(5), 500], ['Netflix', 'expense', day(9), 199]]);
+  assert.equal(perMonth, 199);
+  const overview = await call('GET', '/overview');
+  assert.deepEqual(overview.upcoming.slice(0, 2).map(u => u.id), [card.id, bills[0].id]);
+  assert.ok(overview.left.comingBills <= 199, 'what was bought with the card is counted already');
+});
+
 test('chat: a statement says what only moves, and undo takes that back too', async () => {
   await account({ name: 'Cheque', balance: 10000 });
   await account({ name: 'Savings', kind: 'savings' });

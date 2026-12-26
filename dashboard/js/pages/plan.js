@@ -156,8 +156,8 @@ function bills(url) {
           done.length > 0 && h('details', { class: 'fold' }, h('summary', null, h('span', { text: `Done (${done.length})` })), h('ul', { class: 'list' }, done.map(billRow)))),
         h('section', { class: 'card stack' }, h('h2', { class: 'card-title', text: 'The next two months' }),
           data.upcoming.length ? h('ol', { class: 'list' }, data.upcoming.map(u => h('li', { class: 'list-row' },
-            h('span', { class: 'date-tile', 'aria-hidden': 'true' }, h('span', { class: 'num', text: String(Number(u.date.slice(8))) }), h('span', { text: formatDay(u.date).split(' ')[1] })),
-            h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: u.merchant }),
+            h('span', { class: 'date-tile', 'aria-hidden': 'true' }, h('span', { class: 'num', text: String(Number(u.date.slice(8))) }), h('span', { text: formatDay(u.date).split(/\s/)[1] })),
+            h('span', { class: 'list-main' }, u.type === 'card' ? h('a', { class: 'list-title', href: link('/plan', { tab: 'accounts' }), text: u.merchant }) : h('span', { class: 'list-title', text: u.merchant }),
               h('span', { class: 'list-sub' }, u.overdue ? h('span', { class: 'badge badge-danger' }, icon('alert', { size: 13 }), 'Overdue') : dueText(u.date, app.today))),
             h('span', { class: 'list-end' }, h('span', { class: `num ${u.type === 'income' ? 'is-in' : ''}`, text: `${u.type === 'income' ? '+' : ''}${money(u.amount, u.currency)}` }), aboutHome(u)))))
             : h('p', { class: 'muted', text: 'Nothing is due in the next two months.' })))];
@@ -187,7 +187,7 @@ function bills(url) {
           aboutHome(b), b.perMonth > 0 && !isDone && (b.frequency !== 'monthly' || b.interval > 1) && h('span', { class: 'small muted num', text: `${money(b.perMonth)} a month` })),
         h('span', { class: 'chev' }, icon('down', { size: 16 }))),
       h('div', { class: 'bill-body stack-sm' },
-        h('p', { class: 'small muted', text: [b.type === 'income' ? 'Regular income' : category(b.category).label, b.paymentMethod, b.lastPaidAt && `last ${b.type === 'income' ? 'received' : 'paid'} ${formatDay(b.lastPaidAt, { today: app.today })}`,
+        h('p', { class: 'small muted', text: [b.type === 'income' ? 'Money you receive' : category(b.category).label, b.paymentMethod, b.lastPaidAt && `last ${b.type === 'income' ? 'received' : 'paid'} ${formatDay(b.lastPaidAt, { today: app.today })}`,
           b.remaining > 0 && !once && `${plural(b.remaining, 'payment')} left`, b.autoLog && 'logged by itself on the due date'].filter(Boolean).join(' · ') }),
         h('div', { class: 'row' }, actions,
           !isDone && h('button', { type: 'button', class: 'btn', onclick: () => billForm(b) }, icon('edit', { size: 16 }), 'Change'),

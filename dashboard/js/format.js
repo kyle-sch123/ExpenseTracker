@@ -11,7 +11,8 @@ const SYMBOLS = {
 };
 export const CURRENCIES = Object.keys(SYMBOLS);
 
-const symbol = (currency = app.currency) => SYMBOLS[String(currency || 'ZAR').toUpperCase()] || `${String(currency).toUpperCase()} `;
+// The space does not break, so an amount stays on one line.
+const symbol = (currency = app.currency) => (SYMBOLS[String(currency || 'ZAR').toUpperCase()] || `${String(currency).toUpperCase()} `).replace(' ', '\u00a0');
 
 /** 1234.5 → "R 1,234.50", in the person's own currency unless another is given. */
 export function money(amount, currency = app.currency, { decimals = 2 } = {}) {

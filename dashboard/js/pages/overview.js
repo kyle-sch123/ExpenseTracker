@@ -83,7 +83,7 @@ function needsYou(data) {
   const items = [
     app.review > 0 && h('a', { class: 'needs-item', href: '/transactions?review=true' }, icon('alert', { size: 18 }),
       h('span', { text: `${plural(app.review, 'entry', 'entries')} to check` }), icon('right', { size: 16 })),
-    overdue.length > 0 && h('a', { class: 'needs-item', href: '/plan?tab=bills' }, icon('alert', { size: 18 }),
+    overdue.length > 0 && h('a', { class: 'needs-item', href: `/plan?tab=${overdue.every(b => b.type === 'card') ? 'accounts' : 'bills'}` }, icon('alert', { size: 18 }),
       h('span', { text: overdue.length === 1 ? `${overdue[0].merchant} is overdue` : `${overdue.length} bills are overdue` }), icon('right', { size: 16 })),
     over.length > 0 && h('a', { class: 'needs-item', href: '/plan?tab=budgets' }, icon('alert', { size: 18 }),
       h('span', { text: over.length === 1 ? `${over[0].label} is over budget` : `${over.length} budgets are over` }), icon('right', { size: 16 })),
@@ -223,7 +223,7 @@ function throughThePeriod(data, period) {
   const total = isMonth && data.budgets.find(b => b.category === 'total');
   if (total) legend.push(h('span', null, h('i', { class: 'key key-ref' }), `Budget ${rands(total.limit)}`));
   const ticks = length <= 7
-    ? labels.map((label, index) => ({ index, label: label.split(' ')[0] }))
+    ? labels.map((label, index) => ({ index, label: label.split(/\s/)[0] }))
     : [0, Math.round((length - 1) / 2), length - 1].map(index => ({ index, label: formatDay(addDays(from, index), { today: app.today }) }));
 
   return h('section', { class: 'card' },
@@ -322,8 +322,8 @@ function upcoming(list) {
     h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Coming up' }), h('a', { href: '/plan?tab=bills', text: 'All bills' })),
     list.length
       ? h('ul', { class: 'list' }, list.slice(0, 4).map(b => h('li', { class: 'list-row' },
-        h('span', { class: 'emoji', 'aria-hidden': 'true', text: category(b.category).emoji }),
-        h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: b.merchant }),
+        h('span', { class: 'emoji', 'aria-hidden': 'true', text: b.type === 'card' ? '💳' : category(b.category).emoji }),
+        h('span', { class: 'list-main' }, b.type === 'card' ? h('a', { class: 'list-title', href: '/plan?tab=accounts', text: b.merchant }) : h('span', { class: 'list-title', text: b.merchant }),
           h('span', { class: 'list-sub' }, b.overdue
             ? h('span', { class: 'badge badge-danger' }, icon('alert', { size: 13 }), `Overdue since ${formatDay(b.date, { today: app.today })}`)
             : relativeDay(b.date, app.today))),

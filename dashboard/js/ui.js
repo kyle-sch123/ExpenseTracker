@@ -232,7 +232,7 @@ export function wireForm(form, { fields, button, alertBox, submit }) {
   form.addEventListener('submit', event => {
     event.preventDefault();
     replace(alertBox);
-    const bad = fields.filter(f => f && !f.check());
+    const bad = fields.filter(f => f && !f.hidden && !f.check());
     if (bad.length) { bad[0].input.focus(); return; }
     busy(button, async () => {
       try {

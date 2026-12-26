@@ -5,7 +5,8 @@ import { h, icon, replace } from '../dom.js';
 import { api } from '../api.js';
 import { app, categoriesOf, loadProfile } from '../store.js';
 import { money, parseAmount, plural } from '../format.js';
-import { formatDay, monthName } from '../dates.js';
+import { bar } from '../charts.js';
+import { diffDays, formatDay, monthName } from '../dates.js';
 import { link } from '../router.js';
 import { checkbox, confirmDialog, empty, field, formDialog, loadInto, skeletonRows, toast } from '../ui.js';
 
@@ -58,6 +59,11 @@ export function accounts(region, url, openIfAsked) {
         h('h2', { class: 'card-title row' }, h('span', { 'aria-hidden': 'true', text: kind.emoji }), a.name),
         a.isMain ? h('span', { class: 'badge badge-good', text: 'Main account' }) : a.name !== kind.label && h('span', { class: 'muted small', text: kind.label })),
       h('p', { class: `figure num ${!owed && a.current < 0 ? 'is-bad' : ''}`, text: holds(data, a) }),
+      a.creditLimit > 0 && h('div', { class: 'stack-sm' }, bar(-a.current / a.creditLimit, { state: a.free < 0 ? 'over' : a.free < a.creditLimit * 0.1 ? 'near' : null }),
+        h('p', { class: 'small' }, a.free >= 0
+          ? [h('strong', { class: 'num', text: money(a.free) }), h('span', { class: 'muted', text: ` of ${money(a.creditLimit)} left to use` })]
+          : h('span', { class: 'is-bad', text: `${money(-a.free)} over the limit of ${money(a.creditLimit)}` }))),
+      a.statement && statement(a.statement),
       h('ul', { class: 'small muted stack-sm' },
         h('li', null, `${since} ${moved} `, h('a', { href: link('/transactions', { account: a.id }), dataset: { focus: `entries ${a.id}` }, text: 'See the entries' })),
         a.isMain
@@ -66,6 +72,7 @@ export function accounts(region, url, openIfAsked) {
         owed && (a.interest || a.monthly) && h('li', { text: [a.interest && `${a.interest}% interest a year`, a.monthly && `${money(a.monthly)} paid off a month`].filter(Boolean).join(' · ') }),
         owed && a.current < 0 && h('li', { text: payOffText(a) })),
       h('div', { class: 'row' },
+        a.statement?.left > 0 && h('button', { type: 'button', class: 'btn', onclick: () => moveForm(a) }, icon('check', { size: 16 }), 'Mark paid…'),
         h('button', { type: 'button', class: 'btn', text: 'Update balance', dataset: { focus: `balance ${a.id}` }, onclick: () => balanceForm(a) }),
         h('span', { class: 'pair push' },
           h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Change ${a.name}`, onclick: () => accountForm(a) }, icon('edit', { size: 18 })),
@@ -76,6 +83,21 @@ export function accounts(region, url, openIfAsked) {
               work: async () => { data = await api(`/accounts/${a.id}`, { method: 'DELETE' }); },
             }).then(ok => { if (ok) changed(data, `Removed ${a.name}.`); }),
           }, icon('trash', { size: 18 })))));
+  }
+
+  /** What to pay on a credit card, by when, and what goes on the next statement. */
+  function statement({ left, owed, paid, dueOn, closedOn, nextOn, since, isLate }) {
+    const day = ymd => formatDay(ymd, { today: app.today });
+    const days = dueOn ? diffDays(dueOn, app.today) : null;
+    return h('div', { class: 'stack-sm' },
+      h('p', null, left > 0
+        ? [h('strong', { class: 'num', text: money(left) }), dueOn ? ' to pay by ' : ' to pay on the statement of ', day(dueOn || closedOn), ' ',
+          isLate ? h('span', { class: 'badge badge-danger' }, icon('alert', { size: 13 }), 'Overdue')
+            : days !== null && days <= 3 && h('span', { class: 'badge badge-warn', text: days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : `In ${days} days` })]
+        : owed > 0 ? [h('span', { class: 'badge badge-good' }, icon('check', { size: 13 }), 'Paid'), ` The statement of ${day(closedOn)}.`]
+          : 'Nothing to pay on the last statement.'),
+      left > 0 && paid > 0 && h('p', { class: 'small muted', text: `${money(paid)} of ${money(owed)} is paid.` }),
+      nextOn && h('p', { class: 'small muted', text: since > 0 ? `${money(since)} since then is for the next statement, which closes on ${day(nextOn)}.` : `The next statement closes on ${day(nextOn)}.` }));
   }
 
   function payOffText(a) {
@@ -117,6 +139,10 @@ export function accounts(region, url, openIfAsked) {
     const balance = !a && field({ label: 'What it holds today', type: 'money', value: '', required: 'Enter the amount, for example 1500. Type 0 if it is empty.', validate: v => (isOwed() ? positive(v) : amountOk(v)), class: 'wide' });
     const interest = field({ label: 'Interest a year, in %', type: 'money', optional: true, value: a?.interest ?? '', validate: positive, hint: 'For example 11.75.' });
     const monthly = field({ label: 'What you pay off a month', type: 'money', optional: true, value: a?.monthly ?? '', validate: positive, hint: 'Shows when it is paid off.' });
+    const creditLimit = field({ label: 'Credit limit', type: 'money', optional: true, value: a?.creditLimit ?? '', validate: positive, hint: 'Shows how much is left to use.' });
+    const dayField = (label, value, hint) => field({ label, type: 'number', optional: true, value: value ?? '', hint, attrs: { min: 1, max: 31, inputmode: 'numeric' }, validate: v => (/^\d+$/.test(v) && v >= 1 && v <= 31 ? null : 'Use a day from 1 to 31.') });
+    const statementDay = dayField('Statement closes on day', a?.statementDay, '1 to 31. It is on your statement.');
+    const dueDay = dayField('Must be paid by day', a?.dueDay, 'You get a reminder three days before.');
     const isMain = !a?.isMain && checkbox({ label: 'This is my main account', hint: 'What you pay comes out of it, unless another account is named for that way of paying.' });
 
     // Which ways of paying come out of this account. Until someone ticks a box themselves, the kind decides.
@@ -135,6 +161,7 @@ export function accounts(region, url, openIfAsked) {
 
     const adapt = () => {
       interest.hidden = monthly.hidden = !isOwed();
+      creditLimit.hidden = statementDay.hidden = dueDay.hidden = kind.value !== 'card';
       if (balance) balance.querySelector('label').firstChild.textContent = isOwed() ? 'How much is there to pay back today' : 'What it holds today';
       if (!touched) for (const box of boxes) box.input.checked = usual().includes(box.input.value);
     };
@@ -143,12 +170,13 @@ export function accounts(region, url, openIfAsked) {
 
     formDialog({
       title: a ? `Change ${a.name}` : 'Add an account', submitLabel: a ? 'Save changes' : 'Add account',
-      fields: [kind, name, balance, interest, monthly], extra: h('div', { class: 'stack' }, isMain, payments),
+      fields: [kind, name, balance, statementDay, dueDay, creditLimit, interest, monthly], extra: h('div', { class: 'stack' }, isMain, payments),
       submit: async () => {
         const body = {
           kind: kind.value, ...((a || name.value) && { name: name.value }),
           ...(balance && { balance: isOwed() ? -parseAmount(balance.value) : parseAmount(balance.value) }),
           ...(isOwed() && { interest: parseAmount(interest.value), monthly: parseAmount(monthly.value) }),
+          ...(kind.value === 'card' && { creditLimit: parseAmount(creditLimit.value), statementDay: statementDay.value, dueDay: dueDay.value }),
           ...(touched && { payments: boxes.filter(b => b.checked).map(b => b.input.value) }),
           ...(isMain?.checked && { isMain: true }),
         };
@@ -197,22 +225,23 @@ export function accounts(region, url, openIfAsked) {
     });
   }
 
-  function moveForm() {
+  /** @param {Object} [card] - the credit card that was paid off */
+  function moveForm(card) {
     const choices = [...data.accounts.map(x => [x.id, x.name]), ELSEWHERE];
-    const main = data.accounts.find(x => x.isMain) || data.accounts[0];
-    const from = field({ label: 'From', type: 'select', value: main.id, options: choices });
-    const to = field({ label: 'To', type: 'select', value: data.accounts.find(x => x.id !== main.id)?.id || '', options: choices });
-    const amount = field({ label: 'Amount', type: 'money', required: 'Enter how much moved, for example 500.', validate: v => amountOk(v) || (parseAmount(v) <= 0 ? 'Enter an amount above zero.' : null) });
+    const main = data.accounts.find(x => x.isMain) || (card ? null : data.accounts[0]);
+    const from = field({ label: 'From', type: 'select', value: main?.id || '', options: choices });
+    const to = field({ label: 'To', type: 'select', value: (card || data.accounts.find(x => x.id !== main.id))?.id || '', options: choices });
+    const amount = field({ label: 'Amount', type: 'money', value: card?.statement.left ?? '', required: 'Enter how much moved, for example 500.', validate: v => amountOk(v) || (parseAmount(v) <= 0 ? 'Enter an amount above zero.' : null) });
     const date = field({ label: 'Date', type: 'date', value: app.today, required: 'Choose the day it moved.', attrs: { max: app.today } });
     const note = field({ label: 'Note', optional: true, attrs: { maxlength: 200 }, class: 'wide' });
     formDialog({
-      title: 'Move money', submitLabel: 'Move it', fields: [from, to, amount, date, note],
-      intro: h('p', { class: 'muted', text: 'For money that only changes place: to savings, cash from an ATM, paying off the credit card. It does not count as spending.' }),
+      title: card ? `Mark paid: ${card.name}` : 'Move money', submitLabel: card ? 'Log the payment' : 'Move it', fields: [from, to, amount, date, note],
+      intro: h('p', { class: 'muted', text: card ? 'What you bought with the card is in your spending already, so paying it off is not counted again.' : 'For money that only changes place: to savings, cash from an ATM, paying off the credit card. It does not count as spending.' }),
       submit: async () => {
         if (from.value === to.value) { to.setError('Choose two different accounts.'); to.input.focus(); throw new Error('Choose two different accounts.'); }
         const next = await api('/transfers', { method: 'POST', body: { from: from.value || null, to: to.value || null, amount: parseAmount(amount.value), date: date.value, note: note.value || undefined } });
         const name = id => data.accounts.find(x => x.id === id)?.name || 'somewhere else';
-        changed(next, `Moved ${money(parseAmount(amount.value))} from ${name(from.value)} to ${name(to.value)}.`);
+        changed(next, card ? `Logged ${money(parseAmount(amount.value))} paid on ${name(to.value)}.` : `Moved ${money(parseAmount(amount.value))} from ${name(from.value)} to ${name(to.value)}.`);
       },
     });
   }

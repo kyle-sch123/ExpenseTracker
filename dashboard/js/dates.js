@@ -31,7 +31,7 @@ export const shiftMonth = (month, n) => addMonths(`${month}-01`, n).slice(0, 7);
 /** The South African tax year a day falls in: 1 March to the end of February, named after the year it ends. */
 export const taxYearOf = ymd => { const [y, m] = parts(ymd); return m >= 3 ? y + 1 : y; };
 
-/** "26 Dec 2026"; the year is left out when it is this year. */
+/** "26 Dec 2026"; the year is left out when it is this year. The spaces do not break. */
 export function formatDay(ymd, { today, weekday: withWeekday = false } = {}) {
   if (!ymd) return '';
   const [y, m, d] = parts(ymd);
@@ -39,7 +39,7 @@ export function formatDay(ymd, { today, weekday: withWeekday = false } = {}) {
   // The year is left out when there is no doubt: this year, or a date coming up within eleven months.
   const ahead = today ? diffDays(ymd, today) : -1;
   const year = today && (today.slice(0, 4) === String(y) || (ahead > 0 && ahead <= 334)) ? '' : ` ${y}`;
-  return `${name}${d} ${MONTHS[m - 1].slice(0, 3)}${year}`;
+  return `${name}${d} ${MONTHS[m - 1].slice(0, 3)}${year}`.replace(/ /g, '\u00a0'); // a date stays on one line
 }
 
 /** "Today", "Yesterday", "Tomorrow", or "Mon 21 Dec". */
@@ -52,9 +52,8 @@ export function relativeDay(ymd, today) {
 export function dueText(ymd, today) {
   const n = diffDays(ymd, today);
   if (Math.abs(n) <= 1) return relativeDay(ymd, today);
-  // Each half stays whole when the line wraps: no lone "days" on the next line.
-  const whole = text => text.replace(/ /g, '\u00a0');
-  return `${whole(relativeDay(ymd, today))} (${whole(n > 0 ? `in ${n} days` : `${-n} days ago`)})`;
+  // No lone "days" on the next line either.
+  return `${relativeDay(ymd, today)} (${(n > 0 ? `in ${n} days` : `${-n} days ago`).replace(/ /g, '\u00a0')})`;
 }
 
 /** "2026-12" → "December 2026" */
