@@ -49,6 +49,8 @@ function readClaim(text) {
     const m = text.match(pattern);
     if (!m) continue;
     const person = m[who]?.trim() || null;
+    // "Uber 240 acme will pay me back" is a new expense with its own amount, and not somebody's name.
+    if (person && extractAmount(person)) return null;
     if (/^(?:i|we|you|who|nobody)\b|\b(?:not|never|won't|doesn't|didn't|don't)\b/i.test(person || '')) return null;
     const said = amounts.map(i => m[i]).find(Boolean);
     return { person: SOMEONE.test(person || '') ? null : person, ...(said && { amount: extractAmount(said)?.amount }) };
@@ -56,9 +58,12 @@ function readClaim(text) {
   return null;
 }
 
+/** "was for the kids" → "kids": the name in it, without the words around it. */
+export const nameOfPlace = text => text.trim().replace(/^(?:(?:was|is|were|are|goes|went|should\s+be|belongs?)\s+)?(?:(?:for|to|on|in|under|as|a|an|my|the)\s+)*/i, '');
+
 /** Where part of a slip belongs: "was a gift", "for the dogs", "for work". Null when that is no category. */
 export function readPlace(text, custom) {
-  const name = text.trim().replace(/^(?:(?:was|is|were|are|goes|went|should\s+be|belongs?)\s+)?(?:(?:for|to|on|in|under|as|a|an|my|the)\s+)*/i, '');
+  const name = nameOfPlace(text);
   if (WORK.test(name)) return { isBusiness: true };
   const category = matchCategory(name, custom, { exact: true });
   return category ? { category } : null;
@@ -128,7 +133,7 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
     const place = readPlace(m[2], custom);
     const { amount } = extractAmount(m[1]) || {};
     if (place && amount) return { action: 'divide', amount, ...place };
-    if (m[0].match(PART_OF_IT)) return { action: 'unknown-category', name: m[2].replace(/^(?:was|is|were|are)\s+|^(?:for|a|an|the)\s+/gi, '') };
+    if (m[0].match(PART_OF_IT)) return { action: 'unknown-category', name: nameOfPlace(m[2]) };
   }
   if ((m = text.match(MOVE_LINE) || text.match(LINE_WAS))) {
     const place = readPlace(m[2], custom);
@@ -171,7 +176,7 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
     && (replying || !extractAmount(m[1]))) {
     const category = matchCategory(m[1], custom, { exact: true });
     if (category) return patch({ category });
-    if (/^cat|^file|^put/i.test(text)) return { action: 'unknown-category', name: m[1] };
+    if (/^cat|^file|^put/i.test(text)) return { action: 'unknown-category', name: nameOfPlace(m[1]) };
   }
   if ((m = text.match(/^(?:the\s+)?(?:merchant|shop|store|place|name)\s*(is|was|:)?\s*(.+)$/i)) && (m[1] || replying)) return patch({ merchant: shopName(m[2]) });
   if ((m = text.match(/^rename (?:it )?to\s+(.+)$/i))) return patch({ merchant: shopName(m[1]) });
