@@ -11,6 +11,7 @@ import { buildXlsx } from '../utils/xlsx.js';
 import { categoryLabel } from '../config/categories.js';
 import { byTaxUse, needsFullInvoice, taxCategoryLabel } from '../config/tax.js';
 import { buildWhere, byCategory, costOf, totals } from './analytics.js';
+import { nameKey } from './debts.js';
 import { wholeSlip } from './expenses.js';
 import { logbook } from './trips.js';
 import { readFile } from './storage.js';
@@ -62,9 +63,11 @@ const homeVat = e => (e.tax === null ? null : round2(e.tax * (e.fxRate || 1)));
 /** Who pays an entry back, and how much of it. What somebody else's friends owe is not named. */
 function paidBack(user, e) {
   const isOwn = e.userId === user.id;
+  const people = isOwn ? [...Map.groupBy(e.debts.filter(d => d.amount > 0), d => nameKey(d.person)).values()] : [];
+  const isPaid = d => Boolean(d.settledAt);
   return {
     amount: round2(e.paidBack + (isOwn ? e.paidBackHome : 0)),
-    by: isOwn ? [...new Set(e.debts.filter(d => d.amount > 0).map(d => (d.settledAt ? `${d.person} (paid)` : d.person)))].join(', ') : '',
+    by: people.map(debts => `${debts[0].person}${debts.every(isPaid) ? ' (paid)' : debts.some(isPaid) ? ' (partly paid)' : ''}`).join(', '),
   };
 }
 
@@ -130,8 +133,7 @@ function categorySheet(user, entries) {
 }
 
 /** What one person still has to pay back of an entry. */
-const openWith = (e, person) => round2(e.debts
-  .filter(d => !d.settledAt && d.person.toLowerCase() === person.trim().toLowerCase()).reduce((n, d) => n + d.amount, 0));
+const openWith = (e, person) => round2(e.debts.filter(d => !d.settledAt && nameKey(d.person) === nameKey(person)).reduce((n, d) => n + d.amount, 0));
 
 const claimSheet = (user, entries, person) => ({
   name: 'To pay back',
@@ -313,7 +315,10 @@ function taxReport(user, entries, period, book) {
     ],
     remark: `${back(business) ? 'Business expenses are counted in full, also those that somebody paid back, because that money is often income. ' : ''}This keeps records in order. It is not tax advice.`,
     tables: [...uses.map(({ key, label, entries: list }) => ({
-      heading: `${label}: ${money(sum(list, e => e.homeTotal))}${back(list) ? `, of which others pay back ${money(back(list))}` : ''}`,
+      // As on the tax page: what others pay back is no deduction, but a business counts its costs in full.
+      heading: key === 'business'
+        ? `${label}: ${money(sum(list, e => e.homeTotal))}${back(list) ? `, of which others pay back ${money(back(list))}` : ''}`
+        : `${label}: ${money(sum(list, e => e.homeTotal) - back(list))}${back(list) ? `, without the ${money(back(list))} that others pay back` : ''}`,
       columns: [
         { header: 'Date', width: 62 }, { header: 'Paid to', width: 112, lines: 2 }, { header: 'What for', lines: 3 }, { header: 'Slip', width: 28 },
         ...(key === 'business' ? [{ header: 'VAT', width: 62, align: 'right' }] : []), { header: 'Amount', width: 72, align: 'right' },
@@ -335,7 +340,7 @@ function claimReport(user, entries, period, person) {
   const money = n => formatMoney(n, user.currency);
   const slips = entries.filter(e => e.imageUrl).length;
   return {
-    title: `Expenses to pay back: ${entries[0].debts.find(d => d.person.toLowerCase() === person.trim().toLowerCase()).person}`, period,
+    title: `Expenses to pay back: ${entries[0].debts.find(d => nameKey(d.person) === nameKey(person)).person}`, period,
     facts: [['To pay back', money(entries.reduce((n, e) => n + openWith(e, person), 0))], ['Expenses', String(entries.length)], ['With a slip', String(slips)]],
     tables: [{
       heading: 'Expenses',

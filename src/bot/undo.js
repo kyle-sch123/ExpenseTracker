@@ -89,9 +89,8 @@ const REVERSE = {
     const [card] = await withCards((await listAccounts(ctx.user)).filter(a => a.id === id), ctx.today);
     return `↩️ Back as it was.\n${[accountLine(card, ctx.user.currency), ...cardLines(card, ctx)].join('\n   ')}`;
   },
-  async transfer(ctx, { id, bills = [] }) {
+  async transfer(ctx, { id }) {
     const { amount } = await deleteTransfer(ctx.user, id);
-    await reverseBills(ctx.user, bills);
     return `↩️ Taken back: ${formatMoney(amount, ctx.user.currency)} did not move.`;
   },
   async debt(ctx, { id, transfer }) {
@@ -99,9 +98,8 @@ const REVERSE = {
     await dropTransfer(ctx.user, transfer);
     return '↩️ Taken off the list.';
   },
-  async settle(ctx, { person, ids, added, transfer }) {
-    await reopenDebts(ctx.user, ids);
-    if (added) await deleteDebt(ctx.user, added);
+  async settle(ctx, { person, undo, transfer }) {
+    await reopenDebts(ctx.user, undo);
     await dropTransfer(ctx.user, transfer);
     return `↩️ Open again with ${person}. Send *owed* to see the list.`;
   },

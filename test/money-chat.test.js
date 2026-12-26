@@ -121,12 +121,42 @@ test('paying off a credit card or a loan is not spending', async () => {
 test('a card that is also a bill gets its reminder moved on, a loan that is a bill is spending', async () => {
   await talk(
     ['balance 10000'], ['balance credit card 3500'], ['bill credit card 2000 monthly', '*Credit Card*: R 2,000.00 monthly'],
-    ['paid credit card 2000', 'from Bank account to Credit card', 'That settles your Credit Card bill for now'],
+    ['paid credit card 2000', 'from Bank account to Credit card', 'Counts as your Credit Card bill. Next one'],
     ['undo', 'R 2,000.00 did not move'], ['bills', 'due today'],
     ['i owe 90000 on my car loan'], ['bill car loan 2500 monthly'],
     ['paid car loan', '✅ *Car Loan*: *R 2,500.00*'],
   );
   assert.equal(await spent(), 2500);
+});
+
+test('a part of the credit card bill is a part, wherever it was paid', async () => {
+  await talk(
+    ['balance 10000'], ['balance credit card 5000'], ['bill credit card 3000 monthly on the 28th'],
+    ['paid credit card 100', 'R 100.00 of your Credit Card bill so far, *R 2,900.00* to go'], ['bills', 'R 2,900.00 still to pay'],
+  );
+  const { transfers } = await get('/accounts');
+  assert.equal((await app.api(user, 'DELETE', `/transfers/${transfers[0].id}`)).status, 200);
+  const [bill] = (await get('/bills')).bills;
+  assert.deepEqual([bill.paidSoFar, bill.toPay], [0, 3000], 'also when it is deleted on the dashboard');
+});
+
+test('a loan that is on the list of bills gets smaller with each payment', async () => {
+  await talk(
+    ['balance 10000'], ['i owe 100000 on my car loan'], ['bill car loan 3500 monthly'],
+    ['paid car loan 3500', 'Counts as your Car Loan bill', '*Bank account*: R 6,500.00', '*Car loan*: R 96,500.00 owed'],
+    ['it was 3600', '*Bank account*: R 6,400.00', '*Car loan*: R 96,400.00 owed'],
+    ['undo', 'Changed back'], ['undo', 'Remove this one?'], ['[Remove]', 'Removed'],
+  );
+  assert.deepEqual([await balances(), await spent()], [{ 'Bank account': 10000, 'Car loan': -100000 }, 0]);
+});
+
+test('instalments: more or less than one, and what is left', async () => {
+  await talk(
+    ['school fees 18000 in 10 payments', 'R 18,000.00 in 10 payments'],
+    ['paid school fees 2500', 'Counts as your School Fees bill', 'R 15,500.00 is left to pay, in 9 payments'],
+    ['bills', '9 payments left'],
+    ['paid school fees 16000', 'last payment', 'R 500.00 more than was left to pay'],
+  );
 });
 
 test('with several accounts they can say which one', async () => {
@@ -182,6 +212,46 @@ test('what someone else pays back does not count as spent', async () => {
     ['Medical aid paid 250', 'Still open with Medical Aid: R 350.00'],
   );
   assert.equal(await spent(), 200);
+});
+
+test('a part of a claim that is paid, and what that leaves', async () => {
+  await talk(
+    ['doctor 800 claim from Discovery'], ['Discovery paid 600', 'Still open with Discovery: R 200.00'],
+    ['claims', 'Still to be paid back: R 200.00', '*Discovery*: R 200.00 for 1 expense'],
+    ['owed', 'Discovery* owes you R 200.00'],
+    ['Discovery paid 50', 'Still open with Discovery: R 150.00'], ['undo', 'Open again with Discovery'],
+    ['claims', '*Discovery*: R 200.00 for 1 expense'],
+    ['Discovery paid', 'All settled with Discovery (R 200.00)'], ['claims', 'Nothing to claim back'],
+  );
+  assert.equal(await spent(), 0);
+  const [{ id }] = (await get('/receipts')).entries;
+  await app.api(user, 'DELETE', `/receipts/${id}`);
+  await talk(['owed', 'Nobody owes anybody']);
+});
+
+test('someone who pays more than was open', async () => {
+  await talk(
+    ['balance 10000'], ['acme owes me 2450'],
+    ['acme paid me back 3000', 'All settled with Acme (R 2,450.00)', '*R 550.00 more* than was open', '*Bank account*: R 13,000.00'],
+    ['[I owe it back]', 'You owe Acme *R 550.00*'],
+    ['paid acme back 600', 'All settled with Acme (R 550.00)', '*R 50.00 more*', '*Bank account*: R 12,400.00'],
+    ['[Count as spent]', '*Acme*: *R 50.00*'],
+  );
+  assert.deepEqual([await balances(), await spent()], [{ 'Bank account': 12400 }, 50]);
+  await talk(['sam owes me 100'], ['sam paid 130', '*R 30.00 more*'], ['[Money received]', '💰 *Sam*: *R 30.00*']);
+  assert.equal((await balances())['Bank account'], 12530, 'it went into the account with the rest');
+});
+
+test('money that comes back while nothing is open', async () => {
+  await talk(
+    ['medical aid paid 600 back', '💰 *Medical Aid*: *R 600.00*', 'nothing open with Medical Aid'],
+    ['boet paid me back 100', '💰 *Boet*: *R 100.00*'], ['sam paid back 300 for lunch', '💰 *Sam*: *R 300.00*', 'lunch'],
+    ['Acme paid me 5000', '💰 *Acme*: *R 5,000.00*'], ['sars paid me back 3400', '💰 *SARS*: *R 3,400.00*'],
+    ['checkers paid 60 back', '*Checkers*: *-R 60.00*'], ['takealot reimbursed me 250', '*Takealot*: *-R 250.00*'],
+  );
+  assert.equal(await spent(), -310);
+  // One person, whatever way they are called.
+  await talk(['lent my boet 200', 'My boet owes you'], ['boet paid me back 100', 'Still open with My boet: R 100.00'], ['boet paid me back 100', 'All settled']);
 });
 
 test('an expense is claimed, changed and taken back afterwards', async () => {

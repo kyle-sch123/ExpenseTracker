@@ -121,7 +121,6 @@ function budgets(url) {
 
 // ── Bills ────────────────────────────────────────────────────────────────────
 
-const toPay = b => Math.round((b.amount - b.paidSoFar) * 100) / 100;
 const readRhythm = key => { const [frequency, interval] = key.split(' '); return { frequency, interval: Number(interval) }; };
 const ONCE = { frequency: 'monthly', interval: 1, remaining: 1 };
 
@@ -182,13 +181,13 @@ function bills(url) {
           h('span', { class: 'list-sub' }, isDone ? (b.lastPaidAt ? `Paid ${formatDay(b.lastPaidAt, { today: app.today })}` : 'Not needed any more') : !b.active ? 'Paused' : b.overdue
             ? h('span', { class: 'badge badge-danger' }, icon('alert', { size: 13 }), `Overdue since ${formatDay(b.nextDue, { today: app.today })}`)
             : `${rhythm(b)} · ${once ? '' : 'next '}${formatDay(b.nextDue, { today: app.today })}`),
-          b.active && b.paidSoFar > 0 && h('span', { class: 'list-sub' }, h('span', { class: 'num', text: `${money(b.paidSoFar, b.currency)} paid` }), ', ', h('span', { class: 'num', text: `${money(toPay(b), b.currency)} to go` }))),
+          b.active && b.paidSoFar > 0 && h('span', { class: 'list-sub' }, h('span', { class: 'num', text: `${money(b.paidSoFar, b.currency)} paid` }), ', ', h('span', { class: 'num', text: `${money(b.toPay, b.currency)} to go` }))),
         h('span', { class: 'list-end' }, h('span', { class: `num ${b.type === 'income' ? 'is-in' : ''}`, text: `${b.type === 'income' ? '+' : ''}${money(b.amount, b.currency)}` }),
           aboutHome(b), b.perMonth > 0 && !isDone && (b.frequency !== 'monthly' || b.interval > 1) && h('span', { class: 'small muted num', text: `${money(b.perMonth)} a month` })),
         h('span', { class: 'chev' }, icon('down', { size: 16 }))),
       h('div', { class: 'bill-body stack-sm' },
         h('p', { class: 'small muted', text: [b.type === 'income' ? 'Money you receive' : category(b.category).label, b.paymentMethod, b.lastPaidAt && `last ${b.type === 'income' ? 'received' : 'paid'} ${formatDay(b.lastPaidAt, { today: app.today })}`,
-          b.remaining > 0 && !once && `${plural(b.remaining, 'payment')} left`, b.autoLog && 'logged by itself on the due date'].filter(Boolean).join(' · ') }),
+          b.remaining > 0 && !once && `${plural(b.remaining, 'payment')} left${b.planLeft ? `, ${money(b.planLeft, b.currency)} in all` : ''}`, b.autoLog && 'logged by itself on the due date'].filter(Boolean).join(' · ') }),
         h('div', { class: 'row' }, actions,
           !isDone && h('button', { type: 'button', class: 'btn', onclick: () => billForm(b) }, icon('edit', { size: 16 }), 'Change'),
           h('button', {
@@ -200,7 +199,7 @@ function bills(url) {
   }
 
   function payForm(b) {
-    const open = toPay(b);
+    const open = b.toPay;
     const amount = amountField('Amount', open, { hint: b.paidSoFar > 0 ? `${money(b.paidSoFar, b.currency)} of ${money(b.amount, b.currency)} is paid already.` : 'Change it if this one was different.' });
     const date = field({ label: 'Date', type: 'date', value: app.today, required: 'Choose the day it was paid.', attrs: { max: app.today } });
     // Asked only when it is less than expected. Much less is most likely a part.
@@ -382,7 +381,7 @@ function owed(url) {
       title: `Settle part with ${p.person}`, submitLabel: 'Record payment', size: 'small', fields: [amount],
       submit: async () => {
         const r = await api('/debts/settle', { method: 'POST', body: { person: p.person, amount: parseAmount(amount.value) } });
-        toast(r.left > 0 ? `Recorded ${money(r.settled)}. ${money(r.left)} is still open with ${r.person}.` : `All settled with ${r.person}.`);
+        toast(r.left > 0 ? `Recorded ${money(r.settled)}. ${money(r.left)} is still open with ${r.person}.` : `All settled with ${r.person}.${r.over ? ` ${money(r.over)} more than was open.` : ''}`);
         reload();
       },
     });

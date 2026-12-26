@@ -165,6 +165,49 @@ test('a settled claim survives dividing, joining and a corrected amount', async 
   assert.match(await refused('POST', `/receipts/${entry.id}/split`, { people: ['Pete'] }), /already pays back all/);
 });
 
+test('a claim that is paid in parts says what is left, everywhere', async () => {
+  const entry = await add({ merchant: 'Dr Visit', category: 'health', amount: 800, claimFrom: 'Discovery' });
+  const part = await call('POST', '/debts/settle', { person: 'discovery', amount: 600 });
+  assert.deepEqual(part, { person: 'Discovery', settled: 600, left: 200, over: 0 });
+  const [person] = (await call('GET', '/debts')).people;
+  assert.deepEqual([person.amount, person.claims, person.entries.map(e => e.amount)], [200, 1, [200]]);
+  assert.deepEqual([(await spent()).spent, (await call('GET', `/receipts/${entry.id}`)).getBack], [0, 800]);
+  const csv = (await download({ format: 'csv', owedBy: 'Discovery', from: day(-30), to: day(0) })).buffer.toString();
+  assert.match(csv, /Dr Visit.*,200(\.00)?\r?\n/);
+
+  // A corrected amount: what they paid already stays paid.
+  await call('PATCH', `/receipts/${entry.id}`, { total: 1000 });
+  assert.equal((await call('GET', '/debts')).people[0].amount, 400);
+  await call('PATCH', `/receipts/${entry.id}`, { total: 500 });
+  assert.deepEqual((await call('GET', '/debts')).people, []);
+  await call('DELETE', `/receipts/${entry.id}`);
+  assert.deepEqual((await call('GET', '/debts')).people, [], 'and nobody owes them anything for it');
+});
+
+test('a part payment settles the oldest first', async () => {
+  for (const amount of [100, 200, 300]) await add({ amount, claimFrom: 'Acme' });
+  assert.equal((await call('POST', '/debts/settle', { person: 'Acme', amount: 150 })).left, 450);
+  assert.deepEqual((await call('GET', '/debts')).people[0].entries.map(e => e.amount), [300, 150]);
+  assert.equal((await call('POST', '/debts/settle', { person: 'Acme', amount: 500 })).over, 50);
+  assert.deepEqual([(await call('GET', '/debts')).people, (await spent()).spent], [[], 0]);
+});
+
+test('nobody pays back what turned out to be a refund', async () => {
+  const entry = await add({ merchant: 'FlySafair', category: 'travel', amount: 3000, claimFrom: 'Acme' });
+  await call('PATCH', `/receipts/${entry.id}`, { total: -3000 });
+  assert.deepEqual([(await call('GET', '/debts')).people, (await spent()).spent], [[], -3000]);
+  assert.deepEqual((await call('GET', '/receipts?owedBy=any')).entries, []);
+});
+
+test('what a business spent is one figure, whoever pays it back', async () => {
+  await add({ merchant: 'Lunch with a client', category: 'eating-out', amount: 1150, tax: 150, isBusiness: true, claimFrom: 'Acme' });
+  await add({ merchant: 'Paper', category: 'shopping', amount: 230, tax: 30, isBusiness: true });
+  const [{ totals }, { business }] = [await call('GET', '/overview'), await call('GET', '/tax')];
+  assert.deepEqual([totals.business, totals.businessVat], [1380, 180]);
+  assert.deepEqual([business.total, business.vat, business.paidBack], [1380, 180, 1150]);
+  assert.equal(totals.spent, 230, 'it does not count as their own spending');
+});
+
 test('tax: only what the medical aid leaves counts, a business cost stays whole', async () => {
   await add({ merchant: 'Dr Naidoo', category: 'health', taxCategory: 'medical', claimFrom: 'Discovery', claimAmount: 800 });
   await add({ merchant: 'FlySafair', category: 'travel', amount: 1200, isBusiness: true, claimFrom: 'Acme' });

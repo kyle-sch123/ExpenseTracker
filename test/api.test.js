@@ -371,7 +371,7 @@ test('the PDF for tax lists each kind of deduction, with its proof', async () =>
   const text = texts.join(' | ');
   assert.match(text, /^Records for tax \| /);
   assert.match(text, /Business expense: R 1,150\.00 \|/);
-  assert.match(text, /Medical \(out of pocket\): R 640\.00, of which others pay back R 480\.00/);
+  assert.match(text, /Medical \(out of pocket\): R 160\.00, without the R 480\.00 that others pay back/);
   assert.match(text, /Other deductions \|.*R 160\.00.*Work travel.*40 km.*With a slip.*0 of 2/);
   assert.match(text, /Business travel: 40 km/);
   assert.doesNotMatch(text, /Woolworths/);

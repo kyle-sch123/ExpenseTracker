@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { heard, startApp } from './helpers/app.js';
 
 const app = await startApp();
-const { matchBill, monthlyCost, planPayment, rhythm, shiftDue, takeBack } = await import('../src/services/recurring.js');
+const { dueBetween, matchBill, monthlyCost, planPayment, rhythm, shiftDue, takeBack } = await import('../src/services/recurring.js');
 
 const day = ymd => new Date(`${ymd}T00:00:00Z`);
 const ymd = date => date && new Date(date).toISOString().slice(0, 10);
@@ -57,6 +57,39 @@ for (const [what, bill, total, date, expected, said] of PAYMENTS) {
   });
 }
 
+// A television of R 1,000 in three payments: 333.33, 333.33 and then what is left.
+const TV = { merchant: 'Tv', category: 'shopping', amount: 333.33, planLeft: 1000, remaining: 3, createdAt: day('2026-12-26') };
+const LAST = { planLeft: 333.34, remaining: 1, lastPaidAt: day('2027-02-01'), nextDue: day('2027-03-01') };
+const PLANS = [
+  ['an instalment', {}, 333.33, '2027-01-01', { planLeft: 666.67, remaining: 2, nextDue: '2027-02-01', amount: 333.33, finished: false, tooMuch: 0 }],
+  ['the last one is what is left', LAST, 333.34, '2027-03-01', { planLeft: 0, remaining: 0, active: false, finished: true, tooMuch: 0 }],
+  ['a cent less than what is left', LAST, 333.33, '2027-03-01', { planLeft: 0, remaining: 0, active: false, finished: true }],
+  ['the last one weeks early', LAST, 333.33, '2027-02-01', { remaining: 0, active: false, finished: true }],
+  ['two at once', {}, 666.66, '2027-01-01', { planLeft: 333.34, remaining: 1, nextDue: '2027-03-01' }],
+  ['a bit more: the last one gets smaller', {}, 400, '2027-01-01', { planLeft: 600, remaining: 2, nextDue: '2027-02-01', amount: 333.33 }],
+  ['a part', {}, 100, '2027-01-01', { planLeft: 900, paidSoFar: 100, remaining: 3, nextDue: '2027-01-01', part: { paid: 100, toGo: 233.33 } }],
+  ['the rest of a part', { planLeft: 900, paidSoFar: 100 }, 233.33, '2027-01-10', { planLeft: 666.67, paidSoFar: 0, remaining: 2, nextDue: '2027-02-01' }],
+  ['less, and they say that is it', {}, 300, '2027-01-01', { planLeft: 700, paidSoFar: 0, remaining: 2, nextDue: '2027-02-01' }, { isPart: false }],
+  ['all of it', {}, 1000, '2027-01-01', { planLeft: 0, remaining: 0, active: false, finished: true, tooMuch: 0 }],
+  ['more than all of it', {}, 1100, '2027-01-01', { planLeft: 0, remaining: 0, finished: true, tooMuch: 100 }],
+  ['a refund', {}, -333.33, '2027-01-01', { planLeft: 1000, remaining: 3, nextDue: '2027-01-01' }],
+  ['something of long before the plan', {}, 333.33, '2026-08-01', { planLeft: 1000, remaining: 3, nextDue: '2027-01-01' }],
+];
+
+for (const [what, bill, total, date, expected, said] of PLANS) {
+  test(`a plan with a fixed price: ${what}`, () => {
+    const after = pay({ ...TV, ...bill }, total, date, said);
+    for (const [key, value] of Object.entries(expected)) assert.deepEqual(key === 'nextDue' ? ymd(after[key]) : after[key], value, key);
+  });
+}
+
+test('what is still due of a plan adds up to its price', () => {
+  const due = bill => dueBetween([{ ...RENT, ...TV, homeAmount: 333.33, ...bill }], '2027-01-01', '2028-01-01').map(d => [d.date, d.amount]);
+  assert.deepEqual(due({}), [['2027-01-01', 333.33], ['2027-02-01', 333.33], ['2027-03-01', 333.34]]);
+  assert.deepEqual(due({ planLeft: 600, remaining: 2, nextDue: day('2027-02-01') }), [['2027-02-01', 333.33], ['2027-03-01', 266.67]]);
+  assert.deepEqual(due({ planLeft: 900, paidSoFar: 100 }), [['2027-01-01', 233.33], ['2027-02-01', 333.33], ['2027-03-01', 333.34]]);
+});
+
 test('a payment in another currency pays the bill without changing its price', () => {
   const { bill } = planPayment({ ...RENT, amount: 10, currency: 'USD' }, { total: 185, currency: 'ZAR', ymd: '2027-01-01' });
   assert.deepEqual([ymd(bill.nextDue), bill.amount, bill.keepsPrice, bill.priceChange], ['2027-02-01', 10, false, null]);
@@ -71,6 +104,8 @@ test('payments taken back in reverse leave a bill as it was', () => {
       ...RENT, frequency: pick(['weekly', 'monthly', 'yearly']), interval: pick([1, 1, 2, 3]), remaining: pick([null, null, 1, 2, 6]),
       lastPaidAt: pick([null, day('2026-12-02')]), paidSoFar: pick([0, 0, 2500]),
     };
+    // Some are paid off: then all that was paid comes off one price.
+    start.planLeft = start.remaining > 1 && pick([true, false]) ? 8000 * start.remaining - start.paidSoFar + pick([0, 0.01, 1500]) : null;
     let bill = { ...start };
     let date = new Date('2026-12-20T00:00:00Z');
     const records = [];

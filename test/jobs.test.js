@@ -92,6 +92,15 @@ test('a reminder that waited says only what is still to be paid', async () => {
   assert.deepEqual([rest.length, reminder.buttons[0].title], [0, '✅ Paid']);
 });
 
+test('a reminder that waited knows what was paid of the bill since', async () => {
+  await quiet();
+  await bill({ merchant: 'Gym', amount: 650 });
+  await runAt(at('08:00'), { wrote: false });
+  await app.api(user, 'POST', `/bills/${(await app.prisma.recurring.findFirst()).id}/pay`, { amount: 300, isPart: true });
+  const [, reminder] = await app.say(user, 'coffee 45');
+  assert.match(reminder.text, /\*Gym is due on Tue 5 Jan\*\nR 350\.00 still to pay/);
+});
+
 test('a reminder that waited is dropped once the bill is paid', async () => {
   await quiet();
   await bill();

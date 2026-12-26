@@ -141,12 +141,14 @@ export function billNote(bill, today) {
   const next = `Next one: ${formatDay(bill.nextDue, { today })}.`;
   if (bill.part) return `🔁 ${money(bill.part.paid)} of your ${name} so far, *${money(bill.part.toGo)}* to go.`;
   if (bill.isExtra) return `🔁 Your ${name} was already logged for this time, so this one is extra. ${next}`;
-  const { priceChange, missed } = bill;
+  const { priceChange, missed, planLeft, tooMuch } = bill;
   return [
     bill.wasOnce ? `✅ ${bill.merchant} is off your list.` : bill.finished ? `🎉 That was the last payment for ${bill.merchant}.` : `🔁 Counts as your ${name}${missed ? ` of ${formatDay(bill.paidFor, { today })}` : ''}. ${next}`,
     missed > 0 && `⚠️ ${missed === 1 ? 'The one before that was' : `The ${missed} before that were`} never logged.`,
     priceChange && `${priceChange.to > priceChange.from ? '📈' : '📉'} It went from ${money(priceChange.from)} to ${money(priceChange.to)}.`,
     bill.keepsPrice && !bill.finished && `I keep expecting ${money(bill.amount)} the next time.`,
+    planLeft > 0 && `${money(planLeft)} is left to pay, in ${plural(bill.remaining, 'payment')}.`,
+    tooMuch > 0 && `That is ${money(tooMuch)} more than was left to pay.`,
   ].filter(Boolean).join('\n');
 }
 

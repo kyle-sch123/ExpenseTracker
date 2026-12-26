@@ -45,6 +45,9 @@ export async function accountNote(user, ids, day, { inFull = false } = {}) {
   return [...about, isOld && '_That was before you gave me the balance, so it stays the same._'].filter(Boolean).join('\n');
 }
 
+/** The accounts whose balance an entry changes: where it was paid from, and the loan it pays off. */
+const movesOf = ({ accountId, loanId }) => [accountId, loanId];
+
 // ── Saving ───────────────────────────────────────────────────────────────────
 
 /** Ask what an amount was for when someone sends only a number. */
@@ -58,8 +61,9 @@ export async function askWhatFor(ctx, entry) {
 /**
  * Save what someone typed or said.
  * @param {Object[]} entries - from parseQuickAdd() or Gemini
+ * @param {{ source?: string, people?: string[], note?: string }} [options] - `people` to split it with; `note` to say with it
  */
-export async function saveEntries(ctx, entries, { source = 'text', people = null } = {}) {
+export async function saveEntries(ctx, entries, { source = 'text', people = null, note = null } = {}) {
   const { user, today, custom } = ctx;
 
   // "netflix 199 monthly" sets up a bill; it does not say it was paid today.
@@ -86,7 +90,7 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
   for (const { bill, ...e } of single) results.push(await createEntry(user, e, { source, batchId, today, bill }));
   const saved = results.map(r => r.entry);
   const claimed = single.length === 1 && single[0].claimFrom && saved[0].type === 'expense' ? claimNote({ person: single[0].claimFrom, amount: saved[0].paidBack }, saved[0], user) : null;
-  const notes = [claimed, ...results.map(r => billNote(r.bill, today)), ...new Set(results.flatMap(r => r.alerts)), ...billNotes];
+  const notes = [note, claimed, ...results.map(r => billNote(r.bill, today)), ...new Set(results.flatMap(r => r.alerts)), ...billNotes];
 
   if (people?.length && saved.length === 1) notes.unshift(await splitNote(ctx, saved[0], people));
   let card = saved.length === 1 ? entryCard(claimed ? { ...saved[0], paidBack: 0 } : saved[0], { user, today, custom }) : batchCard(saved, { user, today, custom });
@@ -95,7 +99,7 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
     saved[0] = entry;
     card = dividedCard(entry, parts, { custom, today });
   }
-  notes.push(await accountNote(user, saved.map(e => e.accountId), saved.map(e => toYmd(e.date)).sort().at(-1)));
+  notes.push(await accountNote(user, saved.flatMap(movesOf), saved.map(e => toYmd(e.date)).sort().at(-1)));
   const id = saved.length === 1
     ? await ctx.reply(paragraphs(card, notes), entryButtons(saved[0], { isPart: Boolean(results[0].bill?.part) }))
     : await ctx.reply(paragraphs(card, notes), [
@@ -157,7 +161,7 @@ export async function saveBill(ctx, entry) {
   const bill = await createRecurring(user, {
     type: entry.type || 'expense', merchant: billName(entry), amount: Math.abs(entry.amount), currency: entry.currency || user.currency,
     ...(entry.category && { category: entry.category }), paymentMethod: entry.paymentMethod,
-    frequency: recurring.frequency, interval: recurring.interval || 1, remaining: recurring.remaining ?? null,
+    frequency: recurring.frequency, interval: recurring.interval || 1, remaining: recurring.remaining ?? null, total: recurring.total,
     ...(nextDue && { nextDue }), ...(recurring.day && { anchorDay: recurring.day }),
   }, { isNew: single });
   const price = b => `${formatMoney(b.amount, b.currency)} ${rhythm(b)}`;
@@ -204,7 +208,7 @@ export async function replyWithSlip(ctx, result, extraIds = []) {
     const amount = formatMoney(strays.reduce((n, p) => n + p.amount, 0), entry.currency);
     buttons[1] = { id: `divide:${entry.id}`, title: amount.length > 11 ? '➗ Move it' : `➗ Move ${amount}` }; // at most 20 characters
   }
-  notes.push(await accountNote(user, [entry.accountId], toYmd(entry.date)));
+  notes.push(await accountNote(user, movesOf(entry), toYmd(entry.date)));
   const id = await ctx.reply(paragraphs(card, warning, notes), buttons);
   await ctx.remember([id, ctx.messageId, ...extraIds], [entry]);
   await ctx.done('entries', { batchId: entry.batchId, messageId: id });
@@ -416,8 +420,8 @@ async function applyPatch(ctx, id, patch, { learn } = {}) {
     return ctx.remember(await ctx.reply(entryCard(entry, { user, today, custom, title: '👍 *It says that already*' }), entryButtons(entry).slice(1)), [entry]);
   }
   const lesson = learned && `🧠 From now on I file ${learned.merchant} under ${categoryLabel(learned.category)}.`;
-  const balances = before.accountId !== entry.accountId || before.homeTotal !== entry.homeTotal
-    ? await accountNote(user, [before.accountId, entry.accountId], toYmd(entry.date)) : null;
+  const balances = ['accountId', 'loanId', 'homeTotal'].some(key => before[key] !== entry[key])
+    ? await accountNote(user, [before, entry].flatMap(movesOf), toYmd(entry.date)) : null;
   const split = shares && `🤝 ${owes(shares.names)} you *${formatMoney(shares.share, user.currency)}* now.`;
   const sentId = await ctx.reply(
     paragraphs(entryCard(entry, { user, today, custom, title: '✏️ *Updated*' }), lesson, billNote(bill, today), split, alerts, balances),

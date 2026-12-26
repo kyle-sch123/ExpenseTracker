@@ -3,11 +3,12 @@
 
 import prisma from '../db.js';
 import { matchCategory } from '../config/categories.js';
+import { findMerchant } from '../config/merchants.js';
 import { extractAmount, parseQuickAdd } from './quickAdd.js';
 import { formatDay } from '../utils/dates.js';
 import { round2 } from '../utils/money.js';
 import { setSession } from '../services/conversationState.js';
-import { addDebt, openDebts, settleDebt } from '../services/debts.js';
+import { addDebt, nameKey, openDebts, settleDebt } from '../services/debts.js';
 import { accountNote, saveEntries } from './entries.js';
 import { clean, money, plural } from './messages.js';
 
@@ -47,7 +48,7 @@ async function debt(ctx, person, text, { sign, moves = false }) {
   const note = clean(amount.rest).replace(/^for\s+/i, '');
   const { transfer, ...created } = await addDebt(ctx.user, { person, amount: sign * amount.amount, note, moved: moves });
   await ctx.done('debt', { id: created.id, transfer: transfer?.id });
-  const total = (await openDebts(ctx.user)).find(p => p.person.toLowerCase() === created.person.toLowerCase())?.amount || 0;
+  const total = (await openDebts(ctx.user)).find(p => nameKey(p.person) === nameKey(created.person))?.amount || 0;
   const balances = await accountNote(ctx.user, [transfer?.fromId, transfer?.toId]);
   return ctx.reply(`🤝 Noted${note ? `: ${note}` : ''}. ${total > 0 ? `${created.person} owes you *${money(ctx, total)}*.` : total < 0 ? `You owe ${created.person} *${money(ctx, -total)}*.` : `You and ${created.person} are even.`}${balances ? `\n\n${balances}` : ''}`);
 }
@@ -61,15 +62,29 @@ async function settle(ctx, person, text = '', direction = 0) {
   if (direction && /\bfor\b/i.test(text)) return false;
   // "gave Lerato her 300": the last word is not part of the name.
   const name = clean(person).replace(/\s+(?:his|her|their|the|my|back)$/i, '');
-  const open = (await openDebts(ctx.user)).find(p => p.person.toLowerCase() === name.replace(/^(?:my|the|our)\s+/i, '').toLowerCase() || p.person.toLowerCase() === name.toLowerCase());
+  const open = (await openDebts(ctx.user)).find(p => nameKey(p.person) === nameKey(name));
   if (!open || (direction && Math.sign(open.amount) !== direction)) return false;
-  const result = await settleDebt(ctx.user, open.person, extractAmount(text)?.amount);
-  await ctx.done('settle', { person: result.person, ids: result.ids, added: result.added, transfer: result.transfer?.id });
-  const balances = await accountNote(ctx.user, [result.transfer?.fromId, result.transfer?.toId]);
+  const { person: who, settled, left, over, undo, transfer } = await settleDebt(ctx.user, open.person, extractAmount(text)?.amount);
+  await ctx.done('settle', { person: who, undo, transfer: transfer?.id });
+  const balances = await accountNote(ctx.user, [transfer?.fromId, transfer?.toId]);
+  const theyPaid = open.amount > 0;
   return ctx.reply([
-    result.left ? `✅ Noted ${money(ctx, result.settled)}. Still open with ${result.person}: ${money(ctx, result.left)}.` : `✅ All settled with ${result.person} (${money(ctx, result.settled)}).`,
+    left ? `✅ Noted ${money(ctx, settled)}. Still open with ${who}: ${money(ctx, left)}.` : `✅ All settled with ${who} (${money(ctx, settled)}).`,
+    over && `That is *${money(ctx, over)} more* than was open. What is it?`,
     balances,
-  ].filter(Boolean).join('\n\n'));
+  ].filter(Boolean).join('\n\n'), over ? [
+    { id: `cmd:${theyPaid ? `i owe ${who}` : `${who} owes me`} ${over}`, title: theyPaid ? '🤝 I owe it back' : '🤝 They owe it back' },
+    { id: `count:${theyPaid ? 'in' : 'out'}:${over}:${who}`, title: theyPaid ? '💰 Money received' : '💸 Count as spent' },
+  ] : undefined);
+}
+
+/** "The medical aid paid 600 back", while nothing is open with them. */
+async function paidBack(ctx, person, text) {
+  // A shop that pays back is a refund.
+  if (NOT_A_PERSON.test(person) || findMerchant(person, { isName: true })) return false;
+  const [entry, ...more] = parseQuickAdd(`received from ${person} ${text}`, ctx) || [];
+  if (entry?.type !== 'income' || !entry.merchant || more.length) return false;
+  return saveEntries(ctx, [entry], { note: `I had nothing open with ${entry.merchant}, so it counts as money received.` });
 }
 
 /** "Sam paid for lunch 150" could be read two ways, so it shows how to say it. */
@@ -130,6 +145,7 @@ export const PEOPLE_COMMANDS = [
   people(`(?:settle|settled)(?:\\s+(?:up\\s+)?(?:with\\s+)?)${PERSON}(?:\\s+(.*\\d.*))?`, async (ctx, m) => (await settle(ctx, m[1], m[2])) || ctx.reply(`There is nothing open with ${m[1]}. Send *owed* to see the list.`)),
   people(`${PERSON}\\s+paid\\s+for\\s+(.*\\d.*)`, (ctx, m) => paidForMe(ctx, m[1], m[2])),
   people(`${PERSON}\\s+(?:has\\s+)?(?:paid|repaid|returned|gave|sent|refunded|reimbursed)(?:\\s+(?:me|it|this))?(?:\\s+back)?(?:\\s+the)?(?:\\s+(.*\\d.*?))?(?:\\s+back)?`, (ctx, m) => settle(ctx, m[1], m[2], 1)),
+  people(`${PERSON}\\s+(?:has\\s+)?(?:(?:repaid|reimbursed)(?:\\s+me)?|paid(?:\\s+me)?\\s+back|paid(?=.*\\sback$))\\s+(.*\\d.*?)(?:\\s+back)?`, (ctx, m) => paidBack(ctx, m[1], m[2])),
   people(`(?:i\\s+)?got\\s+(?:my\\s+|the\\s+)?(.*\\d.*?)\\s+back\\s+from\\s+${PERSON}`, (ctx, m) => settle(ctx, m[2], m[1], 1)),
   people(`(?:i\\s+)?(?:paid|repaid|gave)(?:\\s+back)?\\s+${PERSON}(?:\\s+back)?(?:\\s+(?:his|her|their|the))?(?:\\s+(.*\\d.*))?`, (ctx, m) => settle(ctx, m[1].replace(/\s+back$/i, ''), m[2], -1)),
   [/^(?:we\s+)?(?:split|shared?)\s+(.*\d.*?)\s+(\d{1,2})\s*ways?$/i, (ctx, m) => splitWays(ctx, m[1], Number(m[2]))],

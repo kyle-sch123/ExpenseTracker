@@ -80,6 +80,8 @@ const GOT_MONEY = /^(?:i\s+)?(?:just\s+)?got\s+(?:back\s+)?(?:r\s?)?\d[\d.,]*k?\
 // "Thabo paid 500": to me or by me? Read as money in, and ask Gemini.
 const SOMEONE_PAID = /^(?!(?:i|we|ive|i've|just)\s)[\p{L}'-]+(?:\s[\p{L}'-]+)?\s+(?:paid|returned|gave|sent|transferred)\s+(?:back\s+)?r?\s?\d[\d\s.,]*k?$/iu;
 const REFUND_CUES = /\b(?:refund(?:ed)?|money back|returned)\b/i;
+// "takealot paid me back 250", "checkers gave 60 back"
+const PAYS_BACK = /^(.+?)\s+(?:has\s+)?(?:(?:paid|gave|sent)\s(?:.*\s)?back\b|(?:repaid|reimbursed)\b)/i;
 const QUESTION = /^(?:what|whats|what's|how|hows|how's|when|where|which|who|whose|why|can i|could i|should i|did i|did we|do i|do we|does|am i|are we|are you|have i|have we|is my|is there|is this|is it|was it|can you|could you|will you|would you|show me|show my|show all|list|compare|tell me|give me|hoeveel|wat|wanneer|waar)\b|\?\s*$/i;
 
 const SECRET = /\b(?:pin|otp|password|passcode)\b|\bcode\s+is\b|^(?:the\s+)?code\b/i;
@@ -124,7 +126,7 @@ const FILLER = new Set([
   'a', 'an', 'my', 'our', 'some', 'was', 'were', 'is', 'it', 'its', 'this', 'that', 'to', 'in', 'with', 'by', 'via', 'using', 'and',
   'at', 'from', 'worth', 'total', 'came', 'about', 'around', 'approx', 'roughly', 'today', 'expense', 'expenses',
   'add', 'log', 'record', 'please', 'pls', 'also', 'then', 'me', 'received', 'receive', 'income', 'earned', 'been',
-  'betaal', 'vir', 'gekoop', 'het', 'ek', 'die', "'n", 'refund', 'refunded', 'wait', 'gave', 'sent', 'put', 'back',
+  'betaal', 'vir', 'gekoop', 'het', 'ek', 'die', "'n", 'refund', 'refunded', 'repaid', 'reimbursed', 'wait', 'gave', 'sent', 'put', 'back',
   'yoh', 'eish', 'haibo', 'sho', 'ngithenge', 'ngikhokhe', 'took', 'transferred', 'into', 'onto', 'towards',
 ]);
 
@@ -529,7 +531,7 @@ export function extractFrequency(input) {
 
 // ── One expense ──────────────────────────────────────────────────────────────
 
-const TAX_REFUND = /\b(?:tax|sars|paye|uif)\s+(?:refund|return)\b|\brefund\s+from\s+sars\b/i;
+const TAX_REFUND = /\b(?:tax|sars|paye|uif)\s+(?:refund|return)\b|\brefund\s+from\s+sars\b|^sars\s+(?:paid|gave|sent|repaid|refunded)\s(?:.*\s)?(?:me|us|back)\b/i;
 const PUNCTUATION = /[!?,;:"]+|\.(?=\s|$)|(?:^|\s)[-–—=+*×](?=\s|$)/g;
 const PLACE = /(?:^|\s)(?:at|from|@)\s+(?:the\s+)?(.+?)(?=\s+(?:for|on|with)\s|\s*$)/i;
 // "mom sent me 500": who it came from. "paid Sam 300 for the tyres": who got it, and what for.
@@ -641,7 +643,9 @@ function parseSegment(segment, context) {
   const someone = SOMEONE_PAID.test(said);
   // "tax refund" is money in; a refund from a shop is spending that came back.
   const taxBack = TAX_REFUND.test(said);
-  const refund = !someone && !taxBack && (REFUND_CUES.test(said) || (/\bback from\b/i.test(said) && Boolean(findMerchant(said))));
+  const isShop = name => Boolean(name && findMerchant(name, { isName: true }));
+  const refund = !taxBack && (isShop(said.match(PAYS_BACK)?.[1])
+    || (!someone && (REFUND_CUES.test(said) || (/\bback from\b/i.test(said) && Boolean(findMerchant(said))))));
   if (refund) entry.amount = -entry.amount;
   else if (someone || taxBack || money.sign === '+' || (INCOME_CUES.test(rest) && !WAGES_PAID.test(rest)) || GOT_MONEY.test(said)) entry.type = 'income';
   if (money.sign === '-' && entry.amount > 0) entry.type = 'expense';
@@ -656,7 +660,7 @@ function parseSegment(segment, context) {
   let merchant = null;
   let description = tidy;
   if (giver) {
-    merchant = titleCase(cleanName(giver[1]));
+    merchant = findMerchant(giver[1], { isName: true })?.name || titleCase(cleanName(giver[1]));
     description = giver[2];
   } else if (payee) {
     merchant = titleCase(payee[1]);

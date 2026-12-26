@@ -2,11 +2,10 @@
 // the time they can go out. Outside WhatsApp's 24 hours one may wait for days.
 
 import { categoryEmoji } from '../config/categories.js';
-import { merchantKey } from '../config/merchants.js';
 import { addDays, diffDays, formatDay } from '../utils/dates.js';
 import { formatMoney } from '../utils/money.js';
 import { listAccounts, withCards } from './accounts.js';
-import { dueBetween, isOnce, listRecurring } from './recurring.js';
+import { dueBetween, isBillFor, isOnce, listRecurring } from './recurring.js';
 
 // The end of an id tells the bills of one person apart, and lets 27 of them fit in a button.
 const short = id => id.slice(-8);
@@ -48,7 +47,7 @@ export function billReminder(due, today) {
 
 /** Credit cards with something to pay by a known day. One that is on the list as a bill is left to that. */
 export async function cardsToPay(user, bills, today) {
-  const own = (await listAccounts(user)).filter(a => a.kind === 'card' && a.dueDay && !bills.some(b => b.active && merchantKey(b.merchant) === merchantKey(a.name)));
+  const own = (await listAccounts(user)).filter(a => a.kind === 'card' && a.dueDay && !bills.some(b => b.active && isBillFor(b, a)));
   return (await withCards(own, today)).filter(c => c.statement.left > 0 && c.statement.dueOn);
 }
 
@@ -83,11 +82,12 @@ export async function renew(user, notice, today) {
   }
   if (about === 'bills') {
     const day = [key, today].sort().pop();
-    const ids = notice.buttons[0].id.split(':')[2]?.split(',') || [];
-    const due = dueSoon(billsInButton(await listRecurring(user), ids), day);
-    const once = due.filter((d, i) => due.findIndex(other => other.bill.id === d.bill.id) === i);
-    if (once.length === ids.length) return notice;
-    return once.length ? { ...notice, ...billReminder(once, day) } : null;
+    const ids = notice.buttons[0].id.split(':')[2]?.split(',');
+    if (!ids) return notice; // too many for one button
+    // A bill can be late and due again: then the message is about the day it names.
+    const isNamed = d => notice.body.includes(formatDay(d.date, { today: d.date, weekday: true }));
+    const due = [...Map.groupBy(dueSoon(billsInButton(await listRecurring(user), ids), day), d => d.bill.id).values()].map(dates => dates.find(isNamed) || dates[0]);
+    return due.length ? { ...notice, ...billReminder(due, day) } : null;
   }
   return notice;
 }

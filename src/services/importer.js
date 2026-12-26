@@ -11,10 +11,11 @@ import { round2 } from '../utils/money.js';
 import { addDays, diffDays, fromYmd, isYmd, toYmd, todayIn } from '../utils/dates.js';
 import { builtInCategory, isIncomeCategory, matchCategory } from '../config/categories.js';
 import { findMerchant, findMerchantByStart, merchantKey, normalizeMerchant } from '../config/merchants.js';
-import { ownAccounts } from './accounts.js';
+import { kindNamed, loanFor, ownAccounts, payoffsIn } from './accounts.js';
 import { customCategories } from './categories.js';
+import { nameKey, personIn } from './debts.js';
 import { checkRoom, maskCards, wholeSlip } from './expenses.js';
-import { matchPayments } from './recurring.js';
+import { isBillFor, matchPayments } from './recurring.js';
 
 const POSTING_DELAY_DAYS = 4; // banks can post a card payment a few days late
 const RATE_DIFFERENCE = 0.06; // between our exchange rate and the bank's
@@ -83,29 +84,64 @@ const MOVES = [
 ];
 const NO_MOVE = /\b(?:fees?|charges?|interest|purchase|pos)\b/i;
 
+/** The kinds of account a bank line can be a move to or from. */
+const moveKinds = description => (NO_MOVE.test(description) ? [] : MOVES.filter(([, words]) => words.test(description)).map(([kind]) => kind));
+
 /** The account of theirs on the other side of a bank line, or null when it is a payment like any other. */
-function otherAccount(accounts, account, { description, category }) {
-  if (category === 'fees' || NO_MOVE.test(description)) return null;
+function otherAccount(accounts, account, { description }) {
+  if (NO_MOVE.test(description)) return null;
   const others = accounts.filter(a => a.id !== account?.id);
   const text = ` ${normalizeMerchant(description)} `;
   const named = OWN_TRANSFER.test(description) && others.find(a => text.includes(` ${normalizeMerchant(a.name)} `));
-  return named || MOVES.map(([kind, words]) => words.test(description) && others.find(a => a.kind === kind)).find(Boolean) || null;
+  return named || moveKinds(description).map(kind => others.find(a => a.kind === kind)).find(Boolean) || null;
 }
 
-/** A transfer someone told us about already, or that came in with the statement of the other account. */
-async function markKnownMoves(user, rows) {
-  const moves = rows.filter(r => r.moveWith);
-  if (!moves.length) return;
-  const days = moves.map(r => r.date).sort();
-  const known = await prisma.transfer.findMany({
-    where: { userId: user.id, date: { gte: fromYmd(addDays(days[0], -POSTING_DELAY_DAYS)), lte: fromYmd(addDays(days[days.length - 1], POSTING_DELAY_DAYS)) } },
+const isMoneyIn = ({ type, amount }) => type === 'income' || amount < 0;
+
+/** What people paid back, for someone who keeps no accounts: there, no transfer tells of it. */
+async function repayments(user, settledAt) {
+  const debts = await prisma.debt.findMany({ where: { userId: user.id, settledAt } });
+  return [...Map.groupBy(debts, d => `${nameKey(d.person)}|${+d.settledAt}`).values()].map(([first, ...more]) => {
+    const amount = round2([first, ...more].reduce((n, d) => n + d.amount, 0));
+    const [note, side] = amount > 0 ? [`${first.person} paid back`, 'toId'] : [`Paid back ${first.person}`, 'fromId'];
+    return { id: first.id, amount: Math.abs(amount), note, fromId: null, toId: null, [side]: 'here', date: fromYmd(todayIn(user.timezone, first.settledAt)) };
   });
-  for (const row of moves) {
-    const at = known.findIndex(t => t.amount === Math.abs(row.amount) && Math.abs(diffDays(toYmd(t.date), row.date)) <= POSTING_DELAY_DAYS
-      && row.moveWith === (row.type === 'income' ? t.fromId : t.toId));
-    if (at === -1) continue;
-    const [match] = known.splice(at, 1);
-    row.duplicateOf = { id: match.id, merchant: match.note || 'Transfer', date: toYmd(match.date) };
+}
+
+/**
+ * Money that moved and that we know of: someone told us, or it came with the statement
+ * of the other account. For a side that is no account here the words must fit: "credit
+ * card payment". A person can have another name at the bank, so then it stays a question.
+ */
+async function markKnownMoves(user, account, rows) {
+  if (!rows.length) return;
+  const days = rows.map(r => r.date).sort();
+  const [from, to] = [addDays(days[0], -POSTING_DELAY_DAYS), addDays(days[days.length - 1], POSTING_DELAY_DAYS)];
+  const known = account
+    ? await prisma.transfer.findMany({ where: { userId: user.id, date: { gte: fromYmd(from), lte: fromYmd(to) } } })
+    : await repayments(user, { gte: fromYmd(addDays(from, -1)), lte: fromYmd(addDays(to, 1)) });
+  if (!known.length) return;
+  const here = account?.id || 'here';
+  const byAmount = Map.groupBy(known, t => t.amount);
+  const isSure = (row, t) => {
+    const [there, side] = isMoneyIn(row) ? [t.fromId, t.toId] : [t.toId, t.fromId];
+    if (there) return there === row.moveWith || null;
+    if (side !== here) return null;
+    const who = personIn(t.note);
+    const words = normalizeMerchant(who || t.note || '').split(' ').filter(w => w.length > 1);
+    const text = ` ${normalizeMerchant(`${row.merchant} ${row.description}`)} `;
+    if (words.length && words.every(w => text.includes(` ${w} `))) return true;
+    if (who) return row.moveWith || findMerchant(row.merchant, { isName: true }) ? null : false;
+    return moveKinds(row.description).includes(kindNamed(t.note || '')) || null;
+  };
+  for (const isWanted of [true, false]) { // those we are sure of go first
+    for (const row of rows) {
+      const list = row.duplicateOf ? [] : byAmount.get(Math.abs(row.amount)) || [];
+      const at = list.findIndex(t => Math.abs(diffDays(toYmd(t.date), row.date)) <= POSTING_DELAY_DAYS && isSure(row, t) === isWanted);
+      if (at === -1) continue;
+      const [match] = list.splice(at, 1);
+      row.duplicateOf = { id: match.id, merchant: match.note || 'Transfer', date: toYmd(match.date), sure: isWanted };
+    }
   }
 }
 
@@ -198,6 +234,7 @@ async function buildPreview(user, lines, { unreadable = 0, flipSigns = false, ac
     prisma.merchantRule.findMany({ where: { userId: user.id } }).then(list => new Map(list.map(r => [r.match, r.category]))),
   ]);
   const account = statementAccount(accounts, accountId);
+  const bills = accounts.some(a => a.kind === 'loan') ? await prisma.recurring.findMany({ where: { userId: user.id, active: true } }) : [];
   const lastDay = addDays(todayIn(user.timezone), 1);
   // Without their own rate, amounts in another currency would be read as rand.
   const usable = lines.filter(l => l.date <= lastDay && (!l.currency || l.currency === user.currency));
@@ -206,15 +243,22 @@ async function buildPreview(user, lines, { unreadable = 0, flipSigns = false, ac
     rows.push(toRow(line, custom, rules));
     if (rows.length % 200 === 0) await setImmediate(); // let messages and health checks through
   }
-  await markDuplicates(user, rows);
+  const moves = new Map();
   for (const row of rows) {
-    // "Transfer to savings 2000" is a move, also when something else cost R 2,000 that day.
-    const other = !row.duplicateOf?.sure && otherAccount(accounts, account, row);
-    if (!other) continue;
-    delete row.duplicateOf;
-    Object.assign(row, { moveWith: other.id, moveName: other.name });
+    const other = otherAccount(accounts, account, row);
+    // The instalment of a loan that is on the list of bills is spent, as it is when they log it themselves.
+    const bill = other?.kind === 'loan' && row.type === 'expense' && bills.find(b => isBillFor(b, other));
+    if (bill) Object.assign(row, { merchant: bill.merchant, category: bill.category });
+    else if (other) moves.set(row, other);
   }
-  await markKnownMoves(user, rows);
+  await markDuplicates(user, rows);
+  for (const [row, { id, name }] of moves) {
+    // "Transfer to savings 2000" is a move, also when something else cost R 2,000 that day.
+    if (row.duplicateOf?.sure) continue;
+    delete row.duplicateOf;
+    Object.assign(row, { moveWith: id, moveName: name });
+  }
+  await markKnownMoves(user, account, rows);
   for (const row of rows) row.include = !row.duplicateOf && (Boolean(row.moveWith) || !OWN_TRANSFER.test(row.description));
   const sum = type => round2(rows.filter(r => r.type === type && r.include && !r.moveWith).reduce((n, r) => n + r.amount, 0));
   return {
@@ -284,7 +328,9 @@ export async function commitImport(user, rows, { isPrivate = false, accountId } 
       userId: user.id, householdId: isPrivate ? null : user.householdId, batchId, accountId: account?.id || null,
     };
   });
-  const { updates, names } = await matchPayments(user, data);
+  const { updates, bills } = await matchPayments(user, data, payoffsIn(transfers, accounts));
+  const billNames = new Map(bills.map(b => [b.id, b.merchant]));
+  for (const entry of data) if (entry.type === 'expense') entry.loanId = loanFor(accounts, entry.merchant, billNames.get(entry.recurringId))?.id || null;
   const [{ count }, { count: moved }] = await prisma.$transaction([prisma.receipt.createMany({ data }), prisma.transfer.createMany({ data: transfers }), ...updates]);
-  return { batchId, count, moved, bills: names };
+  return { batchId, count, moved, bills: bills.map(b => b.merchant) };
 }

@@ -11,6 +11,8 @@ const tidyName = name => {
   const clean = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 40);
   return clean.charAt(0).toUpperCase() + clean.slice(1);
 };
+/** One person, whatever way they are called: "my brother", "Brother". */
+export const nameKey = name => tidyName(name).toLowerCase().replace(/^(?:my|the|our)\s+/, '');
 
 /**
  * Positive: they owe the user. Negative: the user owes them.
@@ -26,6 +28,9 @@ export async function addDebt(user, { person, amount, note, receiptId, moved = f
   });
   return { ...debt, transfer: moved ? await moveThroughMain(user, -value, `${value > 0 ? 'Lent to' : 'Borrowed from'} ${name}`) : null };
 }
+
+/** Who the note of such a transfer is about. Null for any other note. */
+export const personIn = note => note?.match(/^(?:Lent to|Borrowed from|Paid back) (.+)$/)?.[1] || note?.match(/^(.+) paid back$/)?.[1] || null;
 
 const add = debts => round2(debts.reduce((n, d) => n + d.amount, 0));
 const firstName = name => String(name || '').trim().split(/\s+/)[0].toLowerCase();
@@ -72,19 +77,20 @@ export async function splitEntry(user, entry, people, ways = people.length + 1) 
   if (ways < names.length + 1 || ways > 50) throw new UserError('That number of people does not add up.');
   if (!entry.homeTotal) throw new UserError(NO_RATE);
   // Only what is left after a claim is there to share.
-  const claims = await prisma.debt.findMany({ where: { receiptId: entry.id, isClaim: true } });
-  const left = entry.homeTotal - add(claims);
-  const share = round2(left / ways);
+  const all = await prisma.debt.findMany({ where: { receiptId: entry.id } });
+  const share = round2((entry.homeTotal - add(all.filter(d => d.isClaim))) / ways);
   if (!(share * entry.homeTotal > 0)) throw new UserError('Someone already pays back all of this, so there is nothing to split.');
-  // Splitting again replaces the earlier split.
+  // Splitting again replaces the earlier split, except for what was paid of it.
+  const paidBy = person => add(all.filter(d => !d.isClaim && d.settledAt && nameKey(d.person) === nameKey(person)));
+  const open = names.map(person => ({ userId: user.id, receiptId: entry.id, person, amount: round2(share - paidBy(person)), note: entry.merchant }))
+    .filter(d => d.amount * share > 0);
+  if (!open.length) throw new UserError('Their share of this was paid back already.');
   await prisma.$transaction([
     prisma.debt.deleteMany({ where: { userId: user.id, receiptId: entry.id, isClaim: false, settledAt: null } }),
-    prisma.debt.createMany({
-      data: names.map(person => ({ userId: user.id, receiptId: entry.id, person, amount: share, note: entry.merchant })),
-    }),
+    prisma.debt.createMany({ data: open }),
   ]);
   await countShares([entry.id]);
-  return { share, names };
+  return { share, names: open.map(d => d.person) };
 }
 
 /** Check who pays something back and how much of it, by default all of it. */
@@ -135,28 +141,41 @@ export async function rescaleDebts(user, entry, before) {
   if (['homeTotal', 'type', 'householdId'].every(key => entry[key] === before[key])) return null;
   const all = await prisma.debt.findMany({ where: { userId: user.id, receiptId: entry.id } });
   if (!all.length) return null;
-  const isScaled = before.homeTotal > 0 && entry.homeTotal > 0 && entry.homeTotal !== before.homeTotal;
-  const changed = await prisma.$transaction(all.filter(d => isScaled && !d.settledAt).map(d => prisma.debt.update({
-    where: { id: d.id }, data: { amount: round2(d.amount * entry.homeTotal / before.homeTotal) },
-  })));
+  const factor = entry.homeTotal * before.homeTotal > 0 ? entry.homeTotal / before.homeTotal : 1;
+  // What someone paid already stays, so the rest of their share takes up the difference.
+  const changed = factor === 1 ? [] : [...Map.groupBy(all, d => `${nameKey(d.person)}|${d.isClaim}`).values()].flatMap(share => {
+    const open = share.filter(d => !d.settledAt);
+    const left = add(share) * factor - add(share.filter(d => d.settledAt));
+    return open.map(d => ({ ...d, amount: round2(left * d.amount / add(open)) }));
+  });
+  const isOpen = d => d.amount * entry.homeTotal > 0;
+  await prisma.$transaction(changed.map(d => (isOpen(d)
+    ? prisma.debt.update({ where: { id: d.id }, data: { amount: d.amount } })
+    : prisma.debt.delete({ where: { id: d.id } }))));
   Object.assign(entry, (await countShares([entry.id])).get(entry.id));
-  return changed.length ? { share: changed[0].amount, names: changed.map(d => d.person) } : null;
+  const open = changed.filter(isOpen);
+  return open.length ? { share: open[0].amount, names: open.map(d => d.person) } : null;
 }
 
-/** Open balance per person, largest first. */
 /** Everyone they ever shared something with, the latest first. To suggest names. */
 export async function knownPeople(user) {
   const rows = await prisma.debt.findMany({ where: { userId: user.id }, orderBy: { createdAt: 'desc' }, select: { person: true }, take: 500 });
   const names = new Map();
-  for (const { person } of rows) if (!names.has(person.toLowerCase())) names.set(person.toLowerCase(), person);
+  for (const { person } of rows) if (!names.has(nameKey(person))) names.set(nameKey(person), person);
   return [...names.values()].slice(0, 30);
 }
 
+/** Open balance per person, largest first. */
 export async function openDebts(user) {
-  const rows = await prisma.debt.findMany({ where: { userId: user.id, settledAt: null }, orderBy: { createdAt: 'desc' }, include: { receipt: { select: { date: true } } } });
+  const rows = await prisma.debt.findMany({
+    where: { userId: user.id, settledAt: null }, orderBy: { createdAt: 'desc' },
+    include: { receipt: { select: { date: true, type: true, homeTotal: true } } },
+  });
+  // Nobody pays back something that turned out to be a refund or money in.
+  const isOwed = ({ amount, receipt }) => !receipt || (receipt.type === 'expense' && amount * receipt.homeTotal >= 0);
   const people = new Map();
-  for (const row of rows) {
-    const key = row.person.toLowerCase();
+  for (const row of rows.filter(isOwed)) {
+    const key = nameKey(row.person);
     const person = people.get(key) || { person: row.person, amount: 0, claims: 0, entries: [] };
     person.amount = round2(person.amount + row.amount);
     if (row.isClaim) person.claims++;
@@ -167,31 +186,60 @@ export async function openDebts(user) {
   return [...people.values()].sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
 }
 
-/**
- * Settle everything with someone, or record a part payment. The money goes
- * through the main account, for people who keep track of one.
- */
-export async function settleDebt(user, person, amount) {
-  const name = tidyName(person).toLowerCase();
-  const balance = (await openDebts(user)).find(p => p.person.toLowerCase() === name);
-  if (!balance) throw new UserError(`There is nothing open with ${tidyName(person)}.`, { status: 404 });
-  const paid = amount === undefined || amount === null ? null : Math.abs(round2(Number(amount)));
-  if (paid !== null && !(paid > 0)) throw new UserError('Please enter an amount.');
-  const isIncoming = balance.amount > 0;
-  const move = value => moveThroughMain(user, isIncoming ? value : -value, isIncoming ? `${balance.person} paid back` : `Paid back ${balance.person}`);
-  if (paid === null || paid >= Math.abs(balance.amount)) {
-    const ids = balance.entries.map(e => e.id);
-    await prisma.debt.updateMany({ where: { userId: user.id, settledAt: null, id: { in: ids } }, data: { settledAt: new Date() } });
-    const settled = Math.abs(balance.amount);
-    return { person: balance.person, settled, left: 0, ids, transfer: await move(settled) };
+/** What a part payment settles, the oldest first. One of them may be `cut` in two: `piece` of it is paid, the rest stays open. */
+function payOldest(entries, sign, paid) {
+  const ids = [];
+  let left = paid;
+  for (const entry of [...entries].reverse().filter(e => Math.sign(e.amount) === sign)) {
+    if (left < Math.abs(entry.amount)) return { ids, cut: left > 0 ? entry : null, piece: round2(left * sign) };
+    ids.push(entry.id);
+    left = round2(left - Math.abs(entry.amount));
   }
-  const added = await addDebt(user, { person: balance.person, amount: isIncoming ? -paid : paid, note: 'Part payment' });
-  return { person: balance.person, settled: paid, left: round2(Math.abs(balance.amount) - paid), ids: [], added: added.id, transfer: await move(paid) };
+  return { ids, cut: null, piece: 0 };
 }
 
-/** Undo a settlement. */
-export function reopenDebts(user, ids) {
-  return prisma.debt.updateMany({ where: { userId: user.id, id: { in: ids } }, data: { settledAt: null } });
+/**
+ * Settle everything with someone, or a part of it. The money goes through the main
+ * account, for people who keep track of one.
+ * @returns {Promise<{ person: string, settled: number, left: number, over: number, undo: Object, transfer: Object|null }>}
+ *   `over` is what was paid on top of what was open; `undo` is for reopenDebts()
+ */
+export async function settleDebt(user, person, amount) {
+  const balance = (await openDebts(user)).find(p => nameKey(p.person) === nameKey(person));
+  if (!balance) throw new UserError(`There is nothing open with ${tidyName(person)}.`, { status: 404 });
+  const open = Math.abs(balance.amount);
+  const isAll = amount === undefined || amount === null;
+  const paid = isAll ? open : Math.abs(round2(Number(amount)));
+  if (!isAll && !(paid > 0)) throw new UserError('Please enter an amount.');
+
+  const sign = Math.sign(balance.amount);
+  const { ids, cut, piece } = paid < open ? payOldest(balance.entries, sign, paid) : { ids: balance.entries.map(e => e.id), cut: null };
+  const settledAt = new Date();
+  const [, added] = await prisma.$transaction([
+    prisma.debt.updateMany({ where: { userId: user.id, settledAt: null, id: { in: ids } }, data: { settledAt } }),
+    ...(cut ? [
+      prisma.debt.create({
+        data: { userId: user.id, person: cut.person, note: cut.note, receiptId: cut.receiptId, isClaim: cut.isClaim, createdAt: cut.createdAt, amount: piece, settledAt },
+      }),
+      prisma.debt.update({ where: { id: cut.id }, data: { amount: round2(cut.amount - piece) } }),
+    ] : []),
+  ]);
+  return {
+    person: balance.person, settled: Math.min(paid, open), left: round2(Math.max(0, open - paid)), over: round2(Math.max(0, paid - open)),
+    undo: { ids, ...(cut && { added: added.id, cut: cut.id }) },
+    transfer: await moveThroughMain(user, paid * sign, sign > 0 ? `${balance.person} paid back` : `Paid back ${balance.person}`),
+  };
+}
+
+/** Undo a settlement: open again what was settled, and make whole what was cut in two. */
+export async function reopenDebts(user, { ids, added, cut }) {
+  await prisma.debt.updateMany({ where: { userId: user.id, id: { in: [...ids, added].filter(Boolean) } }, data: { settledAt: null } });
+  const halves = added ? await prisma.debt.findMany({ where: { userId: user.id, id: { in: [added, cut] }, settledAt: null } }) : [];
+  if (halves.length < 2) return;
+  await prisma.$transaction([
+    prisma.debt.update({ where: { id: cut }, data: { amount: add(halves) } }),
+    prisma.debt.delete({ where: { id: added } }),
+  ]);
 }
 
 export async function deleteDebt(user, id) {

@@ -13,7 +13,7 @@ import { findMerchant, merchantKey } from '../config/merchants.js';
 import { guessCategory, isValidCategory } from './categories.js';
 import { findRule, learnRule } from './rules.js';
 import { getRate, recentRate } from './fx.js';
-import { chooseAccount, followPayment } from './accounts.js';
+import { chooseAccount, followPayment, loanFor, ownAccounts } from './accounts.js';
 import { deleteFiles } from './storage.js';
 import { isLatestPayment, matchRecurring, ownRecurring, planPayment, takeBack, undoPayments } from './recurring.js';
 import { countShares, readClaim, rescaleDebts } from './debts.js';
@@ -223,6 +223,7 @@ export async function createEntry(user, input, {
   const items = cleanItems(input.items);
   const paymentMethod = cleanText(input.paymentMethod, 40);
   const accountId = await chooseAccount(user, { accountId: input.accountId, paymentMethod });
+  const loan = type === 'expense' ? loanFor(await ownAccounts(user), merchant, bill?.merchant) : null;
   const saving = prisma.receipt.create({
     data: {
       type,
@@ -240,6 +241,7 @@ export async function createEntry(user, input, {
       homeTotal,
       paymentMethod,
       accountId,
+      loanId: loan?.id || null,
       category,
       tags: cleanTags(input.tags),
       note: cleanText(input.note, 500),
@@ -406,6 +408,11 @@ export async function updateEntry(user, id, patch, { learn = true, today } = {})
     for (const change of changes) change.data.recurringId = payment.id;
     payer.data.billChange = payment.record;
   }
+  // Another name or bill can make it the instalment of a loan, or no longer.
+  if ((data.merchant ?? before.merchant) !== before.merchant || (payment && payment.id !== before.recurringId)) {
+    const loan = loanFor(await ownAccounts(user), data.merchant ?? before.merchant, payment?.bill?.merchant);
+    for (const change of changes) change.data.loanId = loan?.id || null;
+  }
   const [entry] = await prisma.$transaction([
     ...changes.map(c => prisma.receipt.update({ where: { id: c.before.id }, data: c.data, include: { items: true } })),
     ...(payment?.updates || []),
@@ -455,13 +462,14 @@ export async function resolveReview(user, id, action) {
 
 // ── Delete ───────────────────────────────────────────────────────────────────
 
-async function removeAll(entries) {
+async function removeAll(entries, transfers = []) {
   const ids = entries.map(e => e.id);
   await prisma.$transaction([
     // Nobody owes a share of something that did not happen.
     prisma.debt.deleteMany({ where: { receiptId: { in: ids }, settledAt: null } }),
-    ...await undoPayments(entries),
+    ...await undoPayments([...entries, ...transfers]),
     prisma.receipt.deleteMany({ where: { id: { in: ids } } }),
+    prisma.transfer.deleteMany({ where: { id: { in: transfers.map(t => t.id) } } }),
   ]);
   // A slip divided over categories has its photo with every part, so it goes with the last one.
   const files = [...new Set(entries.map(e => e.imageUrl).filter(Boolean))];
@@ -478,10 +486,10 @@ export async function deleteEntry(user, id) {
 /** Delete everything logged by one message or one import. */
 export async function deleteBatch(user, batchId) {
   if (!batchId) return { entries: [], moved: 0 };
-  const { count: moved } = await prisma.transfer.deleteMany({ where: { userId: user.id, batchId: String(batchId) } });
-  const entries = await prisma.receipt.findMany({ where: { userId: user.id, batchId: String(batchId) } });
-  if (entries.length) await removeAll(entries);
-  return { entries, moved };
+  const where = { userId: user.id, batchId: String(batchId) };
+  const [entries, transfers] = await Promise.all([prisma.receipt.findMany({ where }), prisma.transfer.findMany({ where })]);
+  if (entries.length || transfers.length) await removeAll(entries, transfers);
+  return { entries, moved: transfers.length };
 }
 
 /** The entry someone most likely means by "undo" or "it was 50". */

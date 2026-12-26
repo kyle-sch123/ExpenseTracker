@@ -234,6 +234,97 @@ test('a move on a statement is a move, whatever else cost the same', async () =>
   assert.deepEqual(rows.map(r => [r.moveName, r.include, r.duplicateOf]), [['Savings', true, undefined]]);
 });
 
+// ── A statement after it was already told in the chat ────────────────────────
+
+const statement = (...lines) => Buffer.from(['Date,Amount,Description', ...lines.map(([amount, text, offset = 0]) => `${day(offset)},${amount.toFixed(2)},${text}`)].join('\n'));
+const preview = async (lines, query = '') => (await call('POST', `/import/preview${query}`, statement(...lines))).rows;
+const commit = async (rows, body = {}) => call('POST', '/import/commit', { rows: rows.filter(r => r.include), ...body });
+const told = async (...texts) => { for (const text of texts) await app.say(user, text); };
+
+test('a statement does not count again what was told in the chat', async () => {
+  await told('balance 10000', 'balance credit card 5000', 'paid credit card 3000', 'withdrew 500', 'moved 400 to savings', 'lent Sam 200', 'doctor 800 claim from Discovery', 'Discovery paid', 'lent Jo 90', 'borrowed 1000 from Themba');
+  const before = await balances();
+  const rows = await preview([
+    [-3000, 'CREDIT CARD PAYMENT'], [-500, 'ATM WITHDRAWAL SANDTON'], [-400, 'TRANSFER TO SAVINGS'], [-200, 'PAYSHAP SAM NKOSI'],
+    [-800, 'DR VISIT'], [800, 'DISCOVERY HEALTH CLAIM'], [-90, 'J MOLEFE'], [1000, 'T DUBE PAYSHAP'], [-90, 'CHECKERS SANDTON'],
+  ]);
+  assert.deepEqual(rows.map(r => [r.description.split(' ')[0], r.include, r.duplicateOf?.sure]), [
+    ['CREDIT', false, true], ['ATM', false, true], ['TRANSFER', false, true], ['PAYSHAP', false, true], ['DR', false, false], ['DISCOVERY', false, true],
+    ['J', false, false], ['T', false, false], // a person can have another name at the bank, so this is a question
+    ['CHECKERS', true, undefined], // a shop is no person
+  ]);
+  await commit(rows);
+  assert.deepEqual(await balances(), { ...before, 'Bank account': before['Bank account'] - 90 });
+});
+
+test('without accounts, what was paid back is known too', async () => {
+  await told('doctor 800 claim from Discovery', 'Discovery paid 300', 'Discovery paid', 'i owe Sam 250', 'paid Sam back');
+  const rows = await preview([[300, 'DISCOVERY HEALTH CLAIM'], [500, 'DISCOVERY HEALTH CLAIM'], [-250, 'PAYMENT SAM'], [500, 'SALARY PART']]);
+  assert.deepEqual(rows.map(r => r.include), [false, false, false, true]);
+});
+
+test('one transfer on two lines is one of them', async () => {
+  await told('balance 10000', 'withdrew 500');
+  const rows = await preview([[-500, 'ATM WITHDRAWAL'], [-500, 'ATM WITHDRAWAL', -1], [-500, 'ATM WITHDRAWAL', -9]]);
+  assert.deepEqual(rows.map(r => r.include).sort(), [false, true, true]);
+});
+
+test('the instalment of a loan is spent, in the chat and on a statement', async () => {
+  await account({ name: 'Cheque', balance: 10000 });
+  await account({ name: 'Car loan', kind: 'loan', balance: -100000 });
+  await call('POST', '/bills', { merchant: 'Car loan', amount: 3500, nextDue: day(0), category: 'transport' });
+  const rows = await preview([[-3500, 'WESBANK CAR LOAN DEBIT ORDER']]);
+  assert.deepEqual(rows.map(r => [r.merchant, r.category, r.moveWith, r.include]), [['Car loan', 'transport', undefined, true]]);
+  const { batchId, bills } = await commit(rows);
+  assert.deepEqual([bills, await balances()], [['Car loan'], { Cheque: 6500, 'Car loan': -96500 }]);
+  const [bill] = (await call('GET', '/bills')).bills;
+  assert.equal(bill.lastPaidAt, day(0));
+  assert.equal((await call('GET', '/overview')).totals.spent, 3500);
+
+  // Undoing the import, or deleting the entry, puts all of it back. Another name for it does not.
+  await call('DELETE', `/batches/${batchId}`);
+  assert.deepEqual([await balances(), (await call('GET', '/bills')).bills[0].nextDue], [{ Cheque: 10000, 'Car loan': -100000 }, day(0)]);
+  const { entry } = await call('POST', `/bills/${bill.id}/pay`, {});
+  assert.deepEqual(await balances(), { Cheque: 6500, 'Car loan': -96500 });
+  await call('PATCH', `/receipts/${entry.id}`, { merchant: 'WesBank' });
+  assert.deepEqual(await balances(), { Cheque: 6500, 'Car loan': -96500 });
+  await call('DELETE', `/receipts/${entry.id}`);
+  assert.deepEqual(await balances(), { Cheque: 10000, 'Car loan': -100000 });
+});
+
+test('a loan that is not a bill is paid off by moving money', async () => {
+  await account({ name: 'Cheque', balance: 10000 });
+  await account({ name: 'Car loan', kind: 'loan', balance: -100000 });
+  const rows = await preview([[-3500, 'WESBANK CAR LOAN DEBIT ORDER']]);
+  assert.equal(rows[0].moveName, 'Car loan');
+  await commit(rows);
+  assert.deepEqual([await balances(), (await call('GET', '/overview')).totals.spent], [{ Cheque: 6500, 'Car loan': -96500 }, 0]);
+});
+
+test('paying the credit card settles its bill, also on a statement', async () => {
+  await account({ name: 'Cheque', balance: 10000 });
+  await account({ name: 'Credit card', kind: 'card', balance: -5000 });
+  await call('POST', '/bills', { merchant: 'Credit card', amount: 3000, nextDue: day(2) });
+  const { batchId, moved, bills } = await commit(await preview([[-1000, 'PAYMENT TO CREDIT CARD']]));
+  const bill = async () => { const [{ paidSoFar, toPay, nextDue }] = (await call('GET', '/bills')).bills; return [paidSoFar, toPay, nextDue]; };
+  assert.deepEqual([moved, bills, await bill()], [1, ['Credit card'], [1000, 2000, day(2)]]);
+  await call('DELETE', `/batches/${batchId}`);
+  assert.deepEqual(await bill(), [0, 3000, day(2)]);
+});
+
+test('a card that is also a bill is not taken off the money that is left twice', async () => {
+  await account({ name: 'Cheque', balance: 10000 });
+  await account({ name: 'Credit card', kind: 'card', balance: -3000 });
+  await add({ type: 'income', amount: 30000, merchant: 'Salary' });
+  await add({ amount: 1200, paymentMethod: 'Credit card' });
+  const { left, forecast } = await call('GET', '/overview');
+  await call('POST', '/bills', { merchant: 'Credit card', amount: 3000, nextDue: day(0) });
+  const after = await call('GET', '/overview');
+  assert.deepEqual([after.left.left, after.left.comingBills, after.forecast?.total], [left.left, 0, forecast?.total]);
+  await call('POST', '/bills', { merchant: 'Rent', amount: 100, nextDue: day(0) });
+  assert.equal((await call('GET', '/overview')).left.comingBills, 100);
+});
+
 test('what is coming up has the credit card in it, but not as a bill', async () => {
   const card = await account({ kind: 'card', balance: -500, dueDay: Number(day(5).slice(8)) });
   await call('POST', '/bills', { merchant: 'Netflix', amount: 199, nextDue: day(9) });

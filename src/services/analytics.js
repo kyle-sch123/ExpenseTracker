@@ -12,8 +12,10 @@ import { FULL_INVOICE_ABOVE } from '../config/tax.js';
 import { findMerchant, merchantKey } from '../config/merchants.js';
 import { visibleTo } from './expenses.js';
 import { getHousehold, memberName } from './household.js';
+import { nameKey } from './debts.js';
 import { monthsLeft } from './goals.js';
-import { dueBetween, listRecurring, monthlyCost } from './recurring.js';
+import { dueBetween, isBillFor, listRecurring, monthlyCost } from './recurring.js';
+import { ownAccounts } from './accounts.js';
 import { cardsToPay } from './reminders.js';
 import { budgetStatus } from './budgets.js';
 
@@ -32,8 +34,9 @@ const earning = entries => entries.filter(e => e.type === 'income');
 /** Entries per purchase: a slip divided over categories was one purchase. */
 const purchases = entries => [...Map.groupBy(entries, e => e.slipId || e.id).values()];
 
-/** VAT in the user's currency, on the part they paid themselves. */
-const vatOf = e => (e.tax || 0) * (e.fxRate || 1) * (e.homeTotal ? costOf(e) / e.homeTotal : 1);
+/** VAT in the user's currency: all of it, and on the part they paid themselves. */
+const paidVat = e => (e.tax || 0) * (e.fxRate || 1);
+const vatOf = e => paidVat(e) * (e.homeTotal ? costOf(e) / e.homeTotal : 1);
 
 // Business expenses for which SARS wants a full tax invoice, but which lack its
 // details. The same rule as needsFullInvoice(), for the database.
@@ -68,8 +71,8 @@ export function buildWhere(user, filters = {}) {
   if (taxCategory) and.push({ taxCategory: taxCategory === 'any' ? { not: null } : taxCategory });
   if (tax) and.push({ OR: [{ isBusiness: true }, { taxCategory: { not: null } }] });
   if (owedBy) {
-    const person = owedBy === 'any' ? {} : { person: { equals: literal(owedBy), mode: 'insensitive' } };
-    and.push({ debts: { some: { ...person, userId: user.id, settledAt: null, amount: { gt: 0 } } } });
+    const names = ['', 'my ', 'the ', 'our '].map(lead => ({ person: { equals: lead + literal(nameKey(owedBy)), mode: 'insensitive' } }));
+    and.push({ type: 'expense', homeTotal: { gt: 0 }, debts: { some: { ...(owedBy !== 'any' && { OR: names }), userId: user.id, settledAt: null, amount: { gt: 0 } } } });
   }
   if (slip !== undefined) and.push({ imageUrl: slip ? { not: null } : null });
   if (invoice !== undefined) and.push(invoice ? { NOT: WITHOUT_INVOICE } : WITHOUT_INVOICE);
@@ -127,8 +130,9 @@ export function totals(entries) {
     count,
     average: count ? round2(spent / count) : 0,
     getBack: sum(out, e => e.homeTotal - costOf(e)),
-    business: sum(out.filter(e => e.isBusiness)),
-    businessVat: sum(out.filter(e => e.isBusiness), vatOf),
+    // The full amount, as on the tax page: what a client pays back is income of the business.
+    business: sum(out.filter(e => e.isBusiness), e => e.homeTotal),
+    businessVat: sum(out.filter(e => e.isBusiness), paidVat),
     vat: sum(out, vatOf),
   };
 }
@@ -168,6 +172,12 @@ export function previousPeriod({ start, end }, kind, today) {
   return { start: fromYmd(back(from)), end: running ? fromYmd(addDays(back(today), 1)) : start, partial: running };
 }
 
+/** Bills still to be spent. Paying off a credit card is not: what was bought with it counted already. */
+async function toSpendOn(user, bills) {
+  const cards = (await ownAccounts(user)).filter(a => a.kind === 'card');
+  return cards.length ? bills.filter(b => !cards.some(card => isBillFor(b, card))) : bills;
+}
+
 /**
  * Where the month is heading: what is spent, plus bills still to come, plus
  * everyday spending at the pace so far. Bills are kept out of the pace, because
@@ -198,7 +208,7 @@ export async function leftToSpend(user, today) {
   const range = monthRange(year, month);
   const [entries, bills, goals] = await Promise.all([
     loadEntries(user, { ...range, view: 'me' }),
-    listRecurring(user),
+    listRecurring(user).then(all => toSpendOn(user, all)),
     prisma.goal.findMany({ where: { userId: user.id }, include: { entries: { where: { createdAt: { gte: fromYmd(addDays(toYmd(range.start), -1)) } } } } }),
   ]);
   const { spent, income } = totals(entries);
@@ -344,7 +354,7 @@ export async function overview(user, { period, view, today }) {
     previousDays: kind === 'month' ? byDay(allBefore) : {},
     trend,
     budgets,
-    forecast: isCurrentMonth && isOwn ? forecast(entries.filter(e => toYmd(e.date) <= today), bills, today) : null,
+    forecast: isCurrentMonth && isOwn ? forecast(entries.filter(e => toYmd(e.date) <= today), await toSpendOn(user, bills), today) : null,
     left: isCurrentMonth ? await leftToSpend(user, today) : null,
     insights: isCurrentMonth ? await insights(user, { today, view }) : [],
     upcoming: (await comingUp(user, bills, today, addDays(today, 31))).slice(0, 6),

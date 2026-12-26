@@ -443,7 +443,7 @@ router.post('/debts', route(async (req, res) => {
   return { id: debt.id, person: debt.person, amount: debt.amount, note: debt.note };
 }));
 router.post('/debts/settle', route(async req => {
-  const { transfer, ...result } = await settleDebt(req.user, req.body?.person, req.body?.amount);
+  const { transfer, undo, ...result } = await settleDebt(req.user, req.body?.person, req.body?.amount);
   return { ...result, ...(transfer && { transfer: transferJson(transfer) }) };
 }));
 router.delete('/debts/:id', route(async req => { await deleteDebt(req.user, req.params.id); }));

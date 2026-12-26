@@ -5,21 +5,13 @@ import { extractDate, formatDay } from '../utils/dates.js';
 import { normalizeMerchant } from '../config/merchants.js';
 import { UserError } from '../utils/errors.js';
 import {
-  accountKind, addTransfer, createAccount, deleteAccount, deleteTransfer, findAccount, listAccounts, ownAccounts, payOff, setBalance, together, withCards,
+  accountKind, addTransfer, createAccount, deleteAccount, deleteTransfer, findAccount, kindNamed, listAccounts, ownAccounts, payOff, setBalance, together,
+  withCards,
 } from '../services/accounts.js';
-import { findRecurring, skipRecurring } from '../services/recurring.js';
+import { isBillFor, listRecurring } from '../services/recurring.js';
 import { accountNote } from './entries.js';
-import { accountLine, cardLines, clean, money } from './messages.js';
+import { accountLine, billNote, cardLines, clean, money } from './messages.js';
 import { extractAmount } from './quickAdd.js';
-
-// What kind of account a name stands for, when they keep none with that name yet.
-const KIND_OF = [
-  ['card', /\bcredit\b/i],
-  ['loan', /\b(?:loan|bond|mortgage|(?:car|vehicle) finance)\b/i],
-  ['savings', /\b(?:savings?|saver|investments?|tfsa|money market|fixed deposit|notice deposit|emergency fund)\b/i],
-  ['cash', /\b(?:cash|wallet|purse)\b/i],
-  ['bank', /\b(?:bank|cheque|current|transactional|debit|fnb|absa|capitec|nedbank|tyme\w*|investec)\b/i],
-];
 
 const LEAD = new Set(['my', 'the', 'our', 'a', 'an', 'in', 'into', 'on', 'onto', 'off', 'of', 'to', 'towards', 'from', 'for', 'at', 'is', 'was', 'now', 'still', '=', ':']);
 const TAIL = new Set([...LEAD, 'account', 'acc', 'balance', 'left', 'today']);
@@ -47,7 +39,7 @@ function meant(accounts, text) {
   // "In the bank" with several bank accounts is the main one.
   const found = /^(?:bank|main)$/i.test(name) ? accounts.find(a => a.kind === 'bank') : findAccount(accounts, name);
   if (found) return found;
-  const [kind] = NOT_A_NAME.test(name) ? [] : KIND_OF.find(([, words]) => words.test(name)) || [];
+  const kind = NOT_A_NAME.test(name) ? null : kindNamed(name); // one they do not keep yet
   return kind ? { kind, name: /^bank$/i.test(name) ? 'Bank account' : named(name) } : null;
 }
 
@@ -163,10 +155,10 @@ const WHY = {
 
 /**
  * Note that money moved. The side that is not named is the main account.
- * @param {{ amount: number, date?: string|null, from?: Object|null, to?: Object|null, purpose?: string, bill?: Object }} move
- *   accounts as meant() gives them; `bill` is the reminder that was for this, as it was before
+ * @param {{ amount: number, date?: string|null, from?: Object|null, to?: Object|null, purpose?: string }} move
+ *   accounts as meant() gives them
  */
-async function record(ctx, accounts, { amount, date, from, to, purpose, bill }) {
+async function record(ctx, accounts, { amount, date, from, to, purpose }) {
   const main = accounts.find(a => a.isMain) || null;
   const isCash = to?.kind === 'cash';
   if (!from && main?.id !== to?.id) from = main;
@@ -185,13 +177,12 @@ async function record(ctx, accounts, { amount, date, from, to, purpose, bill }) 
 
   const missing = [from, to].find(a => a && !a.id);
   const transfer = await addTransfer(ctx.user, { from: from?.id, to: to?.id, amount, date, note: missing?.name });
-  const next = bill && await skipRecurring(ctx.user, bill.id);
-  await ctx.done('transfer', { id: transfer.id, ...(bill && { bills: [{ id: bill.id, before: bill }] }) });
+  await ctx.done('transfer', { id: transfer.id });
   const route = [from && `from ${from.name}`, to && `to ${isCash && !to.id ? 'cash' : to.name}`].filter(Boolean).join(' ');
   return ctx.reply([
     `🔁 *${money(ctx, amount)}* ${route}${date && date !== ctx.today ? ` (${formatDay(date, { today: ctx.today })})` : ''}\n${WHY[to?.kind] || WHY.bank}`,
     await accountNote(ctx.user, [from?.id, to?.id], date || ctx.today, { inFull: true }),
-    next && `🔁 That settles your ${bill.merchant} bill for now. Next one: ${formatDay(next.nextDue, { today: ctx.today })}.`,
+    billNote(transfer.bill, ctx.today),
     missing && !isCash && `_To follow ${missing.name} too, send *balance ${missing.name.toLowerCase()} 5000* with the right amount._`,
   ].filter(Boolean).join('\n\n'), [{ id: `acct:undo:${transfer.id}`, title: '↩️ Undo' }, count]);
 }
@@ -266,11 +257,9 @@ async function paidOff(ctx, text) {
   const from = source ? meant(accounts, source) : null;
   if (source && !from) return false;
 
-  // Also a bill? For a loan the payment counts as spending. For a card only the reminder moves on.
-  const bill = await findRecurring(ctx.user, account.name).catch(() => null);
-  const isBill = bill && normalizeMerchant(bill.merchant) === own(account);
-  if (isBill && account.kind === 'loan') return false;
-  return record(ctx, accounts, { amount: amount.amount, date, from, to: account, bill: isBill ? bill : null });
+  // The instalment of a loan that is on the list of bills counts as spent, and makes the loan smaller as well.
+  if (account.kind === 'loan' && (await listRecurring(ctx.user)).some(b => isBillFor(b, account))) return false;
+  return record(ctx, accounts, { amount: amount.amount, date, from, to: account });
 }
 
 /**

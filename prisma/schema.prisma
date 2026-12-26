@@ -135,7 +135,9 @@ model Receipt {
   slipId          String? // the same for all parts of a slip that is divided over categories
   slipTotal       Float? // what that whole slip came to, in `currency`
   accountId       String? // where the money came from or went to
-  account         Account?      @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  account         Account?      @relation("account", fields: [accountId], references: [id], onDelete: SetNull)
+  loanId          String? // the loan this pays off, when its instalment is a bill and so counts as spent
+  loan            Account?      @relation("loan", fields: [loanId], references: [id], onDelete: SetNull)
 
   @@index([date])
   @@index([category])
@@ -223,26 +225,28 @@ model Budget {
 
 // Bills, subscriptions and regular income
 model Recurring {
-  id            String    @id @default(cuid())
+  id            String     @id @default(cuid())
   userId        String
-  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  type          String    @default("expense") // "expense" | "income"
+  user          User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type          String     @default("expense") // "expense" | "income"
   merchant      String
   amount        Float
-  currency      String    @default("ZAR")
-  category      String    @default("other")
+  currency      String     @default("ZAR")
+  category      String     @default("other")
   paymentMethod String?
-  frequency     String    @default("monthly") // weekly | monthly | yearly
-  interval      Int       @default(1) // every 2 weeks, every 3 months, ...
-  anchorDay     Int       @default(1) // day of month to keep after short months
+  frequency     String     @default("monthly") // weekly | monthly | yearly
+  interval      Int        @default(1) // every 2 weeks, every 3 months, ...
+  anchorDay     Int        @default(1) // day of month to keep after short months
   nextDue       DateTime
-  paidSoFar     Float     @default(0) // part payments towards the next due date
-  autoLog       Boolean   @default(false) // log it on the day without asking
+  paidSoFar     Float      @default(0) // part payments towards the next due date
+  autoLog       Boolean    @default(false) // log it on the day without asking
   remaining     Int? // payments left, for instalments
-  active        Boolean   @default(true)
+  planLeft      Float? // what those come to, for something with a fixed price; the last one is what is left of it
+  active        Boolean    @default(true)
   lastPaidAt    DateTime?
-  createdAt     DateTime  @default(now())
+  createdAt     DateTime   @default(now())
   receipts      Receipt[]
+  transfers     Transfer[]
 
   @@index([userId])
   @@index([active, nextDue])
@@ -309,7 +313,8 @@ model Account {
   statementDay Int? // the day of the month its statement closes; 31 is the last day
   dueDay       Int? // the day of the month it must be paid by
   createdAt    DateTime   @default(now())
-  receipts     Receipt[]
+  receipts     Receipt[]  @relation("account")
+  repayments   Receipt[]  @relation("loan")
   outgoing     Transfer[] @relation("from")
   incoming     Transfer[] @relation("to")
 
@@ -318,18 +323,21 @@ model Account {
 
 // Money that only moved: to savings, out of a cash machine, off a credit card. Never spending.
 model Transfer {
-  id        String   @id @default(cuid())
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  fromId    String? // empty when it came from outside
-  from      Account? @relation("from", fields: [fromId], references: [id], onDelete: SetNull)
-  toId      String? // empty when it went outside
-  to        Account? @relation("to", fields: [toId], references: [id], onDelete: SetNull)
-  amount    Float // in the user's currency, above zero
-  date      DateTime // calendar day at midnight UTC
-  note      String?
-  batchId   String? // the import it came with
-  createdAt DateTime @default(now())
+  id          String     @id @default(cuid())
+  userId      String
+  user        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fromId      String? // empty when it came from outside
+  from        Account?   @relation("from", fields: [fromId], references: [id], onDelete: SetNull)
+  toId        String? // empty when it went outside
+  to          Account?   @relation("to", fields: [toId], references: [id], onDelete: SetNull)
+  amount      Float // in the user's currency, above zero
+  date        DateTime // calendar day at midnight UTC
+  note        String?
+  batchId     String? // the import it came with
+  recurringId String? // the bill it pays, such as a credit card's
+  recurring   Recurring? @relation(fields: [recurringId], references: [id], onDelete: SetNull)
+  billChange  Json? // as on a receipt
+  createdAt   DateTime   @default(now())
 
   @@index([userId, date])
   @@index([fromId])

@@ -9,6 +9,7 @@ import { UserError } from '../utils/errors.js';
 import { round2 } from '../utils/money.js';
 import { addDays, addMonths, fromYmd, isYmd, nearestMonthDay, toYmd, todayIn } from '../utils/dates.js';
 import { normalizeMerchant } from '../config/merchants.js';
+import { matchPayments, undoPayments } from './recurring.js';
 
 // `owed`: a balance below zero is normal, so "3500" means 3500 to pay back.
 export const ACCOUNT_KINDS = [
@@ -19,6 +20,16 @@ export const ACCOUNT_KINDS = [
   { key: 'loan', label: 'Loan', emoji: '📄', owed: true },
 ];
 export const accountKind = key => ACCOUNT_KINDS.find(k => k.key === key) || ACCOUNT_KINDS[0];
+
+const KIND_OF = [
+  ['card', /\bcredit\b/i],
+  ['loan', /\b(?:loan|bond|mortgage|(?:car|vehicle) finance)\b/i],
+  ['savings', /\b(?:savings?|saver|investments?|tfsa|money market|fixed deposit|notice deposit|emergency fund)\b/i],
+  ['cash', /\b(?:cash|wallet|purse)\b/i],
+  ['bank', /\b(?:bank|cheque|current|transactional|debit|fnb|absa|capitec|nedbank|tyme\w*|investec)\b/i],
+];
+/** The kind of account a name stands for: "home loan" → "loan". Null when it does not sound like one. */
+export const kindNamed = name => KIND_OF.find(([, words]) => words.test(name))?.[0] || null;
 
 // Not out of the bank, unless an account says it is for these.
 const ELSEWHERE = new Set(['Cash', 'Credit card', 'Voucher', 'Loyalty points', 'Store account']);
@@ -82,10 +93,16 @@ export function findAccount(accounts, name) {
     || null;
 }
 
+const hasName = (account, name) => Boolean(name) && normalizeMerchant(name) === normalizeMerchant(account.name);
+
+/** The loan that an expense makes smaller, going by the name of the expense or of the bill it pays. Null for none. */
+export const loanFor = (accounts, ...names) => accounts.find(a => a.kind === 'loan' && names.some(name => hasName(a, name))) || null;
+
 // ── Balances ─────────────────────────────────────────────────────────────────
 
 /**
- * Accounts with what they hold now.
+ * Accounts with what they hold now. The instalments of a loan that is also a bill
+ * are expenses, so they count here too.
  * @returns {Promise<Object[]>} each with `current`, and `moved`: the change since the balance was set
  */
 export async function listAccounts(user) {
@@ -95,6 +112,8 @@ export async function listAccounts(user) {
       SELECT a."id", (
         COALESCE((SELECT SUM(CASE WHEN r."type" = 'income' THEN r."homeTotal" ELSE -r."homeTotal" END) FROM "Receipt" r
           WHERE r."accountId" = a."id" AND r."createdAt" > a."balanceAt" AND r."date" >= a."balanceDay"), 0)
+        + COALESCE((SELECT SUM(r."homeTotal") FROM "Receipt" r
+          WHERE r."loanId" = a."id" AND r."type" = 'expense' AND r."createdAt" > a."balanceAt" AND r."date" >= a."balanceDay"), 0)
         + COALESCE((SELECT SUM(t."amount") FROM "Transfer" t
           WHERE t."toId" = a."id" AND t."createdAt" > a."balanceAt" AND t."date" >= a."balanceDay"), 0)
         - COALESCE((SELECT SUM(t."amount") FROM "Transfer" t
@@ -287,10 +306,15 @@ export async function deleteAccount(user, id) {
 
 // ── Transfers ────────────────────────────────────────────────────────────────
 
+/** The transfers that pay off a card or a loan, each with that account. Its bill, if there is one, is settled too. */
+export const payoffsIn = (transfers, accounts) => new Map(transfers.map(t => [t, accounts.find(a => a.id === t.toId)])
+  .filter(([, account]) => account && accountKind(account.kind).owed));
+
 /**
  * Record money that only moved.
  * @param {{ from?: string|null, to?: string|null, amount: number, date?: string, note?: string }} input
  *   `from` and `to` are account ids; leave one out for money that came from or went to somewhere else
+ * @returns {Promise<Object>} the transfer, and in `bill` what it did to the bill of a card it paid off
  */
 export async function addTransfer(user, { from, to, amount, date, note }) {
   const value = readAmount(amount);
@@ -307,13 +331,13 @@ export async function addTransfer(user, { from, to, amount, date, note }) {
   if (source === target) throw new UserError('Choose two different accounts.');
   const day = date ? String(date).slice(0, 10) : todayIn(user.timezone);
   if (!isYmd(day) || day < '1990-01-01' || day > '2100-01-01') throw new UserError('Please enter a valid date.');
-  return prisma.transfer.create({
-    data: {
-      userId: user.id, fromId: source?.id || null, toId: target?.id || null, amount: value, date: fromYmd(day),
-      note: note ? String(note).replace(/\s+/g, ' ').trim().slice(0, 200) || null : null,
-    },
-    include: { from: true, to: true },
-  });
+  const data = {
+    userId: user.id, fromId: source?.id || null, toId: target?.id || null, amount: value, date: fromYmd(day),
+    note: note ? String(note).replace(/\s+/g, ' ').trim().slice(0, 200) || null : null,
+  };
+  const { updates, bills } = await matchPayments(user, [], payoffsIn([data], accounts));
+  const [transfer] = await prisma.$transaction([prisma.transfer.create({ data, include: { from: true, to: true } }), ...updates]);
+  return { ...transfer, bill: bills[0] || null };
 }
 
 export const listTransfers = (user, { take = 50 } = {}) => prisma.transfer.findMany({
@@ -323,7 +347,7 @@ export const listTransfers = (user, { take = 50 } = {}) => prisma.transfer.findM
 export async function deleteTransfer(user, id) {
   const transfer = await prisma.transfer.findFirst({ where: { id: String(id), userId: user.id }, include: { from: true, to: true } });
   if (!transfer) throw new UserError('That transfer was not found.', { status: 404, code: 'NOT_FOUND' });
-  await prisma.transfer.delete({ where: { id: transfer.id } });
+  await prisma.$transaction([...await undoPayments([transfer]), prisma.transfer.delete({ where: { id: transfer.id } })]);
   return transfer;
 }
 
@@ -336,4 +360,4 @@ export async function moveThroughMain(user, amount, note) {
 
 /** What the dashboard sees of an account. */
 export const accountJson = ({ userId, balanceAt, balanceDay, ...account }) => ({ ...account, setOn: toYmd(balanceDay) });
-export const transferJson = ({ userId, batchId, from, to, date, ...transfer }) => ({ ...transfer, from: from?.name || null, to: to?.name || null, date: toYmd(date) });
+export const transferJson = ({ userId, batchId, recurringId, billChange, bill, from, to, date, ...transfer }) => ({ ...transfer, from: from?.name || null, to: to?.name || null, date: toYmd(date) });

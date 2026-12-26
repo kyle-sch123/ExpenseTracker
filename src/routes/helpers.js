@@ -1,5 +1,6 @@
 import { UserError } from '../utils/errors.js';
 import { round2 } from '../utils/money.js';
+import { toPay } from '../services/recurring.js';
 import {
   addDays, formatDay, fromYmd, isYmd, monthRange, taxYearOf, taxYearRange, toYmd, todayIn, weekStart, yearRange,
 } from '../utils/dates.js';
@@ -105,7 +106,7 @@ export function entryJson(entry, user) {
   };
 }
 
-export const billJson = ({ earlier, ...bill }) => ({ ...bill, nextDue: day(bill.nextDue), lastPaidAt: day(bill.lastPaidAt) });
+export const billJson = ({ earlier, ...bill }) => ({ ...bill, toPay: toPay(bill), nextDue: day(bill.nextDue), lastPaidAt: day(bill.lastPaidAt) });
 
 /** Paging: page=1&limit=50 */
 export function readPage(query) {

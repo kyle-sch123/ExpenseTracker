@@ -65,9 +65,9 @@ export function billText(bill) {
   const name = `${bill.merchant} ${bill.type === 'income' ? 'income' : 'bill'}`;
   const next = `The next one is ${bill.type === 'income' ? 'expected' : 'due'} ${formatDay(bill.nextDue, { today: app.today })}.`;
   if (bill.part) return `${money(bill.part.toGo, bill.currency)} of your ${name} is still to pay.`;
-  if (bill.finished) return bill.wasOnce ? `${bill.merchant} is off your list.` : `That was the last payment for ${bill.merchant}.`;
+  if (bill.finished) return `${bill.wasOnce ? `${bill.merchant} is off your list.` : `That was the last payment for ${bill.merchant}.`}${bill.tooMuch ? ` It is ${money(bill.tooMuch, bill.currency)} more than was left.` : ''}`;
   if (bill.isExtra) return `Your ${name} was already logged for this time, so this one is extra.`;
-  return `Counts as your ${name}. ${next}`;
+  return `Counts as your ${name}. ${next}${bill.planLeft ? ` ${money(bill.planLeft, bill.currency)} is left to pay, in ${plural(bill.remaining, 'payment')}.` : ''}`;
 }
 
 /** "about R 360" under an amount in another currency; nothing when it is the person's own. */
