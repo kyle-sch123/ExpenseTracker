@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseQuickAdd, extractAmount, looksLikeQuestion, matchCategory, firstDueDate } from '../src/bot/quickAdd.js';
+import {
+  parseQuickAdd, extractAmount, extractFrequency, looksLikeQuestion, looksPrivate, matchCategory, firstDueDate, readBillDay,
+} from '../src/bot/quickAdd.js';
 
 const TODAY = '2026-12-26'; // a Saturday
 const parse = (text, custom) => parseQuickAdd(text, { today: TODAY, custom });
@@ -151,7 +153,177 @@ const PHRASES = [
   ['coffee 45, lunch 120 yesterday', [{ amount: 45, date: '2026-12-25' }, { amount: 120, date: '2026-12-25' }]],
   ['yesterday: coffee 45, lunch 120', [{ amount: 45, date: '2026-12-25' }, { amount: 120, date: '2026-12-25' }]],
   ['coffee 45,50 and lunch 120', [{ amount: 45.5 }, { amount: 120 }]],
+
+  // "k" is thousands only when glued to the number
+  ['2 kotas 60', { amount: 60, category: 'dining' }],
+  ['couch 2 k', { amount: 2 }],
+  // A year after a category is an amount
+  ['groceries 2000', { amount: 2000, category: 'groceries', date: TODAY }],
+  ['rent 2050', { amount: 2050, category: 'home' }],
+
+  // Numbers that belong to the name
+  ['unleaded 95 800', { amount: 800, merchant: 'Unleaded 95', category: 'gas' }],
+  ['streetwise 5 189', { amount: 189, merchant: 'Streetwise 5' }],
+  ['702 radio donation 100', { amount: 100, category: 'gifts' }],
+  ['7 up 15', { amount: 15, merchant: '7 Up' }],
+  ['bus 201 fare 18', { amount: 18, category: 'transport' }],
+  ['2 coffees 90', { amount: 90, category: 'dining' }],
+  ['school fees 12000 for 2 kids', { amount: 12000, category: 'education' }],
+  ['laptop 12 500', { amount: 12500 }],
+  ['rent 8 500', { amount: 8500 }],
+  // A list without commas, when every part is known
+  ['coffee 45 lunch 120', [{ amount: 45, merchant: 'Coffee' }, { amount: 120, merchant: 'Lunch' }]],
+  ['bread 20 milk 35 eggs 60', [{ amount: 20 }, { amount: 35 }, { amount: 60 }]],
+
+  // Quantity times price
+  ['45 x 2 coffee', { amount: 90, merchant: 'Coffee' }],
+  ['taxi 18 x 2', { amount: 36, category: 'transport' }],
+  ['2 x 45 coffee', { amount: 90 }],
+  ['3 @ 25 pies', { amount: 75, category: 'dining' }],
+  ['3 beers at 35 each', { amount: 105 }],
+  ['2x coffee 45', { amount: 45 }],
+
+  // A list under a shop is one visit; a total line is not counted again
+  ['Checkers\nmilk 35\nbread 20\ntotal 55', { amount: 55, merchant: 'Checkers', category: 'groceries', items: [{ name: 'Milk', total: 35 }, { name: 'Bread', total: 20 }], unsure: undefined }],
+  ['Checkers\nmilk 35\nbread 20', { amount: 55, merchant: 'Checkers', items: [{ name: 'Milk', total: 35 }, { name: 'Bread', total: 20 }] }],
+  ['Checkers\nmilk 35\nbread 20\ntotal 60', { amount: 60, merchant: 'Checkers', unsure: true }],
+  ['milk 35\nbread 20\ntotal 55', [{ amount: 35, unsure: undefined }, { amount: 20, unsure: undefined }]],
+  ['milk 35\nbread 20\ntotal 60', [{ amount: 35, unsure: true }, { amount: 20, unsure: true }]],
+
+  // Dots for thousands, cents
+  ['rent 8.500', { amount: 8500 }],
+  ['tv 1.299,50', { amount: 1299.5 }],
+  ['laptop R12.999', { amount: 12999 }],
+  ['shoprite 2.500', { amount: 2500, merchant: 'Shoprite' }],
+  ['pnp R1.234,56', { amount: 1234.56, merchant: 'Pick n Pay' }],
+  ['50c sweet', { amount: 0.5 }],
+  ['coffee 45.50', { amount: 45.5 }],
+  ['sugar 0.750 kg 25', { amount: 25 }],
+  ['milk 2 l 35', { amount: 35 }],
+
+  // Money that came in
+  ['Sam paid me back 200', { type: 'income', amount: 200, merchant: 'Sam' }],
+  ['got 350 back from takealot', { type: 'expense', amount: -350, merchant: 'Takealot' }],
+  ['sassa grant 2180', { type: 'income', amount: 2180, category: 'other-income' }],
+  ['pension 4200', { type: 'income', category: 'other-income' }],
+  ['nsfas allowance 1650', { type: 'income', category: 'other-income' }],
+  ['got R500 from mom', { type: 'income', amount: 500, merchant: 'Mom' }],
+  ['mom sent me 500', { type: 'income', amount: 500, merchant: 'Mom' }],
+  ['won 300 on lotto', { type: 'income', amount: 300 }],
+  ['client paid invoice 8500', { type: 'income', amount: 8500, category: 'freelance' }],
+  ['got my deposit back 5000', { type: 'income', amount: 5000 }],
+  ['tips 320', { type: 'income', amount: 320 }],
+  ['pay day 15000', { type: 'income', amount: 15000, category: 'salary' }],
+  ['tax refund 4200 from SARS', { type: 'income', amount: 4200, category: 'other-income' }],
+  ['Thabo paid 500', { type: 'income', amount: 500, merchant: 'Thabo', unsure: true }],
+  // A tip belongs to the meal
+  ['lunch 120, R50 tip', { type: 'expense', amount: 170, tip: 50, merchant: 'Lunch' }],
+  ['lunch 120 plus 20 tip', { amount: 140, tip: 20 }],
+  ['dinner 450 incl tip 50', { amount: 450, tip: 50 }],
+  // Paying someone for something is an expense
+  ['paid Sam 300 for the tyres', { type: 'expense', amount: 300, merchant: 'Sam', note: 'tyres' }],
+
+  // Times and litres are not amounts, shops or rhythms
+  ['gym at 6 pm 50', { amount: 50, merchant: 'Gym', recurring: undefined }],
+  ['car wash 120 at 3pm', { amount: 120, merchant: 'Car Wash' }],
+  ['haircut 180 at 5', { amount: 180, merchant: 'Haircut' }],
+  ['petrol 950 for 40 litres at 23.75', { amount: 950, category: 'gas' }],
+  ['uber 14:30 R95', { amount: 95, merchant: 'Uber' }],
+  ['gym 500 pm', { amount: 500, recurring: { frequency: 'monthly', day: null } }],
+
+  // Dates
+  ['nandos 1/4 chicken 79', { amount: 79, merchant: "Nando's", date: TODAY }],
+  ['concert tickets 900 for 3 Jan', { amount: 900, merchant: 'Concert Tickets for 3 Jan', date: TODAY }],
+  ['birthday present 250 for 14 Feb', { amount: 250, date: TODAY, category: 'gifts' }],
+  ['flights 4500 tomorrow', { amount: 4500, date: TODAY }],
+  ['gift 300 on 25-12', { amount: 300, date: '2026-12-25' }],
+  ['taxi 20 mon', { amount: 20, date: '2026-12-21' }],
+  ['groceries 800 last week', { amount: 800, date: '2026-12-19' }],
+  ['taxi fare 18 izolo', { amount: 18, date: '2026-12-25' }],
+  ['petrol 800 eergister', { amount: 800, date: '2026-12-24' }],
+
+  // Rhythms of a bill
+  ['gym 450 every 2 weeks', { amount: 450, recurring: { frequency: 'weekly', interval: 2 } }],
+  ['gym 450 fortnightly', { recurring: { frequency: 'weekly', interval: 2 } }],
+  ['insurance 900 quarterly', { recurring: { frequency: 'monthly', interval: 3 } }],
+  ['insurance 900 every three months', { recurring: { frequency: 'monthly', interval: 3 } }],
+  ['school fees 4500 per term', { recurring: { frequency: 'monthly', interval: 3 } }],
+  ['levy 1200 every 6 months', { recurring: { frequency: 'monthly', interval: 6 } }],
+  ['levy 1200 twice a year', { recurring: { frequency: 'monthly', interval: 6 } }],
+  ['cleaner 400 twice a month', { recurring: { frequency: 'weekly', interval: 2 } }],
+  ['gardener 300 every second friday', { recurring: { frequency: 'weekly', interval: 2, weekday: 'friday' } }],
+  ['car licence 800 once a year', { recurring: { frequency: 'yearly' } }],
+  ['domain 300 every 2 years', { recurring: { frequency: 'yearly', interval: 2 } }],
+  ['rent 6500 last day of the month', { recurring: { frequency: 'monthly', day: 31 } }],
+  ['rent 6500 month end', { recurring: { frequency: 'monthly', day: 31 } }],
+  // Instalments
+  ['couch 500 monthly for 12 months', { amount: 500, recurring: { frequency: 'monthly', day: null, remaining: 12 } }],
+  ['couch 12 x 500 monthly', { amount: 500, recurring: { frequency: 'monthly', day: null, remaining: 12 } }],
+  ['tv 300 weekly for 6 months', { amount: 300, recurring: { frequency: 'weekly', remaining: 26 } }],
+  ['insurance 900 quarterly for 2 years', { recurring: { frequency: 'monthly', interval: 3, remaining: 8 } }],
+  ['licence 700 yearly on 29 february', { recurring: { frequency: 'yearly', date: '2027-02-28', day: 29 } }],
+
+  // Sentences that need a second opinion keep our reading, marked unsure
+  ['my name is Thandi and I spent 200 on taxi', { amount: 200, unsure: true }],
+  ['went to the mall yesterday and bought shoes for 800 then had lunch for 150 and paid 40 for parking', { unsure: true }],
+  ['3 for 100', { amount: 100, unsure: true }],
+  ['atm withdrawal 1000', { amount: 1000, unsure: true }],
+  ['5km run entry 150', { amount: 150 }],
+  ['10 km taxi 30', { amount: 30, category: 'transport' }],
 ];
+
+// Everyday messages must never need AI.
+const CERTAIN = ['coffee 45', 'R250 petrol at Engen yesterday card', 'taxi 18', 'rent 8500', 'pnp 455.90', 'lunch at nandos 120', 'salary 25000', 'netflix 199 monthly'];
+for (const message of CERTAIN) test(`is sure about "${message}"`, () => assert.ok(parse(message).every(e => !e.unsure)));
+
+// [what follows "bill", the bill]
+const BILLS = [
+  ['rent 6500 on the 1st', { frequency: 'monthly', day: 1 }],
+  ['rent 6500 on the 31st', { frequency: 'monthly', day: 31 }],
+  ['car insurance 1200 debit order 3rd', { frequency: 'monthly', day: 3 }],
+  ['rent 6500 last day of the month', { frequency: 'monthly', day: 31 }],
+  ['rent 6500 end of the month', { frequency: 'monthly', day: 31 }],
+  ['rent 6500 month end', { frequency: 'monthly', day: 31 }],
+  ['netflix 199', { frequency: 'monthly', day: null }],
+  ['couch 12 x 500', { frequency: 'monthly', day: null, remaining: 12 }],
+  ['couch 500 x 12', { frequency: 'monthly', day: null, remaining: 12 }],
+  ['couch 500 for 6 payments', { frequency: 'monthly', day: null, remaining: 6 }],
+  ['car 4500 over 24 months', { frequency: 'monthly', day: null, remaining: 24 }],
+  ['gym 450 every 2 weeks', { frequency: 'weekly', interval: 2 }],
+];
+for (const [message, recurring] of BILLS) {
+  test(`reads the bill "${message}"`, () => {
+    const [entry, ...more] = parseQuickAdd(message, { today: TODAY, asBill: true });
+    assert.equal(more.length, 0);
+    assert.deepEqual(entry.recurring, recurring);
+    assert.ok(entry.amount > 0 && entry.merchant);
+  });
+}
+
+test('how often: the rhythm, every how many, and the day', () => {
+  const read = text => { const { rest, ...found } = extractFrequency(text) || {}; return found; };
+  assert.deepEqual(read('gym 450 monthly'), { frequency: 'monthly', day: null });
+  assert.deepEqual(read('gym 450 every 2 weeks'), { frequency: 'weekly', interval: 2 });
+  assert.deepEqual(read('gym 450 every other week'), { frequency: 'weekly', interval: 2 });
+  assert.deepEqual(read('fees 900 every quarter'), { frequency: 'monthly', interval: 3 });
+  assert.deepEqual(read('fees 900 half-yearly'), { frequency: 'monthly', interval: 6 });
+  assert.deepEqual(read('fees 900 every twelve months'), { frequency: 'monthly', interval: 12 });
+  assert.deepEqual(read('rent 6500 end of every month'), { frequency: 'monthly', day: 31 });
+  assert.deepEqual(read('rent 6500 monthly on the 25th'), { frequency: 'monthly', day: 25 });
+  assert.equal(extractFrequency('gym 450 every 2 weeks').rest, 'gym 450');
+  assert.equal(extractFrequency('gym at 6 pm 50'), null);
+  assert.equal(extractFrequency('lunch 120'), null);
+});
+
+test('the day a bill is due, as an answer', () => {
+  assert.deepEqual(['the 1st', '25', 'on the 3rd', 'month end', 'last day of the month', 'end of the month', 'friday', '32', 'lunch'].map(readBillDay),
+    [1, 25, 3, 31, 31, 31, null, null, null]);
+});
+
+test('PINs, codes and phone numbers are kept away from AI', () => {
+  for (const text of ['my pin is 1234', 'otp 482913', 'the code is 482913', 'call me on 082 555 0100']) assert.equal(looksPrivate(text), true, text);
+  for (const text of ['coffee 45', 'lunch at spar 120', 'how much did I spend']) assert.equal(looksPrivate(text), false, text);
+});
 
 for (const [message, expected] of PHRASES) {
   test(`parses "${message.replace(/\n/g, ' ⏎ ')}"`, () => {
@@ -171,6 +343,16 @@ const NOT_EXPENSES = [
   'hello', 'thanks!', 'help', 'summary', 'how much did I spend in december?', 'what did I spend on 12 december',
   'how much on coffee in 2026', 'can I afford shoes for 500?', 'show me groceries over 200', 'what is my biggest expense',
   'happy new year 🎉', '', '   ', 'where did my 5000 go?',
+  // Numbers that are not money
+  'my pin is 1234', 'otp 482913', 'the code is 482913', 'see you at 5', 'meeting at 3', 'turning 30 tomorrow',
+  '12 Main Road Sandton', 'i live at 45 Long Street', 'room 12', '5 stars', 'load shedding stage 6', 'bafana won 2-0',
+  'I wish I had 1000000', 'can you lend me 200', 'I need 200 for taxi', 'bread is now R20', 'petrol went up by 2 rand',
+  'call me on 082 555 0100', 'lotto numbers 5 12 23 34 41 49', 'I have 2 kids',
+  // Plans, loans and corrections have their own commands
+  'i want to save 10000 for a holiday by december', 'saving for a car 80000', 'i want to spend max 2000 on groceries',
+  'limit groceries to 2000', 'remind me to pay 6500 rent on the 1st', 'if I save 500 a month for 12 months', 'save 500 holiday',
+  'saved 200 on groceries', 'lent my brother 1000', 'borrowed 500 from my mom', 'I owe the bank 50000', 'my brother owes me 1000',
+  'was 50 not 45', '45 should be 54', 'i meant 54', 'nee dit was 50', 'ag sorry it was 54', 'it was 60 for 2',
 ];
 for (const message of NOT_EXPENSES) {
   test(`does not log "${message}"`, () => assert.equal(parse(message), null));

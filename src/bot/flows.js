@@ -14,35 +14,58 @@ import { deleteTrip } from '../services/trips.js';
 import { deleteUser } from '../services/userService.js';
 import { handleAdminAction } from './admin.js';
 import { payBills, runCommand } from './commands.js';
-import { answerEdit, answerSlip, handleEntryAction, saveEntries, splitNote } from './entries.js';
+import { answerEdit, answerSlip, askWhatFor, handleEntryAction, saveEntries, splitNote } from './entries.js';
 import { isUndo, parseCorrection } from './corrections.js';
-import { undoLast } from './undo.js';
-import { extractAmount, parseQuickAdd } from './quickAdd.js';
+import { reverse, undoLast } from './undo.js';
+import { extractAmount, looksLikeQuestion, parseQuickAdd, paymentMethod, readBillDay } from './quickAdd.js';
 
 // These always mean the command, even while the bot is waiting for an answer.
-const LEAVES_FLOW = /^(?:\/?(?:help|menu|hi|hello|summary|recent|bills?|budgets?|goals?|dashboard|settings|export|review|categories|household|undo|stop|left))$/i;
+const LEAVES_FLOW = /^(?:\/?(?:help|menu|hi|hello|summary|recent|bills?|budgets?|goals?|dashboard|settings|export|review|categories|household|undo|left|owed|debts|trips|today))$/i;
+// While a question is open these only close it. ("stop" by itself otherwise stops the summaries.)
+const CLOSES = /^(?:cancel|no|nope|no thanks|never ?mind|nothing|stop|skip|forget it|i (?:don'?t|do not) know|dunno|idk|no idea|not sure|nee|los dit|los maar|ek weet nie)[.!]*$/i;
+const CLOSED = { import: null, wipe: '👍 Nothing was erased.', edit: '👍 OK, I left it as it is.', slip: '👍 OK, I left it as it is.', split: '👍 OK, not split.', 'bill-day': '👍 OK, the date stays as it is.' };
+
+/** "60", "R60" or "it was 60": an amount and nothing else. */
+function onlyAmount(ctx, text) {
+  const money = extractAmount(text);
+  if (money && !money.rest) return money;
+  const fix = parseCorrection(text, ctx);
+  const keys = fix?.action === 'patch' ? Object.keys(fix.patch) : [];
+  return keys.includes('total') && keys.every(k => k === 'total' || k === 'currency') ? { amount: fix.patch.total, currency: fix.patch.currency || null } : null;
+}
 
 // ── Answers ──────────────────────────────────────────────────────────────────
 
 const STEPS = {
+  /** After "expense": "lunch 120" is read as usual, "lunch" alone gets asked what it cost. */
   async expense(ctx, _data, text) {
-    if (extractAmount(text)) return false; // the ordinary reading takes it from here
-    await setSession(ctx.user.phone, 'expense');
-    await ctx.reply('How much was it? For example *lunch 120*, or just *120*. Send *cancel* to stop.');
+    if (extractAmount(text) || looksLikeQuestion(text) || text.split(/\s+/).length > 6) return false;
+    await setSession(ctx.user.phone, 'how-much', { what: text, asked: true });
+    await ctx.reply(`How much was the ${text.toLowerCase()}? Just the amount is fine, like *120*.`);
     return true;
   },
 
   async 'what-for'(ctx, pending, text) {
+    const again = async change => { await askWhatFor(ctx, { ...pending, ...change }); return true; };
+    // "it was 60" corrects the amount that was asked about; "yesterday" and "cash" add to it.
+    const money = onlyAmount(ctx, text);
+    if (money) return again({ amount: Math.sign(pending.amount) * money.amount, currency: money.currency || pending.currency });
+    const day = extractDate(text, ctx.today);
+    if (day.date && !day.rest.trim()) return again({ date: day.date });
+    if (paymentMethod(text)) return again({ paymentMethod: paymentMethod(text) });
+    if (looksLikeQuestion(text)) { await setSession(ctx.user.phone, 'what-for', pending); return false; }
+    if (!/\p{L}/u.test(text)) return again({}); // "0" is not a name
     if (extractAmount(text) && parseQuickAdd(text, ctx)?.every(e => e.merchant)) return false; // a new expense
-    const parsed = parseQuickAdd(`${Math.abs(pending.amount)} ${text}`, ctx);
+    const parsed = parseQuickAdd(`R${Math.abs(pending.amount)} ${text}`, ctx);
     if (parsed?.length !== 1 || !parsed[0].merchant) return false;
     const [entry] = parsed;
     await saveEntries(ctx, [{
       ...entry,
+      unsure: false,
       amount: pending.amount,
-      currency: pending.currency || entry.currency,
+      currency: pending.currency,
       type: pending.type === 'income' ? 'income' : entry.type,
-      date: /\b(?:yesterday|today|last|on)\b|\d/i.test(text) ? entry.date : pending.date,
+      date: entry.date !== ctx.today ? entry.date : pending.date,
       paymentMethod: entry.paymentMethod || pending.paymentMethod,
       tags: [...new Set([...(pending.tags || []), ...entry.tags])],
       isBusiness: entry.isBusiness || pending.isBusiness,
@@ -52,12 +75,14 @@ const STEPS = {
 
   /** "coffee" was looked up; "45" right after it is what the coffee cost. */
   async 'how-much'(ctx, { what, asked }, text) {
-    const answer = parseQuickAdd(text, ctx);
-    if (answer?.length !== 1 || answer[0].merchant) return false;
-    if (!asked && parseCorrection(text, ctx)) return false; // "it was 50" is about the last expense
-    const entries = parseQuickAdd(`${what} ${text}`, ctx);
+    // "45", "45 cash yesterday", and after being asked also "it was 45".
+    const parsed = parseQuickAdd(text, ctx);
+    const answer = parsed?.length === 1 && !parsed[0].merchant ? parsed[0] : null;
+    const money = answer || (asked && onlyAmount(ctx, text));
+    if (!money || (!asked && parseCorrection(text, ctx))) return false; // "it was 50" is about the last expense
+    const entries = parseQuickAdd(`${what} ${money.amount}`, ctx);
     if (entries?.length !== 1 || !entries[0].merchant) return false;
-    await saveEntries(ctx, entries);
+    await saveEntries(ctx, [{ ...entries[0], unsure: false, currency: money.currency, ...(answer && { date: answer.date, paymentMethod: answer.paymentMethod, tags: answer.tags, isBusiness: answer.isBusiness }) }]);
     return true;
   },
 
@@ -65,6 +90,7 @@ const STEPS = {
   slip: (ctx, data, text) => answerSlip(ctx, data, text),
 
   async split(ctx, { id, ways }, text) {
+    if (/\d/.test(text)) return false; // names, not a new message
     const split = parseCorrection(`split with ${text.replace(/^with\s+/i, '')}`, ctx);
     if (split?.action !== 'split') return false;
     await ctx.reply(await splitNote(ctx, await ownEntry(ctx.user, id), split.people, ways));
@@ -73,11 +99,11 @@ const STEPS = {
 
   async 'bill-day'(ctx, { id }, text) {
     const { today } = ctx;
-    const day = text.match(/^(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:\s+(?:of\s+)?(?:every|each)\s+month)?$/i);
-    const nextDue = day ? nearestMonthDay(Number(day[1]), today, true) : extractDate(text, today, { future: true }).date;
+    const day = readBillDay(text); // "the 25th", "month end"
+    const nextDue = day ? nearestMonthDay(day, today, true) : extractDate(text, today, { future: true }).date;
     if (!nextDue) return false;
     const before = await ownRecurring(ctx.user, id);
-    const bill = await updateRecurring(ctx.user, id, { nextDue, ...(day && { anchorDay: Number(day[1]) }) });
+    const bill = await updateRecurring(ctx.user, id, { nextDue, ...(day && { anchorDay: day }) });
     await ctx.done('bills', { bills: [{ id, before }] });
     await ctx.reply(`📅 *${bill.merchant}* is next due ${relativeDay(bill.nextDue, today, { inline: true })}, ${bill.frequency}.`);
     return true;
@@ -95,9 +121,29 @@ const STEPS = {
   },
 };
 
+// What "it was 3500" can change straight after it was set, by sending the same words with the new number.
+const REDO = new Set(['budget', 'goal', 'debt', 'settle', 'saving', 'trip', 'bills']);
+
+/** The words of the last message with its amount replaced, or null when that is not what `text` asks. */
+async function sameWithAmount(ctx, note, text) {
+  const { kind, said, redo } = note;
+  if (!said || ctx.replyTo || !(REDO.has(kind) || redo)) return null;
+  const money = onlyAmount(ctx, text);
+  if (!money || extractAmount(text)?.rest === '') return null; // a bare number is not a correction
+  const km = kind === 'trip' ? said.match(/\d+(?:[.,]\d+)?(?=\s*(?:km|kms|kilomet|k's))/i) : null;
+  const old = km ? { before: said.slice(0, km.index), after: said.slice(km.index + km[0].length) } : extractAmount(said);
+  if (!old) return null;
+  if (!redo && !(await reverse(ctx, note, { quiet: true }))) {
+    await ctx.reply('I could not change that one. Please send it again with the right amount.');
+    return true;
+  }
+  return `${old.before}${money.amount}${old.after}`;
+}
+
 /**
  * Use a message as the answer to an open question.
- * @returns {Promise<boolean>} false when there is none, or it was not an answer
+ * @returns {Promise<boolean|string>} false when there is none, or it was not an answer.
+ *   A string is the message to read in its place: the last one, with a corrected amount.
  */
 export async function continueFlow(ctx, text) {
   const session = await getSession(ctx.user.phone);
@@ -106,13 +152,21 @@ export async function continueFlow(ctx, text) {
   await clearSession(ctx.user.phone);
   if (session.step === 'done') {
     const { messageId } = session.data;
-    if (!isUndo(text) || (ctx.replyTo && ctx.replyTo !== messageId)) return false;
-    await undoLast(ctx, session.data, text);
-    return true;
+    if (isUndo(text) && !(ctx.replyTo && ctx.replyTo !== messageId)) {
+      await undoLast(ctx, session.data, text);
+      return true;
+    }
+    return (await sameWithAmount(ctx, session.data, text)) || false;
   }
   const step = STEPS[session.step];
   if (!step || LEAVES_FLOW.test(text)) return false;
-  return step(ctx, session.data || {}, text);
+  const data = session.data || {};
+  const open = session.step !== 'how-much' || data.asked; // a lookup is not a question
+  if (open && CLOSED[session.step] !== null && CLOSES.test(text)) {
+    await ctx.reply(CLOSED[session.step] || '👍 OK, nothing saved.');
+    return true;
+  }
+  return step(ctx, data, text);
 }
 
 // ── Import ───────────────────────────────────────────────────────────────────

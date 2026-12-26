@@ -336,3 +336,324 @@ test('odd input never crashes the bot', async () => {
   }
   delete app.state.answerAi;
 });
+
+// ── What a message means ─────────────────────────────────────────────────────
+
+const debts = () => app.prisma.debt.findMany({ where: { settledAt: null }, orderBy: { createdAt: 'asc' } });
+const amounts = async () => (await entries()).map(e => [e.type === 'income' ? '+' : '', e.merchant, e.total].join(''));
+
+test('a bare year after a category is an amount, and "in 2026" still asks', async () => {
+  await say('groceries 2000');
+  await say('rent 2050');
+  assert.deepEqual(await amounts(), ['Groceries2000', 'Rent2050']);
+  assert.match(await say('groceries in 2026'), /R 2,000\.00.*2026/s);
+  assert.match(await say('summary 2026'), /2026/);
+  assert.equal((await entries()).length, 2);
+});
+
+test('a list under a shop is one visit with its items', async () => {
+  assert.match(await say('Checkers\nmilk 35\nbread 20\ntotal 55'), /Checkers.*R 55\.00/);
+  const entry = await only();
+  const items = await app.prisma.receiptItem.findMany({ where: { receiptId: entry.id }, orderBy: { total: 'desc' } });
+  assert.deepEqual([entry.merchant, entry.total, items.map(i => [i.name, i.total])], ['Checkers', 55, [['Milk', 35], ['Bread', 20]]]);
+  assert.equal(app.state.aiRequests.length, 0);
+});
+
+test('a list without a shop is saved line by line, and the total line is not one of them', async () => {
+  await say('milk 35\nbread 20\ntotal 55');
+  assert.deepEqual(await amounts(), ['Milk35', 'Bread20']);
+});
+
+test('PINs, codes and phone numbers are not saved and not sent to AI', async () => {
+  for (const text of ['my pin is 1234', 'otp 482913', 'the code is 482913', 'call me on 082 555 0100']) {
+    assert.match(await say(text), /didn't get that/, text);
+  }
+  assert.equal(app.state.aiRequests.length, 0);
+  assert.equal((await entries()).length, 0);
+  assert.equal((await app.prisma.user.findUnique({ where: { id: user.id } })).name, 'Sam');
+});
+
+test('small talk with a number is not an expense', async () => {
+  const talk = ['see you at 5', 'meeting at 3', 'turning 30 tomorrow', '12 Main Road Sandton', 'room 12', '5 stars', 'bafana won 2-0',
+    'I wish I had 1000000', 'can you lend me 200', 'I need 200 for taxi', 'bread is now R20', 'call me later', '3 more days till payday'];
+  for (const text of talk) {
+    app.state.aiAnswers.push(heard({ intent: 'other' }));
+    await say(text);
+    app.state.aiAnswers.length = 0;
+  }
+  assert.equal((await entries()).length, 0);
+  assert.equal((await app.prisma.user.findUnique({ where: { id: user.id } })).name, 'Sam');
+});
+
+test('plans become goals, budgets and bills, not spending', async () => {
+  assert.match(await say('i want to save 10000 for a holiday by december'), /Goal set.*Holiday.*R 10,000/s);
+  assert.match(await say('saving for a car 80000'), /Goal set.*Car.*R 80,000/s);
+  assert.match(await say('i want to spend max 2000 on groceries'), /Budget set.*Groceries.*R 2,000/s);
+  assert.match(await say('limit transport to 1 500'), /Budget set.*Transport.*R 1,500/s);
+  assert.match(await say('remind me to pay 6500 rent on the 1st'), /Rent.*R 6,500\.00 monthly/s);
+  assert.equal((await app.prisma.recurring.findFirst()).anchorDay, 1);
+  assert.equal((await entries()).length, 0);
+});
+
+test('saving towards a goal that does not exist explains how to start one', async () => {
+  assert.match(await say('save 500 holiday'), /no goal called "holiday".*\*goal holiday 10000\*/s);
+  app.state.aiAnswers.push(heard({ intent: 'other' }), heard({ intent: 'other' }));
+  await say('saved 200 on groceries');
+  await say('if I save 500 a month for 12 months');
+  assert.equal((await entries()).length, 0);
+  assert.equal(await app.prisma.goal.count(), 0);
+});
+
+test('a story with several amounts is read by Gemini; ours is kept only when Gemini is down', async () => {
+  const story = 'went to the mall and bought shoes for 800 then had lunch for 150';
+  app.state.aiAnswers.push(heard({ entries: [
+    { type: 'expense', amount: 800, currency: null, merchant: 'Shoes', category: 'shopping', date: null, payment_method: null, note: null, repeats: 'none' },
+    { type: 'expense', amount: 150, currency: null, merchant: 'Lunch', category: 'dining', date: null, payment_method: null, note: null, repeats: 'none' },
+  ] }));
+  await say(story);
+  assert.deepEqual(await amounts(), ['Shoes800', 'Lunch150']);
+  app.state.aiAnswers.push({ status: 500, error: 'down' }, { status: 500, error: 'down' }, { status: 500, error: 'down' });
+  await say('unleaded 95 for 800 at 3 garages');
+  assert.equal((await entries()).length, 3);
+});
+
+test('money that comes in is income', async () => {
+  for (const text of ['sassa grant 2180', 'pension 4200', 'mom sent me 500', 'got R500 from mom', 'tips 320', 'pay day 15000', 'Sam paid me back 200']) await say(text);
+  const list = await entries();
+  assert.deepEqual(list.map(e => e.type), Array(7).fill('income'));
+  assert.deepEqual(list.map(e => e.total), [2180, 4200, 500, 500, 320, 15000, 200]);
+  assert.equal(app.state.aiRequests.length, 0);
+});
+
+test('a refund from a shop is spending that came back, and a tip belongs to the meal', async () => {
+  await say('got 350 back from takealot');
+  await say('lunch 120, R50 tip');
+  const [refund, lunch] = await entries();
+  assert.deepEqual([refund.type, refund.total, refund.merchant], ['expense', -350, 'Takealot']);
+  assert.deepEqual([lunch.type, lunch.total, lunch.tip, lunch.merchant], ['expense', 170, 50, 'Lunch']);
+});
+
+test('"my brother" and "the bank" are people one can owe', async () => {
+  assert.match(await say('lent my brother 1000'), /My brother owes you \*R 1,000\.00\*/);
+  assert.match(await say('borrowed 500 from my mom'), /You owe My mom \*R 500\.00\*/);
+  assert.match(await say('I owe the bank 50000'), /You owe The bank/);
+  assert.match(await say('lent 500 to my sister for school shoes'), /school shoes.*My sister owes you/s);
+  assert.match(await say('my brother owes me 200'), /My brother owes you \*R 1,200\.00\*/);
+  assert.deepEqual((await debts()).map(d => [d.person, d.amount]), [['My brother', 1000], ['My mom', -500], ['The bank', -50000], ['My sister', 500], ['My brother', 200]]);
+  assert.equal((await entries()).length, 0);
+});
+
+test('a payment settles a debt only in the right direction and without "for"', async () => {
+  await say('lent Sam 200');
+  await say('paid Sam 300 for the tyres');
+  assert.deepEqual(await amounts(), ['Sam300']);
+  assert.match(await say('Sam paid for lunch 150'), /\*I owe Sam 150 for lunch\*/);
+  await say('paid Sam 50'); // I owe Sam nothing, so this is an expense
+  assert.deepEqual((await debts()).map(d => d.amount), [200]);
+  assert.match(await say('Sam paid 100'), /Still open with Sam: R 100\.00/);
+  assert.match(await say('got 100 back from Sam'), /All settled with Sam/);
+  assert.deepEqual(await amounts(), ['Sam300', 'Sam50']);
+  await say('borrowed 300 from Lerato');
+  assert.match(await say('gave Lerato her 300'), /All settled with Lerato/);
+});
+
+test('someone who paid, without a debt, gets a second opinion', async () => {
+  app.state.aiAnswers.push(heard({ intent: 'other' }));
+  assert.match(await say('Thabo paid 500'), /didn't get that/);
+  assert.equal(app.state.aiRequests.length, 1);
+  assert.equal((await entries()).length, 0);
+});
+
+test('a split by head count saves the expense and asks for the names', async () => {
+  assert.match(await say('split 1200 rent with 2 housemates'), /Split 3 ways, so R 400\.00 each\. Who with\?/);
+  assert.match(await say('Sam and Alex'), /Sam and Alex each owe you \*R 400\.00\*/);
+  assert.match(await say('we split 600 4 ways'), /Split 4 ways, so R 150\.00 each/);
+  assert.match(await say('Thandi'), /Thandi owes you \*R 150\.00\*/);
+  assert.match(await say('split the bill 600 with 3 friends'), /Split 4 ways/);
+  assert.match(await say('coffee 45'), /Coffee/); // not taken for a name
+  assert.deepEqual(await amounts(), ['Rent1200', 'Shared expense600', 'Shared expense600', 'Coffee45']);
+  assert.deepEqual((await debts()).map(d => [d.person, d.amount]), [['Sam', 400], ['Alex', 400], ['Thandi', 150]]);
+});
+
+test('"remove 45" finds the entry with that amount and asks first', async () => {
+  await say('coffee 45');
+  await say('lunch 80');
+  const [question] = await app.say(user, 'remove 45');
+  assert.match(question.text, /Delete this one\?\n.*Coffee/);
+  assert.equal((await entries()).length, 2);
+  await app.tap(user, button(question, 'Delete'));
+  assert.deepEqual(await amounts(), ['Lunch80']);
+  assert.match(await say('remove 999'), /could not find an entry of R 999\.00/);
+});
+
+test('corrections with both numbers change the last expense', async () => {
+  await say('coffee 45');
+  for (const [text, total] of [['was 50 not 45', 50], ['50 should be 54', 54], ['i meant 55', 55], ['nee dit was 50', 50], ['ag sorry it was 54', 54], ['it was 60 for 2', 60]]) {
+    await say(text);
+    assert.equal((await only()).total, total, text);
+  }
+  assert.equal(app.state.aiRequests.length, 0);
+});
+
+test('things that are bought are not corrections', async () => {
+  await say('coffee 45');
+  for (const text of ['shop 450', 'name tag 30', 'note book 45', 'tip 20', 'cat food 120', 'wait lunch 80']) await say(text);
+  assert.deepEqual(await amounts(), ['Coffee45', 'Shop450', 'Name Tag30', 'Note Book45', 'Tip20', 'Cat Food120', 'Lunch80']);
+  await say('shop: Spar');
+  await say('total was 90');
+  const last = (await entries()).pop();
+  assert.deepEqual([last.merchant, last.total], ['Spar', 90]);
+});
+
+test('"it was 3500" changes what was just set, not the last expense', async () => {
+  await say('coffee 45');
+  assert.match(await say('budget groceries 3000'), /R 3,000/);
+  assert.match(await say('it was 3500'), /Budget set.*R 3,500/s);
+  assert.equal((await app.prisma.budget.findFirst()).amount, 3500);
+
+  await say('goal holiday 10000');
+  assert.match(await say('sorry it was 12000'), /Goal set.*R 12,000/s);
+  assert.deepEqual((await app.prisma.goal.findMany()).map(g => g.target), [12000]);
+  await say('save 500 holiday');
+  assert.match(await say('it was 400'), /Added R 400\.00/);
+  assert.equal((await app.prisma.goal.findFirst()).saved, 400);
+
+  await say('lent Sam 200');
+  assert.match(await say('it was 250'), /Sam owes you \*R 250\.00\*/);
+  assert.deepEqual((await debts()).map(d => d.amount), [250]);
+
+  await say('trip 45km to client');
+  assert.match(await say('it was 54'), /54 km/);
+  assert.deepEqual((await app.prisma.trip.findMany()).map(t => t.km), [54]);
+
+  await say('bill netflix 199 monthly');
+  assert.match(await say('it was 229'), /Netflix.*R 229\.00 monthly/s);
+  assert.deepEqual((await app.prisma.recurring.findMany()).map(b => b.amount), [229]);
+
+  assert.deepEqual(await amounts(), ['Coffee45']);
+  await say('lunch 80');
+  await say('it was 90');
+  assert.deepEqual(await amounts(), ['Coffee45', 'Lunch90']);
+});
+
+test('an open question can be closed, corrected or answered in parts', async () => {
+  for (const word of ['cancel', 'never mind', 'nothing', 'no', 'i dont know', 'stop']) {
+    await say('45');
+    assert.match(await say(word), /OK, nothing saved/, word);
+  }
+  assert.equal((await entries()).length, 0);
+  assert.equal((await app.prisma.user.findUnique({ where: { id: user.id } })).summaries, true);
+
+  await say('45');
+  assert.match(await say('it was 60'), /What was the \*R 60\.00\* for\?/);
+  assert.match(await say('50'), /What was the \*R 50\.00\* for\?/);
+  assert.match(await say('yesterday'), /What was the \*R 50\.00\* for\?/);
+  assert.match(await say('cash'), /What was the \*R 50\.00\* for\?/);
+  await say('2 coffees');
+  const entry = await only();
+  assert.deepEqual([entry.merchant, entry.total, entry.paymentMethod, entry.date.toISOString().slice(0, 10)], ['2 Coffees', 50, 'Cash', day(-1)]);
+});
+
+test('a question while one is open is answered, and the open one stays', async () => {
+  await say('coffee 30');
+  await say('45');
+  assert.match(await say('how much did I spend this month'), /R 30\.00/);
+  await say('lunch');
+  assert.deepEqual(await amounts(), ['Coffee30', 'Lunch45']);
+});
+
+test('"expense" walks through it: what, then how much', async () => {
+  await say('expense');
+  assert.match(await say('cancel'), /OK, nothing saved/);
+  await say('expense');
+  assert.match(await say('lunch'), /How much was the lunch\?/);
+  assert.match(await say('120'), /Lunch.*R 120\.00/);
+  await say('expense');
+  assert.match(await say('taxi'), /How much was the taxi\?/);
+  assert.match(await say('it was 18'), /Taxi.*R 18\.00/);
+  assert.deepEqual(await amounts(), ['Lunch120', 'Taxi18']);
+});
+
+test('"stop" outside a question still stops the summaries', async () => {
+  assert.match(await say('stop'), /only answer when you write/);
+});
+
+test('questions about loans, savings and what is left go to the right place', async () => {
+  await say('lent Sam 200');
+  assert.match(await say('how much does Sam owe me'), /Sam\* owes you R 200\.00/);
+  assert.match(await say('how much do I owe'), /Who owes what/);
+  assert.match(await say('how much have I saved'), /No savings goals yet/);
+  assert.match(await say('how much money do I have'), /my income is 25000/);
+  assert.equal(app.state.aiRequests.length, 0);
+});
+
+test('questions by day, since a day, by payment, for work and for two categories', async () => {
+  await say('taxi 20 yesterday cash');
+  await say('petrol 500 card for work');
+  await say('lunch 120');
+  assert.match(await say('what did I spend yesterday'), /R 20\.00/);
+  assert.match(await say('how much since yesterday'), /R 640\.00/);
+  assert.match(await say('how much on transport and fuel'), /R 520\.00.*Transport and .*Fuel/s);
+  assert.match(await say('how much cash did I spend'), /R 20\.00.*paid by Cash/s);
+  assert.match(await say('how much for work'), /R 500\.00.*for business/s);
+  assert.match(await say('how many times did I eat out'), /\*1\* expense.*Eating out/s);
+  assert.match(await say("what's my biggest expense"), /Biggest expenses.*Petrol/s);
+  assert.equal(app.state.aiRequests.length, 0);
+  app.state.aiAnswers.push(heard({ intent: 'other' }));
+  assert.match(await say('how much did I spend on unicorn rides'), /didn't get that/); // unknown words are for Gemini, not a search
+  assert.equal(app.state.aiRequests.length, 1);
+});
+
+test('a bill knows its day: the 1st, the 31st, month end', async () => {
+  const due = async text => { await say(text); const bill = await app.prisma.recurring.findFirst({ orderBy: { createdAt: 'desc' } }); return [bill.frequency, bill.anchorDay]; };
+  assert.deepEqual(await due('bill rent 6500 on the 1st'), ['monthly', 1]);
+  assert.deepEqual(await due('bill insurance 890 on the 31st'), ['monthly', 31]);
+  assert.deepEqual(await due('bill car insurance 1200 debit order 3rd'), ['monthly', 3]);
+  assert.deepEqual(await due('bill levy 1800 month end'), ['monthly', 31]);
+  assert.deepEqual(await due('bill loan 2500 on the last day of the month'), ['monthly', 31]);
+  assert.equal((await app.prisma.recurring.findFirst({ where: { merchant: 'Rent' } })).nextDue.getUTCDate(), 1);
+  assert.equal((await entries()).length, 0);
+});
+
+test('"month end" answers when a bill is due', async () => {
+  const [saved] = await app.say(user, 'gym 500 monthly');
+  await app.tap(user, button(saved, 'Change day'));
+  assert.match(await say('month end'), /Gym.*next due/);
+  assert.equal((await app.prisma.recurring.findFirst()).anchorDay, 31);
+});
+
+test('a time of day is not a monthly bill, a shop or the amount', async () => {
+  await say('gym at 6 pm 50');
+  await say('car wash 120 at 3pm');
+  await say('haircut 180 at 5');
+  assert.deepEqual(await amounts(), ['Gym50', 'Car Wash120', 'Haircut180']);
+  assert.equal(await app.prisma.recurring.count(), 0);
+});
+
+test('commands need the whole message to fit', async () => {
+  await say('5km run entry 150');
+  await say('10 km taxi 30');
+  assert.equal(await app.prisma.trip.count(), 0);
+  assert.deepEqual(await amounts(), ['5km Run Entry150', '10 Km Taxi30']);
+  assert.match(await say('my name is Thandi'), /Nice to meet you, Thandi/);
+  app.state.aiAnswers.push({ status: 500, error: 'down' }, { status: 500, error: 'down' }, { status: 500, error: 'down' });
+  await say('my name is Sipho and I spent 200 on taxi');
+  assert.equal((await app.prisma.user.findUnique({ where: { id: user.id } })).name, 'Thandi');
+});
+
+test('"cancel gym membership 300" asks before it stops the bill', async () => {
+  await say('bill gym 599 monthly');
+  const [question] = await app.say(user, 'cancel gym membership 300');
+  assert.match(question.text, /Stop tracking \*Gym\*/);
+  assert.equal((await app.prisma.recurring.findFirst()).active, true);
+  await app.tap(user, button(question, 'Stop it'));
+  assert.equal((await app.prisma.recurring.findFirst()).active, false);
+});
+
+test('a tracked bill gets a new amount with "is now" and "change … to"', async () => {
+  await say('bill gym 599 monthly');
+  assert.match(await say('gym is now 650'), /Gym\* is now R 650\.00 monthly \(was R 599\.00\)/);
+  assert.match(await say('change gym to 700'), /R 700\.00/);
+  assert.equal((await app.prisma.recurring.findFirst()).amount, 700);
+  assert.equal((await entries()).length, 0);
+});

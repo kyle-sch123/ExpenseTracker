@@ -52,11 +52,27 @@ const PATCHES = [
   ['return within 30 days', { returnBy: '2027-01-25' }],
   ['that was a refund', { refund: true }],
   ['it was income', { type: 'income' }],
-  ['tip 20', { tip: 20 }],
+  ['tip was 20', { tip: 20 }],
+  // A field name with a cue is a correction; without one it is something bought (below).
+  ['total was 800', { total: 800 }],
+  ['shop: Spar', { merchant: 'Spar' }],
+  ['shop is Spar', { merchant: 'Spar' }],
+  ['category fuel', { category: 'gas' }],
+  ['amount 75', { total: 75 }],
+  // Both numbers said: the right one wins.
+  ['was 50 not 45', { total: 50 }],
+  ['45 should be 54', { total: 54 }],
+  ['not 45, 54', { total: 54 }],
+  ['i meant 54', { total: 54 }],
+  ['nee dit was 50', { total: 50 }],
+  ['ag sorry it was 54', { total: 54 }],
+  ['it was 50 rand not dollars', { total: 50, currency: 'ZAR' }],
+  ['it was 60 for 2', { total: 60 }],
 ];
 for (const [text, want] of PATCHES) test(`"${text}" changes the last entry`, () => assert.deepEqual(patchOf(text), want));
 
 const REPLIES = [
+  ['tip 20', { tip: 20 }],
   ['50', { total: 50 }],
   ['R50', { total: 50, currency: 'ZAR' }],
   ['fuel', { category: 'gas' }],
@@ -75,6 +91,9 @@ for (const [text, want] of REPLIES) {
 const NOT_CORRECTIONS = [
   'coffee 45', 'lunch 120 at Spar', 'summary', 'help', 'how much did I spend on fuel?', 'petrol 500 card',
   'budget groceries 3000', 'netflix 199 monthly', 'split the atom', 'was it 50 or 60 at spar that day',
+  // New expenses that start like the name of a field.
+  'total 800', 'shop 450', 'store 200', 'name tag 30', 'place mats 150', 'note book 45', 'tip 20', 'cat food 120',
+  'wait lunch 80', 'no sugar 12', 'actually lunch 80', 'date night 600',
 ];
 for (const text of NOT_CORRECTIONS) test(`"${text}" is not a correction`, () => assert.equal(read(text), null));
 

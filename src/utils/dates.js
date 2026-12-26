@@ -142,10 +142,12 @@ export function relativeDay(date, today, { inline = false } = {}) {
 /** A day/month without a year means the most recent one that has passed. */
 function resolvePastYear(month, day, today, future) {
   const year = Number(today.slice(0, 4));
-  const candidate = makeYmd(year, month, day);
+  // "29 feb" in a year without one is the last day of February.
+  const inYear = y => makeYmd(y, month, day) || (Number(month) === 2 && Number(day) === 29 ? makeYmd(y, 2, 28) : null);
+  const candidate = inYear(year);
   if (!candidate) return null;
-  if (future) return candidate >= today ? candidate : makeYmd(year + 1, month, day);
-  return candidate <= today ? candidate : makeYmd(year - 1, month, day);
+  if (future) return candidate >= today ? candidate : inYear(year + 1);
+  return candidate <= today ? candidate : inYear(year - 1);
 }
 
 function fullYear(y) {
@@ -157,6 +159,59 @@ function weekdayIndex(word) {
   return WEEKDAYS.findIndex(w => w.startsWith(word.slice(0, 3).toLowerCase()));
 }
 
+const LEAD = '(?:\\b(?:on|from|dated|by|since)\\s+)?(?:the\\s+)?';
+const PART_OF_DAY = '(?:\\s+(?:night|morning|afternoon|evening))?';
+// "1/4 chicken" is a quarter, not the first of April.
+const FRACTION = /^(?:1\/2|1\/3|2\/3|1\/4|3\/4)$/;
+
+// [pattern, (match, today, future) => "YYYY-MM-DD" or null]. The first that gives a date wins.
+const DATE_RULES = [
+  [new RegExp(`${LEAD}\\b(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})\\b`, 'i'),
+    m => makeYmd(m[1], m[2], m[3])],
+  // Day first, as written in South Africa.
+  [new RegExp(`${LEAD}\\b(\\d{1,2})[/-](\\d{1,2})[/-](\\d{4}|\\d{2})\\b`, 'i'),
+    m => makeYmd(fullYear(m[3]), m[2], m[1])],
+  [new RegExp(`${LEAD}\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTH_WORDS})\\b\\.?(?:,?\\s+(\\d{4})\\b)?`, 'i'),
+    (m, today, future) => (m[3] ? makeYmd(m[3], MONTH_LOOKUP[m[2].toLowerCase()], m[1])
+      : resolvePastYear(MONTH_LOOKUP[m[2].toLowerCase()], m[1], today, future))],
+  [new RegExp(`${LEAD}\\b(${MONTH_WORDS})\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?!\\s*[.,]\\d)(?:,?\\s+(\\d{4})\\b)?`, 'i'),
+    (m, today, future) => (m[3] ? makeYmd(m[3], MONTH_LOOKUP[m[1].toLowerCase()], m[2])
+      : resolvePastYear(MONTH_LOOKUP[m[1].toLowerCase()], m[2], today, future))],
+  [new RegExp(`${LEAD}\\b(\\d{1,2})/(\\d{1,2})\\b(?![/\\d])`, 'i'),
+    (m, today, future) => (FRACTION.test(`${m[1]}/${m[2]}`) && /^\s*\p{L}/u.test(m.input.slice(m.index + m[0].length))
+      ? null : resolvePastYear(m[2], m[1], today, future))],
+  [/\bon\s+(\d{1,2})-(\d{1,2})\b(?![-/\d])/i, (m, today, future) => resolvePastYear(m[2], m[1], today, future)],
+  [/\b(?:on\s+)?the\s+(\d{1,2})(?:st|nd|rd|th)\b/i, (m, today, future) => nearestMonthDay(Number(m[1]), today, future)],
+  [/\b(?:the\s+)?day before yesterday\b|\beergister(?:aand)?\b/i, (_m, today) => addDays(today, -2)],
+  [/\b(\d{1,3}|a|one|two|three|four|five|six)\s+(day|week)s?\s+ago\b/i,
+    (m, today) => addDays(today, -wordNumber(m[1]) * (m[2].toLowerCase() === 'week' ? 7 : 1))],
+  [/\b(?:yesterday|yday|gister(?:aand)?|izolo|last night)\b/i, (_m, today) => addDays(today, -1)],
+  [/\b(?:today|tonight|just now|this (?:morning|afternoon|evening)|vandag|vanoggend|vanaand|namhlanje)\b/i, (_m, today) => today],
+  [/\btomorrow\b/i, (_m, today) => addDays(today, 1)],
+  [/\blast week\b/i, (_m, today) => addDays(today, -7)],
+  [new RegExp(`\\b(?:(?:on|last|this|next)\\s+)(${WEEKDAY_WORDS})\\b${PART_OF_DAY}`, 'i'), (m, today, future) => nearestWeekday(m[1], today, future)],
+  [new RegExp(`\\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\\b${PART_OF_DAY}`, 'i'), (m, today, future) => nearestWeekday(m[1], today, future)],
+  // Short names and a bare "12th" only at the very end: "taxi 20 mon", "lunch 120 12th".
+  [/\b(mon|tues?|wed|thur?s?|fri|sat|sun)\s*$/i, (m, today, future) => nearestWeekday(m[1], today, future)],
+  [/\b(\d{1,2})(?:st|nd|rd|th)\s*$/i, (m, today, future) => nearestMonthDay(Number(m[1]), today, future)],
+];
+
+/**
+ * Like extractDate(), and also says where the date stood: `index` and the words
+ * themselves in `found`.
+ */
+export function findDate(text, today, { future = false } = {}) {
+  for (const [regex, build] of DATE_RULES) {
+    const m = text.match(regex);
+    if (!m) continue;
+    const date = build(m, today, future);
+    if (!date) continue;
+    const rest = `${text.slice(0, m.index)} ${text.slice(m.index + m[0].length)}`.replace(/\s{2,}/g, ' ').trim();
+    return { date, rest, index: m.index, found: m[0] };
+  }
+  return { date: null, rest: text, index: -1, found: '' };
+}
+
 /**
  * Find a date in free text. Returns { date, rest } where `rest` is the text with
  * the date words removed, or { date: null, rest: text }.
@@ -164,43 +219,9 @@ function weekdayIndex(word) {
  * By default ambiguous dates resolve to the past (expenses). With
  * `future: true` they resolve to the next occurrence (deadlines, bills).
  */
-export function extractDate(text, today, { future = false } = {}) {
-  const lead = '(?:\\b(?:on|from|dated|by|since)\\s+)?(?:the\\s+)?';
-  const rules = [
-    [new RegExp(`${lead}\\b(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})\\b`, 'i'),
-      m => makeYmd(m[1], m[2], m[3])],
-    // Day first, as written in South Africa.
-    [new RegExp(`${lead}\\b(\\d{1,2})[/-](\\d{1,2})[/-](\\d{4}|\\d{2})\\b`, 'i'),
-      m => makeYmd(fullYear(m[3]), m[2], m[1])],
-    [new RegExp(`${lead}\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTH_WORDS})\\b\\.?(?:,?\\s+(\\d{4})\\b)?`, 'i'),
-      m => (m[3] ? makeYmd(m[3], MONTH_LOOKUP[m[2].toLowerCase()], m[1])
-        : resolvePastYear(MONTH_LOOKUP[m[2].toLowerCase()], m[1], today, future))],
-    [new RegExp(`${lead}\\b(${MONTH_WORDS})\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?!\\s*[.,]\\d)(?:,?\\s+(\\d{4})\\b)?`, 'i'),
-      m => (m[3] ? makeYmd(m[3], MONTH_LOOKUP[m[1].toLowerCase()], m[2])
-        : resolvePastYear(MONTH_LOOKUP[m[1].toLowerCase()], m[2], today, future))],
-    [new RegExp(`${lead}\\b(\\d{1,2})/(\\d{1,2})\\b`, 'i'),
-      m => resolvePastYear(m[2], m[1], today, future)],
-    [/\b(?:on\s+)?the\s+(\d{1,2})(?:st|nd|rd|th)\b/i, m => nearestMonthDay(Number(m[1]), today, future)],
-    [/\b(?:the\s+)?day before yesterday\b/i, () => addDays(today, -2)],
-    [/\b(\d{1,3}|a|one|two|three|four|five|six)\s+(day|week)s?\s+ago\b/i,
-      m => addDays(today, -wordNumber(m[1]) * (m[2].toLowerCase() === 'week' ? 7 : 1))],
-    [/\b(?:yesterday|yday|gister)\b/i, () => addDays(today, -1)],
-    [/\b(?:today|tonight|just now|this (?:morning|afternoon|evening)|vandag)\b/i, () => today],
-    [/\b(?:last night)\b/i, () => addDays(today, -1)],
-    [/\btomorrow\b/i, () => addDays(today, 1)],
-    [new RegExp(`\\b(?:(?:on|last|this|next)\\s+)(${WEEKDAY_WORDS})\\b`, 'i'), m => nearestWeekday(m[1], today, future)],
-    [/\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i, m => nearestWeekday(m[1], today, future)],
-  ];
-
-  for (const [regex, build] of rules) {
-    const m = text.match(regex);
-    if (!m) continue;
-    const date = build(m);
-    if (!date) continue;
-    const rest = `${text.slice(0, m.index)} ${text.slice(m.index + m[0].length)}`.replace(/\s{2,}/g, ' ').trim();
-    return { date, rest };
-  }
-  return { date: null, rest: text };
+export function extractDate(text, today, options) {
+  const { date, rest } = findDate(text, today, options);
+  return { date, rest };
 }
 
 /** "the 15th" → the latest 15th that has passed, or the next one. */
@@ -254,8 +275,10 @@ export function extractPeriod(text, today) {
     return make(m, `${ty - 1}-03-01`, `${ty}-03-01`, `${ty} tax year`, 'taxyear');
   }
   if ((m = text.match(/\b(?:between|from)\s+(.+?)\s+(?:and|to|until|till)\s+(.+?)(?=$|[?.!])/i))) {
-    const a = extractDate(m[1], today).date;
     const b = extractDate(m[2], today).date;
+    // "from 1 to 15 december": the first day borrows the month of the second.
+    const a = extractDate(m[1], today).date
+      || (b && /^\d{1,2}(?:st|nd|rd|th)?$/.test(m[1]) ? makeYmd(b.slice(0, 4), b.slice(5, 7), parseInt(m[1], 10)) : null);
     if (a && b && a <= b) return make(m, a, addDays(b, 1), `${formatDay(a)} – ${formatDay(b)}`, 'custom');
   }
   if ((m = text.match(/\b(?:in\s+|over\s+|for\s+)?(?:the\s+)?(?:last|past)\s+(\d{1,3})\s+(day|week|month)s?\b/i))) {
@@ -263,6 +286,10 @@ export function extractPeriod(text, today) {
     const unit = m[2].toLowerCase();
     const start = unit === 'month' ? addMonths(today, -n) : addDays(tomorrow, -n * (unit === 'week' ? 7 : 1));
     return make(m, start, tomorrow, `last ${n} ${unit}${n === 1 ? '' : 's'}`, 'custom');
+  }
+  if ((m = text.match(/\bsince\s+(.+?)(?=$|[?.!])/i))) {
+    const from = extractDate(m[1], today);
+    if (from.date && from.date <= today && !from.rest.trim()) return make(m, from.date, tomorrow, `since ${formatDay(from.date, { today })}`, 'custom');
   }
   if ((m = text.match(/\btoday\b/i))) return make(m, today, tomorrow, 'today', 'day');
   if ((m = text.match(/\byesterday\b/i))) return make(m, addDays(today, -1), today, 'yesterday', 'day');
@@ -279,6 +306,11 @@ export function extractPeriod(text, today) {
   }
   if ((m = text.match(/\b(?:this|current)\s+year\b/i))) return make(m, `${year}-01-01`, `${year + 1}-01-01`, String(year), 'year');
   if ((m = text.match(/\b(?:last|previous)\s+year\b/i))) return make(m, `${year - 1}-01-01`, `${year}-01-01`, String(year - 1), 'year');
+  // One day: "on 3 dec", "on monday", "5/11".
+  const day = findDate(text, today);
+  if (day.date && day.date <= today) {
+    return make({ index: day.index, 0: day.found }, day.date, addDays(day.date, 1), formatDay(day.date, { today }), 'day');
+  }
   if ((m = text.match(new RegExp(`\\b(?:in\\s+|for\\s+|during\\s+)?(?:last\\s+)?(${MONTH_WORDS})\\b(?:\\s+(\\d{4})\\b)?`, 'i')))) {
     const mo = MONTH_LOOKUP[m[1].toLowerCase()];
     const y = m[2] ? Number(m[2]) : (mo <= month ? year : year - 1);
