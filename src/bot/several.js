@@ -203,7 +203,7 @@ function askTogether(parts) {
 }
 
 /** "Bills: rent 8500; gym 450" is what aboutMe.js made of their words. */
-const inTheirWords = said => said.replace(/^(?:per month\?|limits\?|bills:)\s+/, 'monthly: ').replace(/;\s/g, ', ');
+const inTheirWords = said => said.replace(/^limits a week\?\s+/, 'weekly: ').replace(/^(?:per month\?|limits\?|bills:)\s+/, 'monthly: ').replace(/;\s/g, ', ');
 
 /** One question can be open at a time. The others have to wait, or are answered with a whole sentence. */
 function oneQuestion(parts) {

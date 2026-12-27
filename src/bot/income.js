@@ -91,6 +91,18 @@ async function expecting(ctx, text, { isWaiting = false } = {}) {
   return expect(ctx, { ...read, date }, `_Once it is in, send *${read.who.toLowerCase()} paid me ${typed(ctx, read.said)}*.${read.date ? '' : ` I took ${TERMS} days: does it come sooner, just send the day.`}_`);
 }
 
+/** "I worked 3 days at 350 a day", which reads as "3 x 350": is that paid already? */
+function worked(ctx, text) {
+  const [entry, ...more] = parseQuickAdd(text, ctx) || [];
+  if (!entry || more.length || entry.unsure || entry.amount <= 0) return false;
+  const [who, sum] = [(entry.merchant || 'work').toLowerCase().replace(/^(?:overtime|shifts?|days?)$/, 'work'), typed(ctx, entry)];
+  const day = entry.date < ctx.today ? ` ${entry.date}` : '';
+  return ctx.refuse(`💰 *${formatMoney(entry.amount, entry.currency || ctx.user.currency)}*${entry.note ? ` (${entry.note})` : ''}: did you get it already, or is it still to come?`, [
+    { id: `log:received ${sum} from ${who}${day}`, title: '✅ I got it', also: '(?:(?:they|he|she) )?(?:already )?paid(?: (?:me|already))*|i (?:have |already )*(?:got|received) it(?: already)?', isYes: true },
+    { id: `say:expecting ${sum} from ${who}`, title: '⏳ Still to come', also: 'still.*|not (?:yet|paid)(?: .*)?|(?:they|he|she) (?:still )?(?:must|have to|has to|will) pay.*|(?:it is )?to come', isNo: true },
+  ], { typed: [{ id: `say:expecting ${sum} from ${who} on %s`, fill: '(?:(?:not yet|still to come|it comes|i get it|they pay|i get paid)[\\s,]+)?(?:on\\s+)?((?:(?:next|this)\\s+)?(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:the\\s+)?\\d{1,2}(?:st|nd|rd|th)|month\\s?end))' }] });
+}
+
 /** "Karoo Coffee will pay me 5000 on 30 Nov". What a friend will pay is what they owe. */
 const willPayMe = (ctx, who, words) => (isBusiness(ctx, who) ? expecting(ctx, `${words} from ${who}`) : false);
 
@@ -134,6 +146,7 @@ export const INCOME_COMMANDS = [
   [/^(?:(?:new|sent)\s+)?(?:invoice|faktuur)\s+(?=.*\d)(?=.*\b(?:to|aan)\s)(.+)$/i, (ctx, m) => invoiced(ctx, m[1])],
   [/^(?:(?:show|list|my|our|the|all|open|unpaid|outstanding|pending|what|which|are|do|i|have|expected)\s+)*(?:invoices|expected\s+(?:income|payments|money))(?:\s+(?:are|do|i|have|still|open|unpaid|outstanding))*\??$/i, showExpected],
   [/^(?:invoice|faktuur)\s+(\p{L}.*\d.*)$/iu, (ctx, m) => whichInvoice(ctx, m[1])],
+  [/^(?:(?:i|we)\s+)?(?:(?:have|also|just)\s+)*worked\s+(?:(?:extra|overtime)\s+)?((?:on|for|at|this|last|\d|r\s?\d|half\s|a\s)[^,;]*)$/i, (ctx, m) => (/\d/.test(m[1]) ? worked(ctx, m[1]) : false)],
   [new RegExp(`^${EXPECT}((?:refund\\s+(?:of\\s+)?)?${SUM}\\s+(?:\\p{L}+\\s+){0,2}from\\s+.+|(?:refund\\s+)?from\\s+\\D.*\\d.*)$`, 'iu'), (ctx, m) => expecting(ctx, m[2], { isWaiting: /wait/i.test(m[1]) })],
   [new RegExp(`^${EXPECT}${SUM}((?:\\s+(?:on|by|in|next|this|tomorrow|before)\\b.*)?)$`, 'i'), (ctx, m) => expectingFromWhom(ctx, m[2], m[3])],
   [new RegExp(`^${EXPECT}([^\\d]{2,40}?)\\s+${WILL}\\s+(?:pay|send|transfer|eft)\\s+(?:(?:me|us)\\s+)?(\\S*\\d.*)$`, 'i'), (ctx, m) => expecting(ctx, `${m[3]} from ${m[2]}`, { isWaiting: /wait/i.test(m[1]) })],

@@ -25,7 +25,7 @@ export const TAX = '(?:\\s+(?:after|before)\\s+(?:tax|deductions))?';
 const NAME_FIRST = new RegExp(`^(\\p{L}[^\\d]*?)[\\s:=-]+(${SUM}(?![\\p{L}\\d]).*)$`, 'iu');
 const SUM_FIRST = new RegExp(`^(${SUM})\\s+(?:(?:to|from|for)\\s+)?(\\p{L}[\\p{L}' -]*)$`, 'iu');
 /** "Sam 200 for tickets", "200 to Sam": ["Sam", "200 for tickets"] */
-function whoAndSum(item) {
+export function whoAndSum(item) {
   const [, who, sum] = item.match(NAME_FIRST) || [];
   if (who) return [who, sum];
   const [, first, name] = item.match(SUM_FIRST) || [];

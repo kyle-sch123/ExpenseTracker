@@ -24,6 +24,10 @@ const PUMP_PRICE = '(\\d{2}[.,]\\d{1,3})';
 
 const EACH = '(?:each|pp|p/p|per\\s+(?:person|head|night|session|lesson|class|ticket|item)|an?\\s+(?:head|night|session|lesson|class|ticket)|pn|p/n)';
 const THEM = '(?:people|persons?|pax|of\\s+us|adults|kids|guests|friends|nights?|sessions?|lessons?|class(?:es)?|tickets?|items?)';
+// "5 days 40 a day", "3 hours at 250 an hour". What is said of a week or a month is what they usually spend, see habits.js.
+const LONG = '(days?|hours?|hrs?)';
+const PER_ONE = '(?:(?:a|per|each|every)\\s+(day)|(?:an|per|each|every)\\s+(hour|hr)|/\\s?(day|hour|hr))';
+const isOneOf = (unit, ...said) => said.find(Boolean)?.[0].toLowerCase() === unit[0].toLowerCase();
 const WHEN = `(?:on\\s+)?(?:(?:last|this)\\s+)?(?:yesterday|today|(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:${MONTHS})[a-z]*(?:\\s+20\\d{2})?)${END}`;
 const IS_WHEN = new RegExp(`(?:^|\\s)${WHEN}$`, 'iu');
 const PAID_FOR_LONG = '(?:payments?|re-?payments?|instal+ments?|loan|finance|lease|contract|rent|policy|insurance|subscription|membership|bond|levy)';
@@ -139,6 +143,8 @@ const RULES = [
     // "Sam owes me 200 for 2 tickets at 100 each" says it already.
     valueOf(line.slice(0, at).match(SUM_BEFORE)?.[1]) === round2(Number(count) * valueOf(sum)) ? found : `${count} x ${sum}`)),
   rule(`(${N})\\s*${EACH}[\\s,]+(?:(?:for|x|times)\\s*)?(\\d{1,2})(?:\\s*x)?(?:\\s+${THEM})?${STOP}`, '$2 x $1'),
+  rule(`(?<=\\p{L}[\\s,]+)(?:for\\s+)?(\\d{1,2})\\s+${LONG}[\\s,]+(?:(?:at|@|for)\\s+)?(${N})\\s*${PER_ONE}${STOP}`, (found, count, unit, sum, day, hour, short) => (isOneOf(unit, day, hour, short) ? `${count} x ${sum}` : found)),
+  rule(`(${N})\\s*${PER_ONE}[\\s,]+(?:(?:for|x|times)\\s*)?(\\d{1,2})\\s+${LONG}${STOP}`, (found, sum, day, hour, short, count, unit) => (isOneOf(unit, day, hour, short) ? `${count} x ${sum}` : found)),
   rule(`(${N})\\s+(?:twice|each\\s+way)${STOP}`, '2 x $1'),
   rule(`(${N})\\s+(\\d{1,2})\\s+times${STOP}`, '$2 x $1'),
 

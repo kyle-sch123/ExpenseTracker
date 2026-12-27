@@ -8,6 +8,7 @@ import { extractDate, findDate } from '../utils/dates.js';
 import { round2 } from '../utils/money.js';
 import { isWhen } from './bills.js';
 import { isUndo, readDivision } from './corrections.js';
+import { monthlyKind, readRate } from './monthly.js';
 import { PAYDAY } from './payday.js';
 import { ABOUT_A_DEBT, FULL_NAME, I, PAID, PERSON, SUM, THEY, canBeName, people } from './names.js';
 import { extractAmount, isAside, looksLikeQuestion, parseQuickAdd, paymentMethod, readMoney, saysDivision, takeSource, tidyMessage } from './quickAdd.js';
@@ -183,7 +184,7 @@ const isDetail = (text, ctx) => isDay(text, ctx.today) || TAGS.test(text) || Boo
 // A quick look first, so that a plain message costs nothing.
 const HAS_CUE = new RegExp(`(?:\\b(?:owes?|skuld|borrowed|${LENT}|${PAID}|refunded|reimbursed|got|received|gekry|settled|split|shared?|halved|halves|half|fifty|dutch|moved?|transfer|shift(?:ed)?|deposit(?:ed)?|withdrew|withdraw|drew|took|atm|saved?|put|add(?:ed)?|trip|drove|drive|travell?ed|balance|have|got|must|need|should|remind|cancell?ed|cancel|stop(?:ped)?|skip|delete|remove|change|edit|fix|correct|update|set|undo|both|all|each|claim(?:able)?|reimbursable|earn|spend|due|summary|overview|left|owed|debts?|accounts?|bills|budgets?|goals?|targets?|limits?|max(?:imum)?|trips|logbook|recent|salary|pay|wages?)|km)\\b|\\?\\s*$`, 'i');
 // These read a list by themselves, or have "and" in a name.
-const IS_ONE = /^(?:limits|per\s+month)\?\s|^(?:(?:set|new|add|create|show|my|a|an|the|personal|always)\s+)*(?:budgets?|(?:limit|cap)(?=\s\D*\s)|goals?|bills?|subscriptions?|categor(?:y|ies)|rules?|search|find|compare|export|excel|report|pdf|import|household|join|forget|help|call\s+me|my\s+name|notes?)\b/i;
+const IS_ONE = /^(?:limits(?:\s+a\s+week)?|per\s+month)\?\s|^(?:(?:set|new|add|create|show|my|a|an|the|personal|always)\s+)*(?:budgets?|(?:limit|cap)(?=\s\D*\s)|goals?|bills?|subscriptions?|categor(?:y|ies)|rules?|search|find|compare|export|excel|report|pdf|import|household|join|forget|help|call\s+me|my\s+name|notes?)\b/i;
 
 const SHORT = '(?:dr|mr|mrs|ms|prof|st|no|nr|incl|excl|approx|co|ltd|vs|ave|rd)';
 const CUT = new RegExp(`(\\s*\\n\\s*)|(\\s*;\\s*|(?<=[\\p{L}\\d)%])(?<!\\b${SHORT})[.!]\\s+(?=\\S))|(\\s*,\\s+|,(?=\\p{L}))|(\\s+(?:and|en|&|\\+|plus|then)\\s+)`, 'giu');
@@ -369,6 +370,20 @@ async function lineByLine(said, ctx, look) {
   return clauses.length > 1 && clauses.every(c => c.kind) && clauses.some(c => c.kind !== 'plain') ? clauses : null;
 }
 
+/** "Rent 8500 a month, groceries 3000 a month": the rent is a bill, and what differs each time can have a limit. Null without such a limit. */
+function withLimits(said, ctx) {
+  const parts = cutUp(said).map(({ text }) => ({ text, rate: readRate(text) }));
+  const limits = parts.filter(({ rate }) => rate && rate.per !== 'day' && monthlyKind(rate.what) === 'limit');
+  if (parts.length < 2 || !limits.length) return null;
+  const apart = parts.filter(part => !limits.includes(part));
+  if (!apart.every(({ text }) => parseQuickAdd(text, ctx)?.every(e => e.merchant && !e.unsure))) return null;
+  // One by the week and one by the month: all by the month.
+  const isWeekly = limits.every(({ rate }) => rate.per === 'week');
+  const sums = limits.map(({ rate }) => (rate.per === 'month' || isWeekly ? rate.sum : readMoney(rate.sum)?.currency ? null : Math.round(readMoney(rate.sum).amount * 52 / 12)));
+  if (sums.some(sum => sum === null)) return null;
+  return [...apart.map(({ text }) => ({ kind: 'plain', text })), { kind: 'said', text: `limits${isWeekly ? ' a week' : ''}? ${limits.map(({ rate }, i) => `${rate.what} ${sums[i]}`).join('; ')}` }];
+}
+
 /** Reads piece after piece, each with what came before it. */
 class Reader {
   clauses = [];
@@ -419,7 +434,7 @@ class Reader {
 export async function readClauses(input, ctx, look) {
   const said = tidyMessage(input);
   if (FROM_BANK.test(said) || readDivision(said, ctx) || saysDivision(said, ctx)) return null;
-  const apart = said.includes('\n') ? await lineByLine(said, ctx, look) : null;
+  const apart = (said.includes('\n') && await lineByLine(said, ctx, look)) || withLimits(said, ctx);
   if (apart) return apart;
   if (!(HAS_CUE.test(said) || DAYS_OF_BILLS.test(said)) || IS_ONE.test(said)) return null;
   const text = splitBehind(said);

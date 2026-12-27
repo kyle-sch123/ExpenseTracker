@@ -210,6 +210,7 @@ const FREQUENCY_RULES = [
   [new RegExp(`\\b(?:every|each)(?=\\s+(?:\\d{1,2}(?:st|nd|rd|th)?\\s+)?${MONTH}\\b)`, 'i'), () => ({ frequency: 'yearly', keep: 'on' })],
   // "By month end" is a deadline for one payment, which dates.js reads.
   [/(?<!\b(?:by|before|until|till)\s+(?:the\s+)?)(?:\b(?:(?:on|at)\s+)?(?:the\s+)?(?:last\s+day|end)\s+of\s+(?:the\s+|every\s+|each\s+)?month\b|\b(?:(?:at|on)\s+)?month[- ]?end\b(?!\s+(?:(?:food|grocery)\s+)?(?:shop(?:ping)?|groceries)\b))/i, () => ({ frequency: 'monthly', day: 31 })],
+  [/\b(?:monthly|(?:every|each|per|a)\s+month)[\s,]+(?:on\s+)?the\s+last\s+(?:(?:working|work|week|business)\s?)?day\b/i, () => ({ frequency: 'monthly', day: 31 })],
   [new RegExp(`\\b(?:every|each)\\s+${COUNT}\\s+${WEEKDAY}\\b`, 'i'), m => every('weekly', count(m[1]), { weekday: m[2].toLowerCase() })],
   // "Every 2 weeks on fridays", "fortnightly on friday"
   [new RegExp(`\\b(?:every|each)\\s+${COUNT}\\s+weeks?\\s+(?:on\\s+)?(?:a\\s+)?${WEEKDAY}s?\\b`, 'i'), m => every('weekly', count(m[1]), { weekday: m[2].toLowerCase() })],

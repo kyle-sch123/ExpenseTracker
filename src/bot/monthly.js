@@ -7,7 +7,7 @@ import { findMerchant } from '../config/merchants.js';
 /** The same every month, so its price is a fact about it. "The plumber is 850" is a purchase. */
 const IS_FIXED = new RegExp('(?:\\b(?:rent|rental|lease|levy|levies|rates|wi-?fi|internet|fibre|electricity|water|lights|utilities|insurance|assurance|medical\\s+aid|hospital\\s+plan|gym|creche|day\\s?care|aftercare'
   + '|(?:school|varsity|university|college|gym|club|tuition|membership)\\s+fees|subscriptions?|memberships?|contract|instal?ments?|repayments?|(?:car|vehicle|house|home|bond|loan)\\s+payments?|policy|policies|premiums?|debit\\s+orders?|bills|(?:fixed|monthly)\\s+(?:costs|expenses|payments)|annuity|alimony|child\\s+(?:support|maintenance)'
-  + '|(?:cell\\s?|tele)?phone\\s+bill|domestic|gardener|nanny|netflix|showmax|dstv|spotify|tithes?|pocket\\s+money)|^maintenance)$', 'i');
+  + '|(?:cell\\s?|tele)?phone\\s+bill|domestic|gardener|nanny|netflix|showmax|dstv|spotify|tithes?|pocket\\s+money|(?:veg(?:gie|etables?)?|fruit|meal|snack|wine|coffee)\\s+(?:box|club)|(?:bus|train|gautrain|weekly|monthly|season)\\s+(?:ticket|pass|card)|school\\s+(?:transport|bus|lunch(?:es)?)|lift\\s?club)|^maintenance)$', 'i');
 export const IS_LOAN = /\b(?:loan|bond|mortgage)$/i;
 const IS_CAR = /^(?:car|vehicle|bakkie)$/i;
 /** What is paid here does not differ much from month to month. */
@@ -30,6 +30,24 @@ export function monthlyKind(name) {
   // "Uber 800" differs too. At a clothing shop it is the account that is paid off.
   const shop = findMerchant(name, { isName: true });
   return shop && (OFTEN.has(shop.category) ? 'limit' : 'bill');
+}
+
+export const SUM = '(\\S*\\d\\S*(?:\\s\\d{3})*(?:\\s+(?:usd|eur|gbp|euros?|dollars?|pounds?))?)';
+export const ABOUT = '(?:(?:about|around|roughly|approximately|approx\\.?|more\\s+or\\s+less|up\\s+to)\\s+)?';
+export const PER = '(?:(?:a|per|each|every)\\s+(day|week|month)|(daily|weekly|monthly))(?:\\s+on\\s+average)?';
+const PERIOD = { daily: 'day', weekly: 'week', monthly: 'month' };
+/** What PER found: "day", "week" or "month". */
+export const per = (a, b) => (a || PERIOD[b.toLowerCase()]).toLowerCase();
+
+const RATE = new RegExp(`^(?:(?:my|our)\\s+)?([^\\d]{2,40}?)[\\s:]+(?:(?:is|are)\\s+)?${ABOUT}${SUM}\\s+${PER}[.!]*$`, 'i');
+// These do say what it is: a bill, a plan, somebody else's money.
+export const SAYS_WHAT = new RegExp("\\b(?:owes?|paid|pays?|paying|bought|spen[dt]|got|gets?|gave|gives?|sen[dt]|len[dt]|borrow\\w*|earns?|receives?|remind|move[ds]?|transfer\\w*|change|make|makes|set|add|delete|remove|cancel\\w*|stop|skip"
+  + "|bills?|budgets?|limits?|goals?|sav(?:e|ed|ing|ings)|subscriptions?|debit|memberships?|contract|plan|premium|instal\\w*|loan|bond|card|account|how|what|when|who|which|where|why|if|salary|wages?|income|and|or|en)\\b|[,;&?]", 'i');
+
+/** "Groceries 3000 a month", "taxi 40 daily": what, how much and how often. Null when it says by itself what it is, like "paid" or "budget". */
+export function readRate(text) {
+  const [, what, sum, a, b] = text.match(RATE) || [];
+  return what && !SAYS_WHAT.test(what) ? { what, sum, per: per(a, b) } : null;
 }
 
 /** Bought every few days, so that it would count twice as a bill. "I pay 1200 a month for transport" may well be one. */

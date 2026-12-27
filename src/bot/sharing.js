@@ -231,16 +231,18 @@ async function theirPart(ctx, said, words) {
 
 const shareButton = (entry, amount, person) => cut(`share:${entry.id}:${amount}:${person}`, 256);
 
-/** "Sam paid half", straight after "dinner 640": then it cost them less, or Sam still has to give it back. */
+/** "Sam paid half", straight after "dinner 640": then it cost them less, or Sam gave it to them, or still has to. */
 async function paidPartOfLast(ctx, person, words) {
   const ways = canBeName(person) && waysIn(clean(words));
   const entry = ways && await justNow(ctx);
   if (!entry) return false;
   const part = round2(Math.abs(entry.total) / ways);
   const [own, name] = [round2(Math.abs(entry.total) - part), inSentence(person)];
-  return ctx.refuse(`🤝 *${entry.merchant}* was *${formatMoney(entry.total, entry.currency)}*. Did ${name} pay ${formatMoney(part, entry.currency)} of that at the till, or do you still get it from ${name}?`, [
-    { id: `as:${entry.id}:${typed(ctx, { amount: own, currency: entry.currency })}`, title: `💸 I paid ${own}`, also: '(?:at|in) the (?:till|shop)|(?:they|he|she) (?:did|paid).*' },
-    { id: shareButton(entry, round2(Math.abs(entry.homeTotal) / ways), name), title: '🤝 I still get it', also: 'i paid(?: (?:it|for) ?(?:all|everything)?)?|(?:they|he|she) (?:still )?owes? (?:it|me).*' },
+  const theirs = shareButton(entry, round2(Math.abs(entry.homeTotal) / ways), name);
+  return ctx.refuse(`🤝 *${entry.merchant}* was *${formatMoney(entry.total, entry.currency)}*. Did ${name} pay ${formatMoney(part, entry.currency)} of that there, or to you? Or do you still get it?`, [
+    { id: `as:${entry.id}:${typed(ctx, { amount: own, currency: entry.currency })}`, title: `💸 I paid ${own}`, also: '(?:(?:they|he|she) (?:did|paid) (?:it )?)?(?:there|(?:at|in) the (?:till|shop))|(?:they|he|she) (?:did|paid)(?: (?:it|theirs|(?:their|his|her) (?:own|part|half|share)))?' },
+    { id: theirs.replace(/^share:/, 'got:'), title: '💰 I got it back', also: '(?:it is )?(?:to )?me|(?:they|he|she) (?:gave|paid|sent|transferred) (?:it to )?me(?: back)?(?: (?:it|already))?|i (?:have |already )*got it(?: (?:back|already))?' },
+    { id: theirs, title: '🤝 I still get it', also: 'not yet|still.*|i paid(?: (?:it|for) ?(?:all|everything)?)?|(?:they|he|she) (?:still )?owes? (?:it|me).*' },
   ]);
 }
 

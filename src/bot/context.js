@@ -129,6 +129,18 @@ export async function createContext(user, message = {}) {
   };
 
   /**
+   * An answer that says what they could send: "No budgets yet. Set one like this…". The next message can be a short form of that
+   * (invited.js), and "undo" is still about what was done before it.
+   * @param {string} kind - what they are invited to send
+   */
+  ctx.invite = async (text, kind, about = {}) => {
+    const question = await ctx.takeOpen(); // after a tap nobody looked at it yet
+    if (question && question.step !== 'done') await setSession(user.phone, question.step, question.data);
+    else ctx.last = { ...(question?.data || ctx.last || { kind: 'none' }), invites: { kind, ...about } };
+    return ctx.reply(text);
+  };
+
+  /**
    * Ask before something is done. "Yes", "no" and what is on a button can be typed too, see answers.js.
    * After "no", another "undo" is about what was done before the question: `last`.
    * @param {{ typed?: Object[], replyTo?: string|null }} [options] - typed: as above.

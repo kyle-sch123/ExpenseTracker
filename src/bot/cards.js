@@ -143,7 +143,7 @@ async function askedAbout(ctx, text) {
   if (!about || !(NAMED_ONLY.test(about.rest.replace(REMIND, '')) || ASKS.test(text.trim()))) return false;
   // Straight after an expense it says how that was paid.
   if (!about.cards.length && !about.rest.trim() && await justNow(ctx)) return false;
-  if (!about.cards.length) return ctx.reply("I don't know your credit card yet. Send *balance credit card 3500* with what you owe on it, and I tell you what to pay by when.");
+  if (!about.cards.length) return ctx.invite("I don't know your credit card yet. Send *balance credit card 3500* with what you owe on it, and I tell you what to pay by when.", 'balance', { name: 'credit card' });
   return showCards(ctx, about.cards.map(c => c.id));
 }
 

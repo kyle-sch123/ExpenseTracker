@@ -14,10 +14,10 @@ import { setSession } from '../services/conversationState.js';
 import {
   addDebt, asListed, housemateCalled, housematesOf, isCalled, isKnown, nameKey, openDebts, openWith, openWithAny, openWithUser, whoIs, writeOffDebt,
 } from '../services/debts.js';
-import { updateEntry } from '../services/expenses.js';
+import { ownEntry, updateEntry } from '../services/expenses.js';
 import { findRecurring, listRecurring, tickOff, toPay } from '../services/recurring.js';
 import { denyPayment, openQuestions, owedAtHome, repayAtHome, settleWith } from '../services/repayments.js';
-import { accountNote, justNow, saveEntries } from './entries.js';
+import { accountNote, justNow, quietly, replySeveral, saveEntries, shareNote } from './entries.js';
 import { accountLine, billNote, clean, money, plural } from './messages.js';
 import { storeOf } from './owed.js';
 
@@ -355,7 +355,7 @@ async function settle(ctx, person, words = '', direction = 0, { bySum = true, qu
     ...(isBought ? [{ id: cut(`count:out:${settled.settled}:${capital(bought)}`, 256), title: '💸 Count as spent' }] : []),
     ...(over ? [
       { id: `cmd:${theyPaid ? `i owe ${who}` : `${who} owes me`} ${over}`, title: theyPaid ? '🤝 I owe it back' : '🤝 They owe it back' },
-      { id: `count:${theyPaid ? 'in' : 'out'}:${over}:${who}`, title: theyPaid ? '💰 Money received' : '💸 Count as spent' },
+      { id: `count:${theyPaid ? 'in' : 'out'}:${over}:${who}`, title: theyPaid ? '💰 Money received' : '💸 Count as spent', also: '(?:(?:an?|my|the) )?(?:gift|present|tip|bonus|extra|interest|treat|thank you|geskenk)|(?:for )?(?:my )?(?:trouble|birthday)' },
     ] : []),
     ...(more && !isBought ? spentButton(more) : []),
     ...(mayStop ? [{ id: `cmd:stop ${bill.merchant}`, title: '🛑 Stop the bill' }] : []),
@@ -454,6 +454,19 @@ export async function gotBack(ctx, question) {
   await ctx.reply(stillOwes ? `👍 That one is ticked off already, or taken back. ${open.person} still owes you *${money(ctx, open.amount)}*.` : '👍 That is not open any more, so there is nothing to tick off.');
 }
 
+/** "Ben paid his half" of the rent, to them: it is shared with Ben, and Ben has paid. */
+export async function gotShare(ctx, id, amount, person) {
+  const entry = await ownEntry(ctx.user, id);
+  const [name] = await asListed(ctx.user, [person]);
+  const list = await quietly(ctx, async quiet => {
+    await shareNote(quiet, entry, [{ person: name, amount }]);
+    await settle(quiet, name, String(amount), 1);
+  });
+  // Taking it back leaves nothing open, so "open again with Ben" would be wrong then.
+  return replySeveral(ctx, `✅ ${name} paid you back *${money(ctx, amount)}* of *${entry.merchant}*, so it cost you *${money(ctx, round2(Math.abs(entry.homeTotal) - amount))}*.`,
+    [entry], list.map(done => (done.kind === 'settle' ? { ...done, isSilent: true } : done)));
+}
+
 /** "No": it did not come, or it was another amount. */
 export async function notGotBack(ctx, question) {
   const name = await denyPayment(ctx.user, question);
@@ -515,7 +528,7 @@ async function nothingOpen(ctx, person, words, direction) {
   if (said.amount || !canBeName(person) || !shareSaid(said.note) || findMerchant(person, { isName: true })) return false;
   const isForMe = /\b(?:me|us|back)\b/i.test(ctx.said || '');
   const entry = direction > 0 && !isForMe && await justNow(ctx);
-  if (entry && shareSaid(said.note) !== 'all') return false; // "Sam paid half" is about that one (sharing.js)
+  if (entry && (shareSaid(said.note) !== 'all' || /\bhalf\b/i.test(said.note))) return false; // "Sam paid his half" is about that one (sharing.js)
   if (entry && canPayForMe(person, ctx.today)) return askWhoPaid(ctx, entry, person);
   const isPerson = canPayForMe(person, ctx.today) && (/\b(?:me|us|back|his|her|their|owe[sd]?)\b/i.test(ctx.said || '') || !matchCategory(person, ctx.custom));
   if (!isPerson && !(await isKnown(ctx.user, person))) return false;

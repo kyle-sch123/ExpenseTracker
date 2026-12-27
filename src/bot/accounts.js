@@ -98,9 +98,9 @@ export async function showAccounts(ctx, name = '') {
   const one = tidy(name) && meant(accounts, name);
   if (tidy(name) ? !one : !accounts.length) return false;
   if (one && !one.id) {
-    return ctx.reply(one.kind === 'cash'
+    return ctx.invite(one.kind === 'cash'
       ? '💵 I have not been counting your cash yet. Send *balance cash 350* with what is in your wallet now, and from there I keep count: cash you pay with comes off, and *withdrew 200* adds to it.'
-      : `I don't know what is there yet. Send *balance ${one.name.toLowerCase()} 5000* with the right amount, and I keep track of it.`);
+      : `I don't know what is there yet. Send *balance ${one.name.toLowerCase()} 5000* with the right amount, and I keep track of it.`, 'balance', { name: one.name.toLowerCase() });
   }
   const shown = await withCards(one ? [one] : accounts, ctx.today);
   const about = a => {
@@ -460,7 +460,7 @@ const HAVE = "(?:i|we)(?:'ve\\s+got|\\s+have\\s+got|(?:\\s+(?:still|only|now))?\
 const SUM = '(?:about\\s+|only\\s+)?(\\S*\\d\\S*(?:\\s\\d{3})*(?:\\s+(?:rand|bucks))?)';
 
 export const ACCOUNT_COMMANDS = [
-  [/^(?:show\s+)?(?:my\s+|all\s+)*(?:accounts|balances|net\s?worth)\??$/i, async ctx => (await showAccounts(ctx)) || ctx.reply('🏦 I can keep track of what is in your bank, savings and wallet. Send *balance 12000* with what is in your bank now, and *balance savings 20000* for the next one.')],
+  [/^(?:show\s+)?(?:my\s+|all\s+)*(?:accounts|balances|net\s?worth)\??$/i, async ctx => (await showAccounts(ctx)) || ctx.invite('🏦 I can keep track of what is in your bank, savings and wallet. Send *balance 12000* with what is in your bank now, and *balance savings 20000* for the next one.', 'balance')],
   [/^(?:(?:how\s+much|what)(?:\s+money)?\s+(?:do\s+(?:i|we)\s+(?:still\s+)?(?:have|owe)|have\s+(?:i|we)\s+got|is|is\s+there)\s+(?:left\s+)?(?:in|on)|balance(?:\s+(?:of|in|on))?)\s+([^\d?]+)\??$/i, (ctx, m) => showAccounts(ctx, m[1])],
   [/^how\s+much\s+cash\s+do\s+(?:i|we)\s+(?:still\s+)?have(?:\s+left)?\??$/i, ctx => showAccounts(ctx, 'cash')],
   [/^(?:what'?s\s+|what\s+is\s+)?(?:my\s+|the\s+)?(?!new\b|current\s+balance)([^\d?]{2,30}?)\s+balance\??$/i, (ctx, m) => showAccounts(ctx, m[1])],

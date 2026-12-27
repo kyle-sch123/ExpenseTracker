@@ -102,7 +102,7 @@ const ACTIONS = {
 
   returned: (ctx, entry) => ctx.ask(`↩️ Did you get your money back for *${entry.merchant}* (${shown(entry)})?\n_If it was a part of it, send for example *got ${Math.max(1, Math.round(sumOf(entry) / 2))} back*._`, [
     { id: `on:${entry.id}:got my money back`, title: '✅ Yes, all of it', also: 'all|everything|(?:they )?refunded.*', isYes: true }, { id: 'never-mind', title: 'Not yet', isNo: true },
-  ]),
+  ], { typed: [{ id: `on:${entry.id}:got %s back`, fill: '(?:(?:yes|ja|they|i|only|just|got|gave|paid|refunded|me|back)[\\s,]+)*((?:r\\s?)?\\d[\\d.,]*(?:\\s\\d{3}(?!\\d))*)(?:\\s+rands?)?(?:\\s+back)?' }] }),
 
   /** Spar gave cash along with the groceries: that is not spent yet. */
   async cash(ctx, entry, said) {

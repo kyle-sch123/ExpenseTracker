@@ -23,16 +23,16 @@ const PATCHES = [
   ['the total was 80', { total: 80 }],
   ['it was yesterday', { date: '2026-12-25' }],
   ['date 20 dec', { date: '2026-12-20' }],
-  ['actually 55 at spar yesterday', { total: 55, merchant: 'Spar', date: '2026-12-25' }],
+  ['actually 55 at spar yesterday', { total: 55, merchant: 'Spar', isPlace: true, date: '2026-12-25' }],
   ['category fuel', { category: 'gas' }],
   ['category: eating out', { category: 'dining' }],
   ['change to transport', { category: 'transport' }],
   ['move it to groceries', { category: 'groceries' }],
   ['that was groceries', { category: 'groceries' }],
   ["it's groceries", { category: 'groceries' }],
-  ['it was at woolies', { merchant: 'Woolworths' }],
+  ['it was at woolies', { merchant: 'Woolworths', isPlace: true }],
   ['shop: Spar', { merchant: 'Spar' }],
-  ['at Spar', { merchant: 'Spar' }],
+  ['at Spar', { merchant: 'Spar', isPlace: true }],
   ['merchant is Jabu Tyres', { merchant: 'Jabu Tyres' }],
   ['paid cash', { paymentMethod: 'Cash' }],
   ['paid with card', { paymentMethod: 'Card' }],
@@ -187,7 +187,7 @@ test('which account it came from', () => {
   for (const [text, want] of Object.entries({
     'from savings': { accountId: 'b' }, 'that was from my fnb account': { accountId: 'a' }, 'paid with fnb': { accountId: 'a' }, 'it was 300 from fnb': { accountId: 'a', total: 300 },
   })) assert.deepEqual(patchOf(text, { accounts }), want, text);
-  assert.deepEqual(patchOf('from savings'), { merchant: 'Savings' });
+  assert.deepEqual(patchOf('from savings'), { merchant: 'Savings', isPlace: true });
   assert.equal(read('paid savings', { accounts }), null, 'that is where it went');
 });
 

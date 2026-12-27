@@ -114,8 +114,8 @@ const isPersonal = (user, { view, member } = {}) => !user.householdId || view ==
 export const paidBackOf = (user, filters, { paidBack, paidBackHome }) => round2((paidBack || 0) + (isPersonal(user, filters) ? paidBackHome || 0 : 0));
 
 /** Entries to add up, each with what it really `cost`. */
-export async function loadEntries(user, filters, { take, orderBy = [{ date: 'desc' }, { createdAt: 'desc' }] } = {}) {
-  const entries = await prisma.receipt.findMany({ where: buildWhere(user, filters), select: FIELDS, orderBy, ...(take && { take }) });
+export async function loadEntries(user, filters, { take, withNotes, orderBy = [{ date: 'desc' }, { createdAt: 'desc' }] } = {}) {
+  const entries = await prisma.receipt.findMany({ where: buildWhere(user, filters), select: { ...FIELDS, ...(withNotes && { note: true }) }, orderBy, ...(take && { take }) });
   return entries.map(e => ({ ...e, cost: round2(e.homeTotal - paidBackOf(user, filters, e)) }));
 }
 

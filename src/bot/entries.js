@@ -28,7 +28,7 @@ import { inOwnMoney, typed } from './amounts.js';
 import { isUndo, parseCorrection, parseNamedChange, readName, readPromises, shopName } from './corrections.js';
 import { readPlace } from './places.js';
 import { firstDueDate, extractAmount, parseQuickAdd } from './quickAdd.js';
-import { REVIEW_TEXT, accountLine, asSlip, batchCard, billNote, cardLines, dividedCard, entryAmount, entryButtons, entryCard, entryLine, owedText, strayNote } from './messages.js';
+import { REVIEW_TEXT, accountLine, asSlip, batchCard, billNote, cardLines, dividedCard, entryAmount, entryButtons, entryCard, entryLine, entryLines, owedText, strayNote } from './messages.js';
 
 const paragraphs = (...parts) => parts.flat().filter(Boolean).join('\n\n');
 
@@ -793,7 +793,8 @@ const MOST_CHOICES = 10; // in one menu
 const MAX_ROW_ID = 200; // characters behind a line of a menu
 // What can be true of everything in one message. Each thing has its own price and name.
 const OF_ALL = new Set(['date', 'isBusiness', 'isPrivate', 'paymentMethod', 'accountId', 'addTags', 'category', 'taxCategory']);
-export const canBeAll = ({ action, patch, people, shares, person, amount, drop }) => (action === 'patch' && Object.keys(patch).every(key => OF_ALL.has(key)))
+// So can the shop where they got it.
+export const canBeAll = ({ action, patch, people, shares, person, amount, drop }) => (action === 'patch' && Object.keys(patch).every(key => OF_ALL.has(key) || (patch.isPlace && ['merchant', 'isPlace'].includes(key))))
   || (action === 'split' && people.length > 0 && !shares) || (action === 'claim' && Boolean(person) && !amount && !drop);
 
 /**
@@ -810,14 +811,14 @@ export async function askWhichOf(ctx, entries, text, { change, act = 'as' } = {}
     && { id: `all:${batchId}:${text}`, title: entries.length === 2 ? 'Both of them' : `All ${entries.length}`, also: '(?:for )?(?:both|all|every(?:thing|\\s?one))(?: (?:of )?(?:it|them|\\d+))?' };
   const choices = [...(all ? [all] : []), ...entries.map((e, i) => ({ id: `${act}:${e.id}:${text}`, title: titles[i] }))];
   const canChoose = choices.length <= MOST_CHOICES && new Set(titles).size === titles.length && choices.every(c => c.id.length <= MAX_ROW_ID);
-  const lines = entries.slice(0, MOST_CHOICES).map(e => entryLine(e, ctx.user, ctx.today, ctx.custom)).join('\n');
+  const lines = entryLines(entries.slice(0, MOST_CHOICES), ctx.user, ctx.today, ctx.custom).join('\n');
   await ctx.ask(`🤔 ${all ? `*${text.charAt(0).toUpperCase()}${text.slice(1)}*: which` : 'Which'} one do you mean?\n${lines}${canChoose ? '' : '\n\nSend it with its name, like *change coffee to 40*.'}`, canChoose ? choices : []);
   return true;
 }
 
 /** What a change says, for several entries at once: "Yesterday · Cash · 💼 Business". */
-const inWords = ({ date, paymentMethod, category, isBusiness, isPrivate, addTags }, { today, custom }) => [
-  date && relativeDay(date, today), paymentMethod, category && `${categoryEmoji(category, custom)} ${categoryLabel(category)}`,
+const inWords = ({ date, merchant, paymentMethod, category, isBusiness, isPrivate, addTags }, { today, custom }) => [
+  merchant, date && relativeDay(date, today), paymentMethod, category && `${categoryEmoji(category, custom)} ${categoryLabel(category)}`,
   isBusiness !== undefined && (isBusiness ? '💼 Business' : '👤 Personal'), isPrivate !== undefined && (isPrivate ? '🔒 Private' : '👪 Shared'),
   addTags?.map(tag => `#${tag.replace(/^#/, '')}`).join(' '),
 ].filter(Boolean).join(' · ');
@@ -826,16 +827,20 @@ const ALONE = '🔒 *Only you see your expenses*, as long as you are not in a ho
 const capital = text => text.replace(/^./, c => c.toUpperCase());
 
 /** Make several changes without a word: gives what was done, to answer and undo it as one. */
-async function quietly(ctx, work) {
+export async function quietly(ctx, work) {
   const list = [];
   await work({ ...ctx, last: null, reply: async () => null, remember: async () => {}, done: async (kind, { messageId, ...data }) => { list.push({ kind, ...data }); } });
   return list;
 }
 
 const changeOne = (ctx, entry, { action, patch, ...others }) => (action === 'split' ? splitAs(ctx, entry, others)
-  : action === 'claim' ? claimFor(ctx, entry, others) : applyPatch(ctx, entry.id, patch, { learn: false }));
+  : action === 'claim' ? claimFor(ctx, entry, others) : applyPatch(ctx, entry.id, atPlace(entry, patch, ctx.custom), { learn: false }));
 
-async function replySeveral(ctx, text, entries, list, buttons = []) {
+/**
+ * One answer to several changes, with one "undo".
+ * @param {Object[]} list - what quietly() gave
+ */
+export async function replySeveral(ctx, text, entries, list, buttons = []) {
   const key = nanoid(8);
   const id = await ctx.reply(text, [{ id: `several:${key}`, title: '↩️ Undo' }, ...buttons]);
   const ids = entries.map(e => e.id);
@@ -850,10 +855,11 @@ export async function changeAll(ctx, entries, change) {
   const list = await quietly(ctx, async quiet => { for (const entry of entries) await changeOne(quiet, entry, change); });
   if (!list.length) return ctx.reply(patch && 'isPrivate' in patch && !user.householdId ? ALONE : '👍 *It says that already*');
   const now = await prisma.receipt.findMany({ where: { id: { in: entries.map(e => e.id) } }, orderBy: { createdAt: 'asc' } });
-  const lines = await Promise.all(now.map(async entry => {
+  const texts = entryLines(now, user, today, custom);
+  const lines = await Promise.all(now.map(async (entry, i) => {
     const open = action === 'patch' ? [] : (await sharesOf(user, entry.id)).filter(d => !d.settledAt && d.isClaim === (action === 'claim'));
-    if (!open.length) return entryLine(entry, user, today, custom);
-    return `${entryLine(entry, user, today, custom)}\n   ${action === 'claim' ? `🧾 *${open[0].person}* pays it back` : `🤝 ${capital(owedText(open, user.currency))}`}`;
+    if (!open.length) return texts[i];
+    return `${texts[i]}\n   ${action === 'claim' ? `🧾 *${open[0].person}* pays it back` : `🤝 ${capital(owedText(open, user.currency))}`}`;
   }));
   const words = action === 'patch' ? inWords(patch, ctx) : '';
   return replySeveral(ctx, `✏️ *Updated ${now.length === 2 ? 'both' : `all ${now.length}`}*${words && `: ${words}`}\n${lines.join('\n')}`, now, list);
@@ -1031,11 +1037,11 @@ export async function applyChange(ctx, entry, change, text) {
     return true;
   }
 
-  const { thing, ...said } = change.patch;
+  const { thing, ...said } = atPlace(entry, change.patch, custom);
   const isRenamed = namedAfter(entry, thing, change, custom);
   const patch = { ...said, ...(isRenamed && { merchant: shopName(thing) }) };
   if (patch.warrantyUntil || patch.returnBy) Object.assign(patch, readPromises(text, today, toYmd(entry.date))); // from the day it was bought
-  await priceSlip(ctx, entry, patch, change) || await applyPatch(ctx, entry.id, withRefund(entry, patch), isRenamed ? { learn: false } : {});
+  await priceSlip(ctx, entry, patch, change) || await applyPatch(ctx, entry.id, withRefund(entry, patch), isRenamed || (patch.note && change.patch.isPlace) ? { learn: false } : {});
   return true;
 }
 
@@ -1046,14 +1052,23 @@ const MEAL = /^(?:lunch|dinner|supper|breakfast|brunch|snacks?|take\s?aways?|mid
  */
 function namedAfter({ merchant }, thing, { isSure }, custom) {
   if (!thing || findMerchant(merchant, { isName: true })) return false;
-  const wasThing = matchCategory(merchant, custom, { exact: true }) || (!/\s/.test(merchant) && matchCategory(merchant, custom)); // also "Cofee"
-  return Boolean(isSure || (wasThing && (MEAL.test(merchant) || !MEAL.test(thing))));
+  return Boolean(isSure || (isNamedAsThing(merchant, custom) && (MEAL.test(merchant) || !MEAL.test(thing))));
+}
+
+/** "Milk" and "Cofee", and not the name of a shop. */
+const isNamedAsThing = (merchant, custom) => Boolean(!findMerchant(merchant, { isName: true })
+  && (matchCategory(merchant, custom, { exact: true }) || (!/\s/.test(merchant) && matchCategory(merchant, custom))));
+
+/** "It was at Spar", after "milk 17": the shop is the name from now on, and the milk its note. */
+function atPlace(entry, { isPlace, ...patch }, custom) {
+  const wasThing = isPlace && entry.type === 'expense' && !entry.note && !patch.note && isNamedAsThing(entry.merchant, custom);
+  return wasThing ? { category: entry.category, ...patch, note: entry.merchant.toLowerCase() } : patch;
 }
 
 const ABOUT_EXPENSE = new Set(['entries', 'split', 'change', 'back']);
 const isCalled = was => Boolean(was.merchant || was.thing);
 /** Whether an entry has these values: from "checkers not spar" that it is Spar now. */
-const hasBeen = (entry, { thing, category, merchant = thing, total, date, ...others }) => (!merchant || merchantKey(entry.merchant) === merchantKey(merchant))
+const hasBeen = (entry, { thing, category, merchant = thing, total, date, isPlace, ...others }) => (!merchant || merchantKey(entry.merchant) === merchantKey(merchant))
   && (Boolean(merchant) || !category || entry.category === category) && (!total || Math.abs(entry.total) === total) && (!date || toYmd(entry.date) === date)
   && Object.entries(others).every(([key, value]) => entry[key] === value);
 

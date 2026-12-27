@@ -24,19 +24,20 @@ import { handleAdminAction } from './admin.js';
 import { dueThen, isWhen, moveBill, newBill, payBills, skipOne } from './bills.js';
 import { redo } from './bringBack.js';
 import { PAID_CARD, answerCard } from './cards.js';
-import { IS_NO, IS_OK, IS_YES, chosenButton } from './answers.js';
+import { IS_NO, IS_OK, IS_YES, chosenButton, sumSaid, withoutDoubt } from './answers.js';
 import { leaveNow, ownBudget, runCommand } from './commands.js';
 import { isUndo, parseCorrection, parseNamedChange, readDivision, saysUndo } from './corrections.js';
 import { spellOut } from './emoji.js';
 import { answerEdit, answerSlip, applyChange, askWhatFor, claimFor, dueNote, evenly, handleEntryAction, saveEntries, shareNote, splitAs } from './entries.js';
 import { followUpOn, sameWithPerson } from './followUps.js';
 import { asBills } from './headings.js';
+import { readInvited } from './invited.js';
 import { changeByName } from './named.js';
 import { plural } from './messages.js';
 import { RELATIVE, canBeName } from './names.js';
 import { eachMonth, payingOff } from './owed.js';
 import { paydayAfter } from './payday.js';
-import { answerLender, gotBack, notGotBack, paidByOther, shareSaid } from './people.js';
+import { answerLender, gotBack, gotShare, notGotBack, paidByOther, shareSaid } from './people.js';
 import { answerTripPurpose, isRoute } from './trips.js';
 import { beforeCorrection, makeWay, replyRemoved, reverse, undoLast } from './undo.js';
 import { amountsIn, extractAmount, findAmount, looksLikeQuestion, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
@@ -46,7 +47,9 @@ const LEAVES_FLOW = /^(?:\/?(?:help|menu|hi|hello|summary|recent|bills?|budgets?
 // So do these, with more words after them.
 const IS_COMMAND = /^(?:(?:please\s+)?remind\s+(?:me|us)|don'?t\s+forget|reminders?|(?:show|export|search|delete)\s+\S|(?:bill|budget|balance|goal)\s+\S.*\d)/i;
 // While a question is open these only close it. ("stop" by itself otherwise stops the summaries.)
-const CLOSES = /^(?:cancel|no|nope|no thanks|never ?mind|nothing|stop|skip|forget it|i (?:don'?t|do not) know|dunno|idk|no idea|not sure|nee|los dit|los maar|ek weet nie)[.!]*$/i;
+const CLOSES = new RegExp("^(?:(?:ok|oh|ag|eish|sorry|haha)[\\s,]+)*(?:cancel|no|nope|no thanks|never ?mind|nvm|nothing|stop|skip|(?:leave|skip|forget|ignore|drop) (?:it|that|this|about it)(?: (?:for now|then|please|pls))?"
+  + "|(?:i )?(?:don'?t|do not|can'?t|can ?not) (?:know|remember|recall)|i(?:'ve| have)? forgot(?: what(?: it was)?(?: for)?)?|dunno|idk|no (?:idea|clue)|not (?:sure|now)|(?:it )?(?:doesn'?t|does not) matter|whatever"
+  + "|(?:maybe )?later|i(?:'?ll| will) (?:(?:tell|let|send) (?:you|u)(?: know)?|check|look|do it) ?(?:later|tomorrow|soon|now)?|nee|los dit|los maar|ek weet nie|ek onthou nie|vergeet dit)[.!]*$", 'i');
 const CLOSED = { default: '👍 OK, nothing saved.', asked: '👍 OK, I left it as it is.', import: null, wipe: '👍 Nothing was erased.', edit: '👍 OK, I left it as it is.', parts: '👍 OK, I left it as it is.', slip: '👍 OK, I left it as it is.', split: '👍 OK, not split.', claim: '👍 OK, no claim.', lender: '👍 OK, I left it.', sum: '👍 OK, I left it.', which: '👍 OK, I left it as it is.', 'bill-day': '👍 OK, the date stays as it is.', bill: '👍 OK, I left it.', card: '👍 OK, I left it.' };
 
 /** "60", "R60" or "it was 60": an amount and nothing else. */
@@ -65,6 +68,13 @@ function amountAnswer(ctx, text) {
   if (!money || money.before.trim()) return null;
   const words = extractDate(money.after, ctx.today).rest.trim().replace(/^(?:paid\s+)?(?:(?:with|by|on|in|via)\s+)?(?:my\s+)?/i, '').trim();
   return !words || paymentMethod(words) ? parsed[0] : null;
+}
+
+/** "120 for lunch", when it was asked what the rent was. "5500 for my room" is about the rent. */
+function isAnotherThing(ctx, text, about) {
+  const thing = text.match(/^\D{0,3}\d\S*\s+(?:rands?\s+)?for\s+(?:(?:the|a|an|my|some)\s+)*(\p{L}[^\d]*?)[.!]*$/iu)?.[1];
+  const category = thing && (matchCategory(thing, ctx.custom, { exact: true }) || findMerchant(thing, { isName: true })?.category);
+  return Boolean(category) && category !== matchCategory(about, ctx.custom) && !about.toLowerCase().includes(thing.toLowerCase());
 }
 
 // "300 split with Sam", "640, we shared it"
@@ -92,7 +102,7 @@ const STEPS = {
 
   async 'what-for'(ctx, pending, typed) {
     const again = async change => { await askWhatFor(ctx, { ...pending, ...change }); return true; };
-    const text = spellOut(typed, ctx.custom) || typed; // "🍕" says what it was, and "🍕 120" is a new expense
+    const text = spellOut(typed, ctx.custom) || withoutDoubt(typed); // "🍕" says what it was, and "🍕 120" is a new expense
     if (IS_YES.test(text)) return again({});
     // "it was 60" corrects the amount that was asked about; "yesterday" and "cash" add to it.
     const money = onlyAmount(ctx, text);
@@ -130,13 +140,18 @@ const STEPS = {
 
   /** "coffee" was looked up; "45" right after it is what the coffee cost. */
   async 'how-much'(ctx, { what, asked }, text) {
+    if (isAnotherThing(ctx, text, what)) return false;
     // "45", "45 cash yesterday", and after being asked also "it was 45". Anything else is a new message.
-    const answer = amountAnswer(ctx, text);
-    const money = answer || (asked && onlyAmount(ctx, text));
+    const { said, note } = asked && !amountAnswer(ctx, text) ? sumSaid(text) : { said: text };
+    const answer = amountAnswer(ctx, said);
+    const money = answer || (asked && onlyAmount(ctx, said));
     if (!money || (!asked && parseCorrection(text, ctx))) return false; // "it was 50" is about the last expense
     const entries = parseQuickAdd(`${what} ${money.amount}`, ctx);
     if (entries?.length !== 1 || !entries[0].merchant) return false;
-    await saveEntries(ctx, [{ ...entries[0], unsure: false, currency: money.currency, ...(answer && { date: answer.date, paymentMethod: answer.paymentMethod, tags: answer.tags, isBusiness: answer.isBusiness }) }]);
+    const notes = [entries[0].note, note].filter(Boolean).join(', ');
+    await saveEntries(ctx, [{
+      ...entries[0], unsure: false, currency: money.currency, ...(notes && { note: notes }), ...(answer && { date: answer.date, paymentMethod: answer.paymentMethod, tags: answer.tags, isBusiness: answer.isBusiness }),
+    }]);
     return true;
   },
 
@@ -153,7 +168,8 @@ const STEPS = {
   /** Who shares the cost, equally or as `sum` that they pay together. */
   async split(ctx, { id, ways, sum }, text) {
     if (looksLikeQuestion(text) || parseCorrection(text, ctx) || parseNamedChange(text, ctx)) return false; // names, not a new message
-    const split = parseCorrection(`split with ${text.replace(/^with\s+/i, '')}`, ctx);
+    const names = text.replace(/^(?:(?:(?:it'?s|it\s+(?:is|was)|only|just|with|by|and)\s+)+)/i, '');
+    const split = parseCorrection(`split with ${names}`, ctx);
     // "Sam 200, Lebo 150" says what each of them pays, and "lunch 200" is a new expense.
     const isNames = split?.action === 'split' && split.people.length && (!/\d/.test(text) || split.people.every(name => canBeName(name) && !matchCategory(name, ctx.custom) && !findMerchant(name, { isName: true })));
     if (!isNames) return false;
@@ -164,9 +180,12 @@ const STEPS = {
 
   /** "How much did Sam pay?" The amount completes the sentence, and that is read as usual. */
   async sum(ctx, { before, after }, text) {
-    const sum = text.replace(/^(?:(?:it|that)(?:'s|\s+(?:is|was))\s+|(?:about|around|only|just)\s+)+/i, '');
-    const isAmount = onlyAmount(ctx, text) || amountAnswer(ctx, sum) || AMOUNT_TO_SHARE.test(sum) || (shareSaid(text.toLowerCase()) && !IS_YES.test(text));
-    return Boolean(isAmount) && `${before} ${sum} ${after}`.trim();
+    if (isAnotherThing(ctx, text, `${before} ${after}`)) return false;
+    const { said: plain, note } = sumSaid(text);
+    const isPlain = onlyAmount(ctx, plain) || amountAnswer(ctx, plain);
+    const sum = isPlain ? plain : text;
+    const isAmount = isPlain || onlyAmount(ctx, text) || AMOUNT_TO_SHARE.test(sum) || (shareSaid(text.toLowerCase()) && !IS_YES.test(text));
+    return Boolean(isAmount) && `${before} ${sum} ${after}${isPlain && /^(?:in|ex)cl/i.test(note || '') ? ` (${note})` : ''}`.trim();
   },
 
   /** "Who is the loan from?" */
@@ -208,7 +227,8 @@ const STEPS = {
       const when = /^\d+$/.test(text) ? `on the ${text}th` : text;
       return others ? [about, ...others].map(one => `must pay ${one} ${when}`).join('\n') : newBill(ctx, `${about} ${when}`, { once });
     }
-    const money = onlyAmount(ctx, text) || extractAmount(text);
+    const { said } = sumSaid(text);
+    const money = onlyAmount(ctx, said) || extractAmount(said);
     if (!money || (money.rest && !isWhen(money.rest, ctx.today))) return false;
     return newBill(ctx, `${money.currency || ''} ${money.amount} ${about} ${money.rest || ''}`.trim(), { once });
   },
@@ -327,8 +347,13 @@ export async function continueFlow(ctx, text) {
   const session = await ctx.takeOpen(); // a step that wants another try opens it again
   if (!session) return false;
   if (session.step === 'done') {
+    const { invites, ...done } = session.data;
+    session.data = done;
+    const invited = invites && !ctx.replyTo && (readInvited(invites, text) || (invites.kind === 'balance' && nextBalance(ctx, { kind: 'balance' }, text)));
+    if (done.kind === 'none') return invited || false; // they did nothing before that answer
     const { messageId } = session.data;
     ctx.last = session.data;
+    if (invited) return invited;
     const again = session.data.kind === 'undone' && await redo(ctx, session.data, text);
     if (again) return again;
     const chosen = session.data.kind === 'asked' && await answerTyped(ctx, session.data, text); // "delete it" is a yes here
@@ -547,6 +572,7 @@ export async function handleAction(ctx, id) {
       case 'acct': await handleAccountAction(ctx, action, value); return true;
       case 'count': await countAnyway(ctx, action, value); return true;
       case 'paid-by': await paidByOther(ctx, action, value); return true;
+      case 'got': await gotShare(ctx, action, Number(rest[0]), rest.slice(1).join(':')); return true;
       case 'repaid': await gotBack(ctx, id); return true;
       case 'unrepaid': await notGotBack(ctx, id.slice(2)); return true;
       case 'claim': { // the undo button: "drop:<entry>", or "back:<entry>:<amount>:<person>" for the claim it replaced

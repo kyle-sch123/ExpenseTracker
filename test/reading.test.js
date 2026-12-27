@@ -117,7 +117,7 @@ test('who pays it back, greetings and what the car said stay out of the name', a
     ['hi, coffee 45', '✅ *Coffee*: *R 45.00*'],
     ['please add muffin 30 thanks', '✅ *Muffin*: *R 30.00*'],
     ['petrol 600 at 45210km', '✅ *Petrol*: *R 600.00*', '📝 45210km'],
-    ['diesel 500 and pie 35 at engen', '2 saved: R 535.00', '*Engen*: R 500.00', '*Engen*: R 35.00'],
+    ['diesel 500 and pie 35 at engen', '2 saved: R 535.00', '*Engen* (diesel): R 500.00', '*Engen* (pie): R 35.00'],
     ['cofee 45', '✅ *Cofee*: *R 45.00*', 'Eating out'],
   );
 });

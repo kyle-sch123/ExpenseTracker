@@ -17,6 +17,7 @@ const ABOUT_ALL = [
   [`^${ANY}\\s+(?:were|was|are|is)\\s+(?:both\\s+|all\\s+)?(?<rest>.+)$`, ({ rest }) => `it was ${rest}`],
   [`^(?:(?:i|we)\\s+)?paid\\s+(?:for\\s+)?${ANY}\\s+(?<rest>.+)$`, ({ rest }) => `paid ${rest}`],
   [`^(?<verb>make|mark|keep|set|flag|tag|split|share|change|move|put|hide|claim)\\s+${ANY}(?:\\s+(?<rest>.+))?$`, ({ verb, rest = '' }) => `${verb} it ${rest}`.trim()],
+  ['^(?:it|that|this)\\s+(?:was|is)\\s+(?:both|all)\\s+(?<rest>.+)$', ({ rest }) => `it was ${rest}`],
   [`^${GROUP}\\s+(?<rest>.+)$`, ({ rest }) => rest],
   [`^(?<rest>.+?),?\\s+(?:for\\s+)?${GROUP}$`, ({ rest }) => rest],
 ].map(([words, say]) => [new RegExp(words, 'i'), say]);

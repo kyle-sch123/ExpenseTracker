@@ -236,9 +236,9 @@ const REVERSE = {
   /** Everything one message did, the last thing first. */
   async several(ctx, { list, about }) {
     let lines = [];
-    for (const { kind, ...data } of inOneStep([...list].reverse())) {
+    for (const { kind, isSilent, ...data } of inOneStep([...list].reverse())) {
       const result = await REVERSE[kind](ctx, data, { isOneOfMany: true }).catch(err => { if (isGone(err)) return null; throw err; });
-      lines.unshift({ kind, text: result?.text ?? result });
+      lines.unshift({ kind, text: isSilent ? null : result?.text ?? result });
     }
     // The parts of one slip are shown together.
     const [slip, ...parts] = about ? await slipParts(ctx.user, { slipId: about }) : [];

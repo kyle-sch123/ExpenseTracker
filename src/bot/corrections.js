@@ -663,7 +663,7 @@ function readFields(input, { today, custom, accounts }) {
   const isFor = /^(?:for|on|in|as)\s/i.test(text); // "it was for lunch" says what for, and "it was lunch" what
   text = text.replace(/^(?:for|on|in|as|and|not \S+)\s+|\s+(?:for|on|and)$/gi, '').trim();
   const place = text.match(/^(?:at|from|@)\s+(?:the\s+)?(.+)$/i);
-  if (place) { fields.merchant = shopName(place[1]); text = ''; }
+  if (place) { Object.assign(fields, { merchant: shopName(place[1]), isPlace: true }); text = ''; } // where, and not what: applyChange() in entries.js
   if (text) {
     const thing = text.replace(/^(?:an?|some)\s+/i, '');
     const category = matchCategory(thing, custom, { exact: true });

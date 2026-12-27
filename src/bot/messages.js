@@ -42,9 +42,17 @@ export const asSlip = entry => (entry.slipId ? { ...entry, total: entry.slipTota
 /** The others in their household do not see it. */
 const isHidden = (entry, user) => Boolean(user.householdId && !entry.householdId);
 
-export function entryLine(entry, user, today, custom = []) {
+/** @param {{ what?: string }} [options] - what: said behind the shop */
+export function entryLine(entry, user, today, custom = [], { what } = {}) {
   const emoji = entry.type === 'income' ? '💰' : categoryEmoji(entry.category, custom);
-  return `${emoji} *${entry.merchant}*: ${entryAmount(entry, user)} (${relativeDay(entry.date, today)})${isHidden(entry, user) ? ' 🔒' : ''}`;
+  return `${emoji} *${entry.merchant}*${what ? ` (${what})` : ''}: ${entryAmount(entry, user)} (${relativeDay(entry.date, today)})${isHidden(entry, user) ? ' 🔒' : ''}`;
+}
+
+const SHORT_NOTE = 30;
+/** A line for each of them. When several are from one shop, their notes tell them apart: "🛒 *Spar* (milk): R 17.00 (Today)". */
+export function entryLines(entries, user, today, custom) {
+  const times = Map.groupBy(entries, e => e.merchant);
+  return entries.map(e => entryLine(e, user, today, custom, { what: times.get(e.merchant).length > 1 && e.note?.length <= SHORT_NOTE && !e.note.includes('\n') ? e.note : null }));
 }
 
 /** "🏦 *FNB*: R 12,000.00", "💳 *Credit card*: R 3,500.00 owed" */
@@ -141,8 +149,9 @@ export function batchCard(entries, { user, today, custom }) {
   const shown = entries.length > MAX_LINES ? entries.slice(0, SHOWN_OF_MANY) : entries;
   const more = entries.slice(shown.length);
   const rest = more.length ? `\n… and ${more.length} more, ${formatMoney(more.reduce((n, e) => n + e.homeTotal, 0), user.currency)}` : '';
-  const line = e => [
-    `${entryLine(e, user, today, custom)}${e.isBusiness ? ' 💼' : ''}`,
+  const lines = entryLines(shown, user, today, custom);
+  const line = (e, i) => [
+    `${lines[i]}${e.isBusiness ? ' 💼' : ''}`,
     e.warrantyUntil && `   🛠️ Warranty until ${formatDay(e.warrantyUntil)}`,
     e.returnBy && `   ↩️ Return by ${formatDay(e.returnBy, { today })}`,
   ].filter(Boolean).join('\n');

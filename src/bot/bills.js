@@ -29,7 +29,7 @@ export async function showBills(ctx) {
   const bills = await listRecurring(ctx.user);
   const cards = (await cardsToPay(ctx.user, bills, today)).map(c => `💳 *${c.name}*: ${cardLines({ statement: c.statement }, ctx).join('. ')}`);
   if (!bills.length && cards.length) return ctx.reply(cards.join('\n'), [{ id: 'cmd:balance', title: '🏦 All accounts' }]);
-  if (!bills.length) return ctx.reply(`🔁 No bills yet. Add one like this: *bill netflix 199 monthly on the 5th*, and I remind you the day before. Something to pay once: ${EXAMPLE}.${ctx.user.householdId ? '\n_Everyone in a household keeps their own bills, so those of the others are not here._' : ''}`);
+  if (!bills.length) return ctx.invite(`🔁 No bills yet. Add one like this: *bill netflix 199 monthly on the 5th*, and I remind you the day before. Something to pay once: ${EXAMPLE}.${ctx.user.householdId ? '\n_Everyone in a household keeps their own bills, so those of the others are not here._' : ''}`, 'bill');
   const line = b => [
     `${categoryEmoji(b.category, ctx.custom)} *${b.merchant}*: ${formatMoney(b.amount, b.currency)} ${rhythm(b)}`,
     `${toYmd(b.nextDue) < today ? 'was due' : 'due'} ${relativeDay(b.nextDue, today, { inline: true })}`,
@@ -616,7 +616,7 @@ export async function newBill(ctx, text, { once = false } = {}) {
 
 async function addBill(ctx, text) {
   if (/^(?:(?:this|that|it)\s+)?to\b/i.test(text)) return false; // "bill this to Acme" is a claim
-  return (await newBill(ctx, text)) || ctx.reply('Tell me the name, the amount and when. For example: *bill netflix 199 monthly on the 5th*');
+  return (await newBill(ctx, text)) || ctx.invite('Tell me the name, the amount and when. For example: *bill netflix 199 monthly on the 5th*', 'bill');
 }
 
 /** "Bills: rent 8500; netflix 199": paid just now, or what they pay every month? */

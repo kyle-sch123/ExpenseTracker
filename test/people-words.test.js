@@ -181,7 +181,7 @@ test('straight after an expense: who paid, how much of it, and for whom', async 
   await talk(['sam paid', 'Did Sam pay'], ['it was a treat', 'Removed: 🍽️ *Dinner*']);
   assert.equal(await spent(), 0);
 
-  await talk(['supper 640'], ['sam paid half', 'Did Sam pay R 320.00 of that at the till'], ['at the till', '*R 320.00*']);
+  await talk(['supper 640'], ['sam paid half', 'Did Sam pay R 320.00 of that there, or to you?'], ['at the till', '*R 320.00*']);
   await talk(['braai 600'], ['sam paid half'], ['[I still get it]', 'Sam owes you *R 300.00*']);
   assert.deepEqual([await open(), await spent()], [{ Sam: 300 }, 620]);
 
