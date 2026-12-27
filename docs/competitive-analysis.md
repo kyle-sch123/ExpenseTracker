@@ -75,7 +75,7 @@ No WhatsApp tracker made for private people in South Africa turned up. The last 
 
 | Feature | Why |
 |---|---|
-| Live bank feeds | Needs a paid, licensed provider. Importing a statement does most of the job for free. |
+| Live bank feeds | Needs a paid, licensed provider. Importing a statement, or pasting the bank's SMS, does most of the job for free. |
 | Reading your inbox | Needs access to all your mail to find a few slips. |
 | An address to forward slips to (6 rivals) | Useful, because many e-slips are a mail and not a PDF. It needs a domain name and a mail service, which are not free. Until then: send a screenshot or the PDF to the chat. |
 | A login for your accountant (6) | The Excel file, the PDF report and the zip with all slips hand over the same. |
@@ -98,6 +98,7 @@ No WhatsApp tracker made for private people in South Africa turned up. The last 
 - **Learn from corrections.** Change a category once and the shop remembers it, as in [Expensify](https://help.expensify.com/articles/new-expensify/workspaces/Workspace-Merchant-Rules) and [Actual](https://actualbudget.org/docs/budgeting/rules/).
 - **Alert before it is too late, and only once.** Rivals warn at 75% to 90% and at 100% of a budget. Here it is 80% and 100%, one message each per month.
 - **Only ask for what is missing.** `45` gets "What was it for?", and `coffee` can be followed by just `45`. No form with four steps.
+- **Take messages the way people type them.** A heading above a list, `350 + 120`, five things in one message, `split with Sam and Kim 200 each`. Rules read these, not the AI, so the answer is free, immediate and the same every time. When it is not clear whether money was spent, the bot asks and saves nothing.
 
 ## South African rules the app uses
 
@@ -122,6 +123,8 @@ It helps to keep records in order. It is not tax advice.
 | Capitec, Nedbank, Discovery Bank, Bank Zero | **Not confirmed.** No public example was found, so these rest on general knowledge. Try a real file and check the preview. |
 
 An unknown layout is recognised by its contents: which column holds dates, which holds amounts. Nothing is saved before you have seen the preview.
+
+**An SMS from the bank** is read by its words, not by a fixed layout. For FNB several public examples were found, for Absa and Capitec one each. Other banks are read by the same words, which is **not confirmed**. The AI has no part in it, so the balance and account number in such a message stay in the app.
 
 ## Limits of the free services
 

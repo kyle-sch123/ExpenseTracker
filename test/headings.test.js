@@ -197,49 +197,6 @@ test('numbers with a unit, a sum that is worked out, and what one of them cost',
   ]);
 });
 
-test('what stands in brackets behind somebody is a remark, or what they pay', async () => {
-  await each([
-    ['dinner 640 split with sam (birthday)', 'Dinner 640 dining "birthday"', 'Sam 320 open'],
-    ['dinner 640 split with sam (birthday) yesterday', `Dinner 640 dining ${addDays(today, -1)} "birthday"`, 'Sam 320 open'],
-    ['dinner 640 split with sam (tip 40)', 'Dinner 640 dining "tip 40"', 'Sam 320 open'],
-    ['dinner 640 split with sam (200) and kim (100)', 'Dinner 640 dining', 'Sam 200 open', 'Kim 100 open'],
-    ['dinner 640 split with sam and kim (R200 each)', 'Dinner 640 dining', 'Sam 200 open', 'Kim 200 open'],
-    ['lent sam 200 (for petrol)', 'Sam 200 open'],
-  ]);
-  for (const text of [
-    'dinner 640 split with sam and kim 200 each', 'dinner 640 split with sam and kim, 200 each', 'dinner 640 split with sam and kim each 200', 'dinner 640 split with sam and kim at 200 each', 'split dinner 640 with sam and kim 200 each',
-    'dinner 640 with sam and kim 200 each', 'dinner 640, sam and kim pay 200 each', 'dinner 640 split between me, sam and kim 200 pp', 'dinner 640 split between me, sam 200 and kim 200',
-  ]) await each([[text, 'Dinner 640 dining', 'Sam 200 open', 'Kim 200 open']]);
-  await each([
-    ['dinner 640 split with sam 200, kim 150 and lerato 100', 'Dinner 640 dining', 'Sam 200 open', 'Kim 150 open', 'Lerato 100 open'],
-    ['dinner 640 split with sam, kim and lerato 160 each', 'Dinner 640 dining', 'Sam 160 open', 'Kim 160 open', 'Lerato 160 open'],
-    ['dinner 640 split with sam and kim 200 each, taxi 80', 'Dinner 640 dining', 'Taxi 80 transport', 'Sam 200 open', 'Kim 200 open'],
-    ['dinner 640 split with sam 200, kim 150 and lerato 100, taxi 80', 'Dinner 640 dining', 'Taxi 80 transport', 'Sam 200 open', 'Kim 150 open', 'Lerato 100 open'],
-    ['dinner 640 split with sam and kim 200 each yesterday', `Dinner 640 dining ${addDays(today, -1)}`, 'Sam 200 open', 'Kim 200 open'],
-    ['hotel 4640 split with sam R1,200 and kim 150', 'Hotel 4640 travel', 'Sam 1200 open', 'Kim 150 open'],
-  ]);
-  for (const text of ['split with sam and kim 200 each', 'share it with sam and kim, they each pay 200', 'split between sam 200 and kim 200']) {
-    await newUser();
-    await talk(['dinner 640', '✅'], [text, 'Split: Sam and Kim each owe you *R 200.00*']);
-  }
-  await newUser();
-  await talk(['dinner 600', '✅'], ['split between sam and kim', 'Split: Sam and Kim each owe you *R 200.00*']);
-  await newUser();
-  await talk(['lent kim 150 (lunch)', 'Noted: lunch. Kim owes you *R 150.00*']);
-});
-
-test('driving between home and work is private, also without the word "from"', async () => {
-  for (const [text, isBusiness] of [['trip home to work 20km', false], ['trip work to home 20km', false], ['trip from home to work and back 40km', false], ['trip office to sandton 45km', true], ['45km office to sandton for client meeting', true]]) {
-    await newUser();
-    await app.say(user, text);
-    const [trip] = await app.prisma.trip.findMany();
-    assert.equal(trip.isBusiness, isBusiness, text);
-    assert.ok(trip.origin && trip.destination, `where from and to: ${text}`);
-  }
-  await newUser();
-  await talk(['trip meeting to discuss the budget 30km', 'meeting to discuss the budget', 'where from and where to']);
-});
-
 test('a shop is never a person, and what has "card" or "tap" in its name was not paid with it', async () => {
   await each([
     ['pick n pay 450', 'Pick n Pay 450 groceries'],

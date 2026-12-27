@@ -114,6 +114,7 @@ export async function saveEntries(ctx, entries, { source = 'text', share = null,
     if (!known) undoBills.push({ id: bill.id, before: bill.earlier });
   }
   if (!single.length) {
+    if (share) billNotes.push(`_A bill can't be split before it is paid. Once it is, reply for example *split with Sam* to that._`);
     const id = await ctx.reply(billNotes.join('\n\n'), billButtons);
     if (undoBills.length) await ctx.done('bills', { bills: undoBills, messageId: id });
     return id;

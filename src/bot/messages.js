@@ -189,6 +189,7 @@ export const HELP = `📋 *What you can send me*
 
 📸 A photo of a slip, a PDF or a voice note
 💬 *coffee 45* or *R250 petrol at Engen yesterday, card*
+📋 A whole list, or an SMS from your bank: paste it as it is
 💰 *salary 25000*
 ❓ *How much did I spend on fuel last month?*
 📊 *summary*, *left* or *bills*
@@ -226,6 +227,7 @@ const HELP_TOPICS = [
   ['fix', /^(?:fix(?:ing)?|correct(?:ions?)?|changes?|mistakes?|undo|edit(?:ing)?|delete|remove|wrong|categor(?:y|ies))$/, '✏️ Fix something', 'Undo, change, divide a slip', `✏️ *Fix something*
 
 *undo*: takes back the last thing
+*delete coffee and lunch*: by name, one or more
 *bring it back*: what you deleted in the last 7 days. *deleted* shows the list
 *it was 50*, *category fuel*, *paid cash*, *that was yesterday*
 *wrong amount*, *it was not groceries*: and I ask what it should be
@@ -245,7 +247,7 @@ For an older expense, reply to my message about it, or say its name: *change cof
 *accounts*: all of them together`],
   ['others', /^(?:others?|people|split(?:ting)?|claims?|household|family|debts?|owe[ds]?|shar(?:e|ed|ing)|len[dt]|borrow(?:ed)?|friends?|partner|wife|husband|housemates?|invite)$/, '🤝 With other people', 'Split, lend, claim back, household', `🤝 *With other people*
 
-*split with Sam*: straight after an expense
+*split with Sam*, or *split with Sam and Kim 200 each*: straight after an expense
 *lent Sam 200*, *I owe Kim 100*, *Sam paid me back*
 *owed*: who owes what, also what the others at home noted
 *paid Kim 100*: what you owe, paid back

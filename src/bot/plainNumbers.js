@@ -31,6 +31,7 @@ const PAID_FOR_LONG = '(?:payments?|re-?payments?|instal+ments?|loan|finance|lea
 const isProduct = (sum, count, one) => valueOf(sum) === round2(Number(count) * valueOf(one));
 const SUM_BEFORE = new RegExp(`(${N})\\s+(?:for\\s+)?$`, 'iu');
 
+const TRIP = '(?:(?:private|personal|business|work)\\s+)?(?:trip|drove|drive|travell?ed)\\b';
 const rule = (pattern, say) => [new RegExp(pattern, 'giu'), say];
 const RULES = [
   // "Coffee 45,lunch 120" and "petrol 600.paid cash", without a space
@@ -49,6 +50,10 @@ const RULES = [
   rule(`^(?:the\\s+)?total\\s+(?:(?:was|is|of|for)\\s+)?(${N})\\s*(?:[:=,–-])\\s*(\\p{L}.*\\d.*)$`, '$2, total $1'),
   // "Taxi 30. How much did I spend today"
   rule('^(.*\\d[\\s,;.]+)((?:and\\s+)?how\\s+much\\s+(?:did|have|has)\\s+(?:i|we)\\s[^?]*)$', '$1$2?'),
+  // "Trip to Durban 600km petrol 900", "petrol 900 trip to Durban 600km": the trip, and what it cost
+  rule(`^((?:${TRIP}|from\\b)[^\\d]*\\d+(?:[.,]\\d+)?\\s*km)\\s+(?!(?:for|from|to|via|and|with|at|because|about)\\b)(?=\\p{L}[^\\d]*\\d)`, '$1, '),
+  rule(`^((?:${TRIP}|from\\b)[^\\d]*\\d+(?:[.,]\\d+)?\\s*km\\b[^\\d,]*?)\\s+(?=(?:petrol|diesel|fuel|tolls?|parking)\\s+(?:(?:was|cost)\\s+)?${N})`, '$1, '),
+  rule(`^(\\D*\\p{L}\\D*${N})\\s+(?=${TRIP}\\s+(?:from|to)\\s[^\\d]+\\d+(?:[.,]\\d+)?\\s*km\\b)`, '$1, '),
   // "Tithe 2500 (10%)"
   rule('(\\d)\\s?\\((\\d{1,3}(?:[.,]\\d+)?)\\s?%\\)', '$1 ($2 percent)'),
   // "You bought R50 electricity. Token 1234 5678… Units 21.5"

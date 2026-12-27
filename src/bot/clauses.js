@@ -9,6 +9,7 @@ import { round2 } from '../utils/money.js';
 import { isUndo, readDivision } from './corrections.js';
 import { FULL_NAME, I, PAID, PERSON, SUM, THEY, canBeName, people } from './names.js';
 import { extractAmount, isAside, looksLikeQuestion, parseQuickAdd, paymentMethod, readMoney, saysDivision, takeSource, tidyMessage } from './quickAdd.js';
+import { isRoute } from './trips.js';
 
 const MOST_WORDS = 200; // characters in one part, as in a command
 
@@ -218,7 +219,7 @@ async function readPart(text, ctx, look) {
   const about = aboutSomebody(text);
   if (about && await isSomebody(about.who, ctx, look)) return about.isMine && isPlain && await look.isBill(about.who) ? { kind: 'plain', text } : { kind: 'said', text, about };
   if (HOLDS.test(text)) return { kind: 'holds', text };
-  if (DOES.some(rule => rule.test(text)) || (SHARED.test(text) && extractAmount(text.replace(WAYS, ' ')))) return { kind: 'said', text };
+  if (DOES.some(rule => rule.test(text)) || isRoute(text) || (SHARED.test(text) && extractAmount(text.replace(WAYS, ' ')))) return { kind: 'said', text };
   // A bill that is paid is found by its name when it is saved.
   if (PAYS.test(text)) return { kind: isPlain && await look.isBill(entries[0].merchant) ? 'plain' : 'said', text };
   const name = WITHOUT_SUM.map(rule => text.match(rule)?.[1]).find(Boolean);

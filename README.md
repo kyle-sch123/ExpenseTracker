@@ -9,14 +9,15 @@ Made for South Africa (rand, SARS tax years, VAT, local shops and banks). Runs o
 | | For example |
 |---|---|
 | **Log** an expense by text, voice note, photo or PDF | `R250 petrol at Engen yesterday, card` · `coffee 45, taxi 30 and Sam paid me 200` |
-| **Fix** it by just saying so | `it was 50` · `change coffee to 50` · `category fuel` · `undo` · `bring back lunch` |
+| **Paste** a whole list, or an SMS from your bank | `groceries: bread 20, milk 35` · `weekend: petrol 800, hotel 2200` |
+| **Fix** it by just saying so | `it was 50` · `change coffee to 50` · `category fuel` · `undo` · `delete coffee and lunch` · `bring back lunch` |
 | **Ask** in your own words | `how much did I spend on fuel last month?` |
 | **Budget**, with a warning at 80% and 100% | `budget groceries 3000` |
 | **Never miss a bill**: monthly, once, or in parts | `bill netflix 199 monthly` · `remind me to pay the plumber 850 on friday` · `laptop 4800 in 10x` · `paid half the rent` |
 | **Know what is left** after bills and savings | `left` · `am I on track?` |
 | **See what is in your accounts**, and what to pay on a credit card by when | `balance 12000` · `moved 500 to savings` · `credit card due on the 10th` |
 | **Save** for something | `goal holiday 10000 by december` · `save 500 holiday` |
-| **Share** with your household, or split a bill | `create household` · `gift 350 private` · `dinner 600 split with Sam` |
+| **Share** with your household, or split a bill | `create household` · `gift 350 private` · `dinner 600 split with Sam and Kim 200 each` |
 | **Get it back** from an employer, a client or the medical aid | `flight 2450, claim from Acme` · `claims` |
 | **Divide** one slip over several categories | `200 of that was gifts` or `divide it: groceries 200, pets 150` |
 | **Do your taxes**: business costs, VAT, travel logbook | `for work` · `trip 45km to client` · `tax` |
@@ -64,7 +65,7 @@ createdb -O tracker tracker_test && createdb -O tracker tracker_demo_test
 
 npm install && npx prisma generate
 npm run demo     # the whole app with sample data; open the address it prints
-npm test         # about 1,300 tests, about 30 seconds
+npm test         # about 1,500 tests, one to two minutes
 ```
 
 To run it for real, copy `.env.example` to `.env`, fill it in, then `npm run build && npm start`.

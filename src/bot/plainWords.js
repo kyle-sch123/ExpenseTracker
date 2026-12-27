@@ -4,6 +4,7 @@
 import { inOneWord } from '../config/merchants.js';
 import { spreadOut } from './headings.js';
 import { plainNumbers } from './plainNumbers.js';
+import { withPeople } from './withPeople.js';
 
 const MAX_LENGTH = 300;
 
@@ -142,39 +143,6 @@ function onScreen(text) {
   const name = text.match(SHOW_SCREEN)?.[1];
   const command = name && SCREENS.find(([names]) => new RegExp(`^(?:${names})$`, 'iu').test(name))[1];
   return command === 'summary' && /\bmy\b/iu.test(text) ? 'my summary' : command || null; // without the others at home
-}
-
-// "Dinner 640 split with Sam (birthday)" is a remark about the dinner, and "split with Sam (200)" says what Sam pays.
-// "Split with Sam and Kim 200 each" is Sam 200 and Kim 200.
-const A_SUM = '(?:r\\s?)?\\d[\\d.,]*(?:\\s\\d{3}(?!\\d))*';
-const EACH = '(?:each|a\\s?piece|pp|p\\/p|per\\s+(?:person|head))';
-const WITH_PEOPLE = new RegExp(`^((?:.*\\d.*?[\\s,]+)?(?:(?:and|we|i|let'?s|please)\\s+)*(?:split|shared?|halved)\\s+(?:(?:it|that|this|the\\s+(?:bill|costs?)|\\p{L}[^\\d,]*\\s${A_SUM})\\s+)?(?:with|between|among(?:st)?)\\s+)(\\p{L}.*)$`, 'iu');
-const SPLIT_WITH = /^(.*\d.*?)([\s,]+(?:(?:and|we|i)\s+)*(?:split|shared?|halved)\s.*)$/iu;
-const WHAT_THEY_PAY = new RegExp(`\\s*\\(\\s*(${A_SUM}(?:\\s*${EACH})?)\\s*\\)`, 'giu');
-const HAS_SUM = new RegExp(`^[^\\d]+\\s${A_SUM}`, 'iu');
-const REMARK = /\s*\(([^()]*\p{L}[^()]*)\)/gu;
-const SAME_FOR_EACH = [
-  new RegExp(`^([^\\d]+?)[\\s,]+(?:(?:at|for|(?:they\\s+)?(?:(?:must|will|each|both|all)\\s+)*(?:pay|owe)(?:\\s+me)?)\\s+)?(${A_SUM})\\s*${EACH}(?:\\s+([^\\d,]+))?(,\\s.*)?$`, 'iu'),
-  new RegExp(`^([^\\d]+?)[\\s,]+(?:they\\s+)?each(?:\\s+(?:pays?|owes?)(?:\\s+me)?)?\\s+(${A_SUM})(?:\\s+([^\\d,]+))?(,\\s.*)?$`, 'iu'),
-];
-const JUST_WITH = new RegExp(`^(?!.*\\b(?:split|shared?|halved)\\b)(.*\\p{L}.*\\s\\S*\\d\\S*)[\\s,]+(with\\s+\\p{L}[^\\d]*\\s${A_SUM}\\s*${EACH})$`, 'iu'); // "dinner 640 with Sam and Kim 200 each"
-const THEY_PAY = new RegExp(`^((?:.*\\d.*?[\\s,]+)?)(\\p{L}[^\\d,]*?\\s(?:and|&|en)\\s+[^\\d,\\s]+)\\s+(?:(?:will|must|should|both|each|still)\\s+)*pay\\s+(?:me\\s+)?(?:back\\s+)?(${A_SUM})\\s*${EACH}$`, 'iu');
-const listed = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]);
-function withPeople(typed) {
-  const [, before, owing, sum] = typed.match(THEY_PAY) || [];
-  if (owing) return `${before}${owing} owe me ${sum} each`;
-  const [, split, said] = typed.replace(JUST_WITH, '$1 split $2').match(WITH_PEOPLE) || [];
-  if (!said) return typed;
-  const people = said.replace(WHAT_THEY_PAY, ' $1').replace(/(\d),(?=\d{3}(?!\d))/g, '$1');
-  const [, names, each, rest, more = ''] = SAME_FOR_EACH.map(pattern => people.replace(REMARK, '').match(pattern)).find(Boolean) || [];
-  const all = names?.split(/\s*,\s*(?:(?:and|&|en)\s+)?|\s+(?:and|&|en)\s+/i).filter(name => name && !/^(?:me|myself|i|us)$/i.test(name)) || [];
-  const [, what, how] = split.match(SPLIT_WITH) || [null, '', split];
-  const remarks = what ? [...people.matchAll(REMARK)].map(([, remark]) => ` (${remark})`).join('') : '';
-  const byName = how.replace(/\b(?:between|among(?:st)?)\s+$/i, 'with '); // with an amount behind each name
-  if (all.length) return `${what}${rest ? ` ${rest}` : ''}${remarks}${byName}${listed(all.map(name => `${name} ${each}`))}${more}`;
-  if (byName !== how && !what && !/\d|(?<!\p{L})(?:me|myself|us|i)(?!\p{L})/iu.test(typed)) return `${byName}${people}`; // "split between Sam and Kim", about the expense before it
-  if (byName !== how && HAS_SUM.test(people)) return `${what}${remarks}${byName}${people.replace(REMARK, '').replace(/^(?:me|myself|us)(?:\s*,\s*|\s+(?:and|&|en)\s+)/i, '')}`;
-  return remarks || people !== said ? `${what}${remarks}${how}${what ? people.replace(REMARK, '') : people}` : typed;
 }
 
 function inShort(typed) {

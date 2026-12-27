@@ -6,6 +6,7 @@ import { parseFollowUp } from './followUpWords.js';
 import { EVERYONE } from './names.js';
 import { readPlace } from './places.js';
 import { parseQuickAdd, takePrivate } from './quickAdd.js';
+import { withPeople } from './withPeople.js';
 
 const BETWEEN = /\s*[,;]\s*|\.\s+|\s+[–-]\s+|\s+(?:and|&|plus)\s+(?=(?:split|shared|claim|half|tip|for\s+(?:work|business))\b|\d\S*\s+tip\b)/gi;
 const MOST = 12; // things in one caption
@@ -82,7 +83,7 @@ function readAll(text, context) {
 export function readCaption(caption, context) {
   const { isPrivate, rest } = takePrivate((caption || '').replace(/\s+/g, ' ').trim());
   const tags = rest.match(/(?<![\p{L}\d])#[\p{L}\d_-]+/gu) || [];
-  const said = tags.reduce((text, tag) => text.replace(tag, ''), rest).replace(/\s+/g, ' ').replace(/^[\s,;.]+|[\s,;.]+$/g, '');
+  const said = withPeople(tags.reduce((text, tag) => text.replace(tag, ''), rest).replace(/\s+/g, ' ').replace(/^[\s,;.]+|[\s,;.]+$/g, ''));
   const division = readDivision(said, context); // "divide it: groceries 200, pets 150" is one thing
   const parts = division?.list ? [{ ask: division }] : said ? readAll(said, context) : [];
   const first = key => parts.find(p => p[key])?.[key];

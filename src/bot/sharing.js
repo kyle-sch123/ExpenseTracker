@@ -309,10 +309,10 @@ export const SHARE_OF_LAST_COMMANDS = [
 ];
 
 export const SHARING_COMMANDS = [
-  [/^(?:(?:we\s+)?(?:split|shared?)\s+(.*\d.*?)|(.*\d.*?)[\s,]+(?:(?:we|i)\s+)?(?:split|shared?)(?:\s+(?:it|this|that))?)\s+(\d{1,2})\s*ways?\s+(with|between|among)\s+(.+)$/i,
+  [/^(?:(?:(?:we|i)\s+)?(?:split|shared?)\s+(.*\d.*?)|(.*\d.*?)[\s,]+(?:(?:we|i)\s+)?(?:split|shared?)(?:\s+(?:it|this|that))?)\s+(\d{1,2})\s*ways?\s+(with|between|among)\s+(.+)$/i,
     (ctx, m) => (m[1] || m[2] ? splitNew(ctx, m[1] || m[2], m[5], { ...isBetween(m[4]), ways: Number(m[3]) }) : false)],
-  [/^(?:we\s+)?(?:split|shared?)\s+(.*\d.*?)\s+(\d{1,2})\s*ways?$/i, (ctx, m) => splitWays(ctx, m[1], Number(m[2]))],
-  [/^(?:we\s+)?(?:split|shared?)\s+(.*\d.*?)\s+(with|between|among)\s+(.+)$/i, (ctx, m) => (/^\d{1,2}\s*ways?$|^the\s+r?\s?[\d.,]+(?:\s+one)?$/i.test(m[1]) ? false : splitNew(ctx, m[1], m[3], isBetween(m[2])))],
+  [/^(?:(?:we|i)\s+)?(?:split|shared?)\s+(.*\d.*?)\s+(\d{1,2})\s*ways?$/i, (ctx, m) => splitWays(ctx, m[1], Number(m[2]))],
+  [/^(?:(?:we|i)\s+)?(?:split|shared?)\s+(.*\d.*?)\s+(with|between|among)\s+(.+)$/i, (ctx, m) => (/^\d{1,2}\s*ways?$|^the\s+r?\s?[\d.,]+(?:\s+one)?$/i.test(m[1]) ? false : splitNew(ctx, m[1], m[3], isBetween(m[2])))],
   [/^(.*\d.*?)[\s,]+(?:split|shared?)\s+(\d{1,2})\s*ways?$/i, (ctx, m) => splitWays(ctx, m[1], Number(m[2]))],
   people(`(.*\\d.*?)[\\s,]+(?:(?:we|i)\\s+)?(?:${SPLIT}|(?:went\\s+)?${HALVES})${EVEN}\\s+(with|between|among)\\s+(.+)`, (ctx, m) => splitNew(ctx, m[1], m[3], isBetween(m[2]))),
   // "Sam and I split dinner 640", "me, Sam and Lebo shared the taxi 90".
@@ -320,7 +320,7 @@ export const SHARING_COMMANDS = [
   people(`${ME}(?:\\s*,\\s*|\\s+(?:and|&)\\s+)${NAMES}\\s+(?:(?:have|just|both|all)\\s+)*(?:${SPLIT}|went\\s+${HALVES})${EVEN}\\s+(?:on\\s+)?(.*\\d.*)`, (ctx, m) => splitNew(ctx, m[2], m[1])),
   people(`(?:(?:i|we)\\s+)?(?:(?:went|go|going|did)\\s+)?${HALVES}\\s+with\\s+${NAMES}\\s+(?:on|for)\\s+(.*\\d.*)`, (ctx, m) => splitNew(ctx, m[2], m[1])),
   people(`(?:(?:i|we)\\s+)?(?:went|go|going|did)\\s+${HALVES}\\s+(?:on\\s+)?(.*\\d.*?)\\s+with\\s+(.+)`, (ctx, m) => splitNew(ctx, m[1], m[2])),
-  people(`(?:we\\s+)?${SPLIT}\\s+with\\s+(.*\\d.*)`, (ctx, m) => splitWith(ctx, m[1])),
+  people(`(?:(?:we|i)\\s+)?${SPLIT}\\s+with\\s+(.*\\d.*)`, (ctx, m) => splitWith(ctx, m[1])),
   people(`(.*\\d.*?)[\\s,]+with\\s+${NAMES}[\\s,]+${HALVES}`, (ctx, m) => splitNew(ctx, m[1], m[2])),
   people('(.*\\d.*?)[\\s,]+(?:between|among)\\s+(.+)', (ctx, m) => splitBetween(ctx, m[1], m[2])),
 

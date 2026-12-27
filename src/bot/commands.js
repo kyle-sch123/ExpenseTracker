@@ -8,8 +8,7 @@ import { categoryEmoji, categoryLabel, isIncomeCategory, matchCategory } from '.
 import { findMerchant, merchantKey } from '../config/merchants.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import {
-  extractDate, extractPeriod, formatDay, fromYmd, monthRange, relativeDay,
-  taxYearOf, taxYearRange, toYmd,
+  extractPeriod, formatDay, fromYmd, monthRange, taxYearOf, taxYearRange, toYmd,
 } from '../utils/dates.js';
 import { cut, oneLine } from '../utils/text.js';
 import {
@@ -30,7 +29,7 @@ import { leaveHome } from '../services/leaving.js';
 import { findRecurring, listRecurring } from '../services/recurring.js';
 import { applyRuleToPast, deleteRule, learnRule, listRules } from '../services/rules.js';
 import { taxYearOverview } from '../services/tax.js';
-import { addTrip, currentTaxYear, lastTripTo, logbook, recordOdometer } from '../services/trips.js';
+import { currentTaxYear } from '../services/trips.js';
 import { resetToken, updateUser } from '../services/userService.js';
 import { answerQuestion, findCategories } from '../services/questions.js';
 import { inOwnMoney, typed } from './amounts.js';
@@ -47,6 +46,7 @@ import { EVERYONE, FULL_NAME, PARTNER } from './names.js';
 import { PEOPLE_COMMANDS } from './people.js';
 import { nameOfPlace } from './places.js';
 import { SHARE_OF_LAST_COMMANDS, SHARING_COMMANDS } from './sharing.js';
+import { RATE_NOTE, TRIP_COMMANDS } from './trips.js';
 import { askToDelete, askToRemove, replyRemoved } from './undo.js';
 
 const bar = percent => '▓'.repeat(Math.min(10, Math.max(0, Math.round(percent / 10)))) + '░'.repeat(10 - Math.min(10, Math.max(0, Math.round(percent / 10))));
@@ -511,116 +511,6 @@ async function dropGoal(ctx, name) {
   return replyRemoved(ctx, await deleteGoal(ctx.user, found.id), `🗑️ Removed the goal ${found.name}.`);
 }
 
-// ── Travel ───────────────────────────────────────────────────────────────────
-
-// Going to the place you work at is private for SARS, whatever it feels like.
-const AND_BACK = '(?:\\s+(?:and\\s+back(?:\\s+(?:again|home))?|return|both\\s+ways))?';
-const WORKPLACE = new RegExp(`^(?:(?:my|the)\\s+)?(?:work|office|job)${AND_BACK}$`, 'i');
-const HOME = new RegExp(`^(?:(?:my|the|our)\\s+)?(?:home|house|flat)${AND_BACK}$`, 'i');
-const FOR_WORK = /\b(?:work|office|clients?|customers?|meetings?)\b/i;
-
-// "Office to Sandton" without "from": two places, and not "had to fetch stock" or "meeting to discuss the budget".
-const REASON = '(?:\\s+(?:for|because|re|about)\\s+(.+)|\\s*[:,-]\\s*(.+))?$';
-const FROM_TO = new RegExp(`^(?:from\\s+(.+?)\\s+)?to\\s+(.+?)${REASON}`, 'i');
-const TWO_PLACES = new RegExp('^(?!(?:going|went|had|have|has|need(?:ed|s)?|want(?:ed|s)?|got|getting|back|off|on|out|trying|driving|running|meetings?|visits?|deliver(?:y|ies|ing))\\b)(\\p{L}[\\p{L}\\d\'’. -]{1,40}?)\\s+to\\s+'
-  + `(?!(?:fetch|pick|drop|get|buy|see|visit|meet|deliver|collect|discuss|do|take|bring|help|attend|look|check|sign|show|talk)\\b)(.+?)${REASON}`, 'iu');
-
-/** Whether the words of a trip say that it was for work. Null when they do not say. */
-function tripPurpose({ origin, destination, reason }, words) {
-  const ends = [origin, destination].filter(Boolean);
-  const isCommute = !reason && ends.some(place => WORKPLACE.test(place)) && ends.every(place => WORKPLACE.test(place) || HOME.test(place));
-  if (isCommute) return { isBusiness: false, isCommute };
-  return { isBusiness: FOR_WORK.test(words) ? true : null };
-}
-
-/**
- * "45km from office to Sandton for client meeting yesterday"
- * @returns {Object|null} `isBusiness` is null when nothing says what the trip was for
- */
-function parseTrip(input, today, { bare = false } = {}) {
-  const { date, rest } = extractDate(input, today);
-  const km = rest.match(/(\d+(?:[.,]\d+)?)\s*(?:km|kms|kilomet(?:er|re)s?|k's)\b/i);
-  if (!km) return null;
-  let text = clean(`${rest.slice(0, km.index)} ${rest.slice(km.index + km[0].length)}`).replace(/\s{2,}/g, ' ');
-  // "5km run entry 150" and "10 km taxi 30" are expenses that mention a distance.
-  if (bare && /\d/.test(text)) return null;
-  // "Work trip" says what it was for; "to work" and "for work" say where to and why, so those words stay.
-  const said = text.match(/\b(?:(private|personal)|business)\b|^work\s+(?:trip|drive)\b/i);
-  text = text.replace(/^work\s+(?=trip|drive)/i, '').replace(/\b(?:private|personal|business|trip|drive|drove|travell?ed)\b/gi, ' ').replace(/\s{2,}/g, ' ').trim();
-  const trip = { km: Number(km[1].replace(',', '.')), date: date || today };
-  const route = text.match(FROM_TO) || text.match(TWO_PLACES);
-  if (route) {
-    trip.origin = clean(route[1]) || null;
-    trip.destination = clean(route[2]);
-    trip.reason = clean(route[3] || route[4]) || null;
-  } else {
-    trip.reason = clean(text.replace(/^(?:for|:|-)\s*/i, '')) || null;
-  }
-  return { ...trip, ...(said ? { isBusiness: !said[1] } : tripPurpose(trip, text)) };
-}
-
-const RATE_NOTE = 'I do not know the SARS rate for this tax year yet, so this uses the last one.';
-const TRIP_LEAD = /^(?:(?:private|personal|business|work)\s+)?(?:trip|drove|drive|travell?ed)\s*:?\s+/i;
-
-/** "From home to client 45km" is a trip of its own, and not another shop for the expense before it. */
-export const isRoute = text => /^from\s[^\d]{3,80}\d+(?:[.,]\d+)?\s*km\b/i.test(text);
-
-/** Nothing says what the trip was for, and a guess puts private driving into a tax claim: ask, and save nothing. */
-function askTripPurpose(ctx, parsed, text) {
-  const words = cut(clean(text).replace(TRIP_LEAD, ''), 200);
-  const where = parsed.destination ? ` to ${parsed.destination}` : parsed.reason ? ` (${parsed.reason})` : '';
-  return ctx.refuse(`🚗 *${parsed.km} km*${where}: was that for business, or private?\n_Only business trips count for tax. Driving between home and work is private._`, [
-    { id: `cmd:business trip ${words}`, title: '💼 Business' }, { id: `cmd:private trip ${words}`, title: '🏠 Private' },
-  ]);
-}
-
-/** "Business" or "private", typed as the answer to that question. False when it is not one. */
-export async function answerTripPurpose(ctx, asked, text) {
-  const answer = clean(text).match(/^(?:(?:it|that) was\s+|it's\s+|for\s+)?(?:(business|work)|private|personal)$/i);
-  const isTrip = answer && asked && [TRIP_LEAD, /^\d+(?:[.,]\d+)?\s*km\b/i].some(pattern => pattern.test(asked));
-  if (!isTrip || parseTrip(asked, ctx.today)?.isBusiness !== null) return false;
-  ctx.said = `${answer[1] ? 'business' : 'private'} trip ${clean(asked).replace(TRIP_LEAD, '')}`;
-  return (await trip(ctx, ctx.said)) !== false;
-}
-
-async function trip(ctx, text, options) {
-  const parsed = parseTrip(text, ctx.today, options);
-  if (!parsed) return false;
-  // The same place as before is for the same thing, so a daily trip is asked about once.
-  const place = parsed.destination || parsed.reason;
-  const before = parsed.isBusiness === null && place ? await lastTripTo(ctx.user, place) : null;
-  if (parsed.isBusiness === null && !before) return askTripPurpose(ctx, parsed, text);
-  const saved = await addTrip(ctx.user, { ...parsed, isBusiness: before ? before.isBusiness : parsed.isBusiness });
-  await ctx.done('trip', { id: saved.id });
-  const year = await logbook(ctx.user, currentTaxYear(ctx.user));
-  const missing = saved.isBusiness && [!saved.origin && 'where from', !saved.destination && 'where to', !saved.reason && 'the reason'].filter(Boolean);
-  const other = saved.isBusiness ? 'private' : 'business';
-  return ctx.reply([
-    `🚗 *${saved.km} km* ${saved.isBusiness ? 'for business' : 'private'} (${relativeDay(saved.date, ctx.today)})`,
-    [saved.origin, saved.destination].filter(Boolean).join(' → '),
-    saved.reason,
-    saved.isBusiness && `Worth ${formatMoney(saved.km * saved.ratePerKm)} at R ${saved.ratePerKm.toFixed(2)} per km. This tax year: ${year.businessKm} km, ${formatMoney(year.claimValue)}.${year.isRateMissing ? ` ${RATE_NOTE}` : ''}`,
-    missing?.length && `SARS also wants ${missing.join(' and ')}. For example: *trip 45km from office to Sandton for client meeting*`,
-    parsed.isCommute && '_Driving between home and work is private for SARS, so it is not in your claim. Was it for work after all? Send *undo* and then the same with *business trip* in front._',
-    before && `_${saved.isBusiness ? 'For business' : 'Private'}, like your last trip there. If this one was ${other}, send *undo* and then the same with *${other} trip* in front._`,
-  ].filter(Boolean).join('\n'), [{ id: `trip:del:${saved.id}`, title: '↩️ Undo' }, { id: 'cmd:export logbook', title: '📤 Logbook' }]);
-}
-
-/** "Trips", "logbook last month". A year is a tax year here. */
-async function showLogbook(ctx, when) {
-  const said = clean(when)?.replace(/^(?:(?:for|in)\s+)?(?:(?:the\s+)?((?:last|previous|this)\s+)year|(20\d{2}))$/i, (_, which, year) => `${which || ''}tax year ${year || ''}`.trim());
-  const period = said ? extractPeriod(said, ctx.today) : null;
-  if (said && (!period || period.rest)) return false;
-  const book = await logbook(ctx.user, period || currentTaxYear(ctx.user));
-  if (!book.trips.length) return ctx.reply(period ? `🚗 No trips, ${period.label}.` : '🚗 No trips yet. Send for example *trip 45km from office to Sandton for client meeting*.');
-  return ctx.reply([
-    `🚗 *Travel logbook, ${period?.label || `${taxYearOf(ctx.today)} tax year`}*`,
-    `Business: *${book.businessKm} km*, worth ${formatMoney(book.claimValue)}\nPrivate: ${book.privateKm} km${book.isRateMissing ? `\n${RATE_NOTE}` : ''}`,
-    book.trips.slice(-5).reverse().map(t => `• ${formatDay(t.date, { today: ctx.today })}: ${t.km} km${t.destination ? ` to ${t.destination}` : ''}${t.reason ? ` (${t.reason})` : ''}`).join('\n'),
-    !book.opening && !period && 'SARS wants your odometer reading on the first and last day of the tax year. Send *odometer 45210*.',
-  ].filter(Boolean).join('\n\n'), [{ id: 'cmd:export logbook', title: '📤 Excel' }]);
-}
-
 // ── Exports ──────────────────────────────────────────────────────────────────
 
 /** What one person still has to pay back, as a file to send them: "claim acme", "claim acme november". */
@@ -1023,15 +913,7 @@ const COMMANDS = [
   ...SHARING_COMMANDS,
   [/^(?:who(?:m)?\s+do\s+(?:i|we)\s+owe|(?:what|how\s+much)\s+(?:does|do)\s+\S+(?:\s\S+)?\s+owe)\??$/i, ctx => runCommand(ctx, 'owed')],
 
-  [/^((?:(?:private|personal|business|work)\s+)?(?:trip|drove|drive|travell?ed)\s*:?\s+.+)$/i, (ctx, m) => trip(ctx, m[1])],
-  [/^(\d+(?:[.,]\d+)?\s*km\b.*)$/i, (ctx, m) => trip(ctx, m[1], { bare: true })],
-  [/^from\s.+$/i, (ctx, m) => (isRoute(m[0]) ? trip(ctx, m[0]) : false)],
-  [/^(?:trips|logbook|log ?book|mileage|travel logbook)(?:\s+(.+))?$/i, (ctx, m) => showLogbook(ctx, m[1])],
-  [/^odo(?:meter)?\s*(?:is|reading)?\s*:?\s*([\d\s.,]+)(?:\s*km)?(?:\s+(?:on\s+)?(.+))?$/i, async (ctx, m) => {
-    const date = m[2] ? extractDate(m[2], ctx.today).date : ctx.today;
-    const saved = await recordOdometer(ctx.user, m[1].replace(/[\s,]/g, ''), date || ctx.today);
-    return ctx.reply(`🚗 Odometer noted: *${saved.reading.toLocaleString('en-US')} km* on ${formatDay(saved.date)}.`);
-  }],
+  ...TRIP_COMMANDS,
 
   [/^(?:export|excel|spreadsheet|download)(?:\s+(.+))?$/i, (ctx, m) => sendExport(ctx, 'xlsx', m[1])],
   [/^(?:report|pdf)(?:\s+(.+))?$/i, (ctx, m) => sendExport(ctx, 'pdf', m[1])],

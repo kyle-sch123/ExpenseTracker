@@ -23,7 +23,7 @@ import { isWhen, moveBill, newBill, payBills, skipOne } from './bills.js';
 import { redo } from './bringBack.js';
 import { PAID_CARD, answerCard } from './cards.js';
 import { IS_NO, IS_YES, chosenButton } from './answers.js';
-import { answerTripPurpose, isRoute, leaveNow, ownBudget, runCommand } from './commands.js';
+import { leaveNow, ownBudget, runCommand } from './commands.js';
 import { isUndo, parseCorrection, parseNamedChange, readDivision, saysUndo } from './corrections.js';
 import { spellOut } from './emoji.js';
 import { answerEdit, answerSlip, applyChange, askWhatFor, claimFor, dueNote, evenly, handleEntryAction, saveEntries, shareNote, splitAs } from './entries.js';
@@ -32,6 +32,7 @@ import { changeByName } from './named.js';
 import { plural } from './messages.js';
 import { canBeName } from './names.js';
 import { answerLender, gotBack, notGotBack, paidByOther, shareSaid } from './people.js';
+import { answerTripPurpose, isRoute } from './trips.js';
 import { replyRemoved, reverse, undoLast } from './undo.js';
 import { amountsIn, extractAmount, findAmount, looksLikeQuestion, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
 
