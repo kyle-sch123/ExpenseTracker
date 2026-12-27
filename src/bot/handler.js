@@ -23,8 +23,10 @@ import { withMedia } from '../services/whatsapp.js';
 import { runAdminCommand } from './admin.js';
 import { tryAllOfThem } from './allOfThem.js';
 import { IS_NO, IS_YES } from './answers.js';
+import { asQuestion } from './asked.js';
 import { tryBankMessage } from './bankMessages.js';
-import { runCommand } from './commands.js';
+import { askIfInParts } from './bills.js';
+import { askIfForGoal, runCommand } from './commands.js';
 import { createContext } from './context.js';
 import { isAboutLast } from './corrections.js';
 import { askWhatFor, repliedEntries, replyWithSlip, saveEntries, tryCorrection } from './entries.js';
@@ -132,7 +134,7 @@ async function handleText(ctx, input, heard) {
   const instead = !heard && await tryBankMessage(ctx, typed);
   if (instead === true) return;
   const inDigits = wordsToDigits(typed);
-  const text = instead || inPlainWords(inDigits);
+  const text = instead || asQuestion(inPlainWords(inDigits));
   if (text !== inDigits) ctx.sums = inDigits.split('\n').flatMap(sumsIn);
   const answer = await continueFlow(ctx, text);
   if (answer !== true) await readText(ctx, answer || text, { heard }); // `answer`: what to read in its place
@@ -210,7 +212,7 @@ async function followRules(ctx, input, how = {}) {
   for (const e of entries || []) e.note ??= ctx.sums?.find(s => s.value === Math.abs(e.amount))?.how || null;
   const save = async () => {
     if (entries.length === 1 && !entries[0].merchant) await askWhatFor(ctx, entries[0]);
-    else if (entries.length === 1 && !heard && await askAboutPerson(ctx, text, entries[0])) return;
+    else if (entries.length === 1 && !heard && (await askAboutPerson(ctx, text, entries[0]) || await askIfForGoal(ctx, text, entries[0]) || await askIfInParts(ctx, text, entries[0]))) return;
     else await saveNamed(ctx, entries, source);
   };
   if (entries && !entries.some(e => e.isOdd || (e.unsure && !heard))) { await save(); return null; }

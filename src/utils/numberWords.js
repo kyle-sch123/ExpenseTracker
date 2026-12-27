@@ -26,6 +26,9 @@ const GOES_ON = /^\s*(?:$|[,.;!?\n)]|(?:for|on|to|from|at|with|and|en|vir|van|by
 // "Two tickets for the rugby at 350 each": how many, in front of the price of one.
 const PER_PIECE = /^\s+\p{L}[^,;\n\d]*\s(?:r\s?)?\d[\d.,]*\s*(?:rands?\s+)?(?:each|apiece|a\s+piece|elk)\b/iu;
 
+// "There were four of us", "me and three friends", "split it five ways"
+const HOW_MANY = /^\s+(?:of\s+us|(?:other\s+)?(?:people|persons|friends|mates|others|colleagues)|ways?)\b/i;
+
 /** What the words of one run come to, or null when they are no single number: "two three". */
 function valueOf(words) {
   let [total, part, last] = [0, 0, Infinity]; // last: how big the word before was, so that "five twenty" is no 25
@@ -66,7 +69,7 @@ export function wordsToDigits(text) {
     const isBig = words.some(word => HUNDRED.test(word) || THOUSAND.test(word) || MILLION.test(word));
     // "Thousand Hills 300", "the Grand Hotel 900": there is no number in front of these.
     const isName = (isBig && /^\s+west\b/i.test(after) && words.at(-1) === 'grand') || isBig && !words.some(word => /^\d/.test(word) || UNITS.has(word) || TENS.has(word)) && (words.at(-1) === 'grand' ? words.length < 2 : !GOES_ON.test(after));
-    if (MONEY.test(after) || (isBig && !isName) || (value <= 12 && PER_PIECE.test(after))) return `${value}`;
+    if (MONEY.test(after) || (isBig && !isName) || (value <= 12 && (PER_PIECE.test(after) || (value > 1 && HOW_MANY.test(after))))) return `${value}`;
     // "Coffee forty five", "lunch fifteen": the only amount there is. "Dinner for two" has none.
     const isOnly = !/\d/.test(text) && value >= 10;
     return isOnly && GOES_ON.test(after) ? `${value}` : run;

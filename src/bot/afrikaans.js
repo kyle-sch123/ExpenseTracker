@@ -3,6 +3,10 @@
 
 const COMES_IN = '(?:salaris|loon|pensioen|toelae|toelaag|betaaldag)';
 const PAID_FOR = '(?:huur|salaris|loon|pensioen|(?:kar\\s?)?paaiement|lening|verband|huislening|versekering|medies(?:e(?:\\s+fonds)?)?|krag|elektrisiteit|skoolgeld|begroting|doel|spaargeld|kos|kruideniersware|brandstof)';
+// "Begroting kruideniersware 5000", "doel vakansie 20000", "spaar 1000 vir vakansie"
+const ORDERS = /^(?:(?:stel|maak|nuwe|my|ons|'n)\s+)*(?:begroting|doel(?:wit)?)\s+(?:vir\s+)?\p{L}[^\n]*\d|^(?:(?:ek|ons)\s+)?(?:(?:wil|gaan)\s+)?(?:nog\s+)?spaar\s[^\n]*(?:\d|\svir\s)/iu;
+const WILL_SAVE = /^(?:(?:ek|ons)\s+)?(?:wil|gaan|moet|sal|probeer(?:\s+om)?)\s+(?:nog\s+)?(\S*\d\S*(?:\s\d{3})*)(\s+(?:per|elke)\s+maand)?\s+(?:vir\s+([^\d\n]+?)\s+)?(?:te\s+)?spaar(?:\s+vir\s+([^\d\n]+))?$/i;
+const SAVED = /^(?:(?:ek|ons)\s+)?het\s+(?:nog\s+)?(\S*\d\S*(?:\s\d{3})*)\s+(?:vir\s+([^\d\n]+?)\s+)?gespaar(?:\s+vir\s+([^\d\n]+))?$/i;
 const TELLS = new RegExp(`(?:^|[\\s,.;])(?:(?:ek|ons)\\s+(?:verdien|kry|betaal|spandeer)\\s(?=[^,;\\n]*\\d)|(?:my|ons|die)\\s+${PAID_FOR}\\s+is\\s|${COMES_IN}\\s+(?:[^,;\\n]*\\s)?(?:kom|is)\\s[^,;\\n]*\\d)`, 'i');
 
 const ENGLISH = [
@@ -16,7 +20,7 @@ const ENGLISH = [
   [/\bhuur\b/gi, 'rent'], [/\b(?:salaris|loon)\b/gi, 'salary'], [/\bkar\s?paaiement\b/gi, 'car payment'], [/\bpaaiement\b/gi, 'instalment'],
   [/\b(?:huislening|verband)\b/gi, 'bond'], [/\blening\b/gi, 'loan'], [/\bversekering\b/gi, 'insurance'], [/\bmedies(?:e(?:\s+fonds)?)?\b/gi, 'medical aid'],
   [/\b(?:krag|elektrisiteit)\b/gi, 'electricity'], [/\bskoolgeld\b/gi, 'school fees'], [/\bbegroting\b/gi, 'budget'], [/\bdoel\b/gi, 'goal'],
-  [/\bspaargeld\b/gi, 'savings'], [/\bkruideniersware\b/gi, 'groceries'], [/\bkos\b/gi, 'food'], [/\bbrandstof\b/gi, 'fuel'],
+  [/\bdoelwit\b/gi, 'goal'], [/\bspaar\b/gi, 'save'], [/\bspaargeld\b/gi, 'savings'], [/\bkruideniersware\b/gi, 'groceries'], [/\bkos\b/gi, 'food'], [/\bbrandstof\b/gi, 'fuel'],
 ];
 
 // "Moet die huur 5200 vrydag betaal", "wil skoene koop vir 800", "netflix 199 gekanselleer": a plan, or something that is over.
@@ -37,6 +41,8 @@ const replaceAll = (text, rules) => rules.reduce((said, [words, english]) => sai
 
 /** @returns {string} the same text when it tells nothing in Afrikaans */
 export function inEnglish(text) {
-  if (TELLS.test(text)) return replaceAll(text, ENGLISH);
+  if (TELLS.test(text) || ORDERS.test(text)) return replaceAll(text, ENGLISH);
+  if (WILL_SAVE.test(text)) return text.replace(WILL_SAVE, (_, sum, monthly, before, behind) => `i want to save ${sum}${monthly ? ' a month' : ''}${before || behind ? ` for ${before || behind}` : ''}`);
+  if (SAVED.test(text)) return text.replace(SAVED, (_, sum, before, behind) => `saved ${sum}${before || behind ? ` for ${before || behind}` : ''}`);
   return PLANNED.test(text) ? replaceAll(text, PLANS) : text;
 }

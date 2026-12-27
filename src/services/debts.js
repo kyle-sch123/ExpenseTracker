@@ -329,6 +329,12 @@ export async function knownPeople(user) {
   return [...names.values()].slice(0, 30);
 }
 
+/** The day something with this person was ticked off last. Null when nothing ever was. */
+export async function lastSettled(user, person) {
+  const rows = await prisma.debt.findMany({ where: { userId: user.id, settledAt: { not: null } }, orderBy: { settledAt: 'desc' }, select: { person: true, settledAt: true }, take: 500 });
+  return rows.find(row => isCalled(row.person, person))?.settledAt || null;
+}
+
 /** Open balances by person, and the key for a name. See fitting(). */
 async function balances(user) {
   const [rows, housemates] = await Promise.all([
@@ -391,6 +397,9 @@ function meantBy(housemates, said) {
   if (!names.length) throw new UserError(`I don't know who *${said.toLowerCase()}* is. Please send the names, like *split with Sam and Lebo*.`);
   return names;
 }
+
+/** Whether "everyone" is somebody: the others they share a home with. */
+export const isNobodyKnown = async (user, names) => names.length > 0 && names.every(name => EVERYONE.test(name)) && !(await housematesOf(user)).some(m => m.name?.trim());
 
 /** The name of whoever they mean, see meantBy(). */
 export const whoIs = async (user, said) => (PARTNER.test(said) ? meantBy(await housematesOf(user), said) : [said.replace(/'s$/i, '')])[0];

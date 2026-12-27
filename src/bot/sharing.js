@@ -5,9 +5,9 @@ import prisma from '../db.js';
 import { matchCategory } from '../config/categories.js';
 import { findMerchant } from '../config/merchants.js';
 import { formatMoney, round2 } from '../utils/money.js';
-import { cut, listOf } from '../utils/text.js';
+import { capital, cut, listOf } from '../utils/text.js';
 import { setSession } from '../services/conversationState.js';
-import { asListed, isKnown, nameKey, sharesOf } from '../services/debts.js';
+import { asListed, isKnown, isNobodyKnown, nameKey, sharesOf } from '../services/debts.js';
 import { inOwnMoney, typed } from './amounts.js';
 import { readPeople } from './corrections.js';
 import { claimFor, justNow, replyAbout, saveEntries, shareNote, splitAs, splitNote } from './entries.js';
@@ -17,7 +17,6 @@ import { EVERYONE, PERSON, PRONOUN, SUM, canBeName, canPayForMe, inSentence, peo
 import { askSum } from './people.js';
 import { parseQuickAdd, readMoney } from './quickAdd.js';
 
-const capital = text => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** The one expense in "split 300 pizza with Sam". */
 function sharedExpense(ctx, what) {
@@ -45,6 +44,7 @@ async function splitNew(ctx, expense, names, { between = false, ways } = {}) {
   if (!first) return false;
   if (said.what && first.merchant === 'Shared expense') first.merchant = capital(said.what);
   first.category ||= matchCategory(first.merchant, ctx.custom);
+  if (first.type === 'expense' && !first.recurring && first.merchant !== 'Shared expense' && await isNobodyKnown(ctx.user, said.people)) return splitWithWhom(ctx, `${expense} ${said.about}`);
   return saveEntries(ctx, [first], { share: entry => splitAs(ctx, entry, { ...said, ways: ways || said.ways }) });
 }
 
@@ -108,6 +108,7 @@ async function splitWith(ctx, words) {
 
 /** "Dinner 600 between me, Sam and Lebo". "Between 9 and 10" and "between shifts" share nothing. */
 async function splitBetween(ctx, expense, names) {
+  if (new RegExp(`^${COUNT_OF_US}$`, 'i').test(names)) return splitNew(ctx, expense, names, { between: true });
   const said = namesIn(ctx, names);
   if (!said) return false;
   const isMine = /(?:^|[\s,&])(?:me|i|us|myself)(?:$|[\s,&])/i.test(names) || said.people.some(name => EVERYONE.test(name));
@@ -286,6 +287,31 @@ async function wereThere(ctx, expense, names) {
   return saveEntries(ctx, [first], { note: `_Do you share the cost? Reply *split with ${listOf(said.people.map(inSentence))}*._` });
 }
 
+// "4 of us", "the 6 people"
+const COUNT_OF_US = '(?:the\\s+)?(\\d{1,2})\\s+(?:of\\s+us|people|persons|friends|mates)';
+/** What each of them comes to. Null when it is no head count. */
+const perHead = (entry, count) => (count >= 2 && count <= 50 ? round2(Math.abs(entry.total) / count) : null);
+
+/** "There were 4 of us", about what they sent just now: did they pay for everybody, and do the others pay that back? */
+async function headCount(ctx, count) {
+  const entry = await justNow(ctx);
+  const each = entry && perHead(entry, count);
+  if (!each) return false;
+  return ctx.ask(`🤝 *${entry.merchant}*, ${formatMoney(entry.total, entry.currency)}, for ${count} is *${formatMoney(each, entry.currency)} each*. What did you pay?`, [
+    { id: `as:${entry.id}:split ${count} ways`, title: '🤝 All, they owe me', also: '(?:i paid )?(?:for )?(?:all|everything|everyone|everybody|all of it|it all).*|they owe me.*|split(?: it)?' },
+    { id: `as:${entry.id}:${each}`, title: '💸 Only my part', also: '(?:i paid )?(?:only |just )?(?:my|mine)(?: own)?(?: (?:part|share|bit))?.*' },
+    { id: 'never-mind', title: '👍 All, my treat', also: '(?:it (?:is|was) |it\'s )?my treat|i treated .*|nobody owes me.*' },
+  ], { isLookUp: true });
+}
+
+/** "Pub 480 for 4 of us", "pub 480, we were 4" */
+async function forSoMany(ctx, expense, count) {
+  const first = NO_EXPENSE.test(expense) ? null : sharedExpense(ctx, expense);
+  if (first?.type !== 'expense' || first.merchant === 'Shared expense') return false;
+  const each = perHead({ total: first.amount }, count);
+  return each ? saveEntries(ctx, [first], { note: `_For ${count} that is ${formatMoney(each, first.currency || ctx.user.currency)} each. Do they pay you back? Reply *split ${count} ways*._` }) : false;
+}
+
 // ── The list ─────────────────────────────────────────────────────────────────
 
 const HALVES = '(?:half(?:[\\s-]?(?:half|each|sies))?|halves|fifty[\\s-]fifty|50\\s?[/-]\\s?50|dutch|equally|evenly)';
@@ -337,6 +363,10 @@ export const SHARING_COMMANDS = [
   people(`${PERSON}\\s+(?:(?:has|have|already|just|also)\\s+)*paid\\s+(?:me\\s+)?((?:for\\s+)?(?:the\\s+|a\\s+|one\\s+|his\\s+|her\\s+|their\\s+)?(?:half|third|quarter|fifth|share|part)\\b.*)`, (ctx, m) => paidPartOfLast(ctx, m[1], m[2])),
   people(`(?:i|we)\\s+(?:also\\s+)?(?:paid|covered|got|bought)\\s+(?:(?:it|this|that)\\s+)?(for\\s+)?${PERSON}(?:\\s+(?:too|as\\s+well|also))?`, (ctx, m) => forSomebody(ctx, m[2], { isFor: Boolean(m[1]) })),
   people(`(?:it|that|this)(?:'s|\\s+(?:is|was))\\s+${PERSON}('s|s'?)`, (ctx, m) => !findMerchant(`${m[1]}s`, { isName: true }) && forSomebody(ctx, m[1], { isOwner: m[2] !== 's' })),
-  people(`(.*\\d\\S*)\\s+(?:(?:for|with)\\s+)?(?:me|myself)\\s+(?:and|&|,)\\s+${NAMES}`, (ctx, m) => wereThere(ctx, m[1], m[2])),
+  people(`(.*\\d\\S*)[\\s,]+(?:(?:it\\s+was\\s+)?(?:only|just)\\s+)?(?:(?:for|with)\\s+)?(?:me|myself)\\s+(?:and|&|,)\\s+${NAMES}`, (ctx, m) => wereThere(ctx, m[1], m[2])),
+  people(`(?:(?:there|we)\\s+were\\s+(\\d{1,2})(?:\\s+(?:of\\s+us|people|persons|friends))?|(?:(?:it|there|we)\\s+was\\s+)?(?:for\\s+)?${COUNT_OF_US})(?:\\s+(?:there|in\\s+total|altogether))?`, (ctx, m) => headCount(ctx, Number(m[1] || m[2]))),
+  people(`(?:it\\s+was\\s+|with\\s+)?(?:(?:me|i)\\s+(?:and|with|\\+)\\s+)?(\\d{1,2})\\s+(?:other\\s+)?(?:friends|mates|others|other\\s+people|colleagues)`, (ctx, m) => headCount(ctx, Number(m[1]) + 1)),
+  people(`(.*\\d\\S*)[\\s,;.]+(?:and\\s+)?(?:(?:there|we)\\s+were\\s+(\\d{1,2})(?:\\s+(?:of\\s+us|people|persons|friends))?|for\\s+${COUNT_OF_US})(?:\\s+(?:there|in\\s+total|altogether))?`, (ctx, m) => forSoMany(ctx, m[1], Number(m[2] || m[3]))),
+  people('(.*\\d\\S*)[\\s,;.]+(?:(?:for\\s+)?(?:me|myself)\\s+(?:and|\\+|&)|with)\\s+(\\d{1,2})\\s+(?:other\\s+)?(?:friends|mates|others|people|colleagues)', (ctx, m) => forSoMany(ctx, m[1], Number(m[2]) + 1)),
   [/^(?:(?:i|we|please)\s+)*(?:split|shared?)\s+(?!.*\b(?:ways?|over|into|with|between|of\s+(?:it|that|this))\b)((?:the\s+)?\p{L}.*\d.*)$/iu, (ctx, m) => splitWithWhom(ctx, m[1])],
 ];

@@ -43,11 +43,13 @@ import { BACK_COMMANDS } from './bringBack.js';
 import { CARD_COMMANDS } from './cards.js';
 import { findEachNamed, findNamed, notTheirsNote, showReview } from './entries.js';
 import { HELP, HELP_MENU, HELP_TOPIC_MENU, accountLine, clean, entryLines, helpAbout, helpIn, money, plural } from './messages.js';
+import { goalKey, readPutAway } from './goals.js';
 import { DAYS_A_WEEK, HABIT_COMMANDS, HABIT_LISTS, NUMBERS } from './habits.js';
 import { itemsOf } from './headings.js';
 import { AFFORD_COMMANDS } from './afford.js';
 import { INCOME_COMMANDS } from './income.js';
 import { EVERYONE, FULL_NAME, PARTNER } from './names.js';
+import { LOOK_UPS } from './lookUps.js';
 import { PEOPLE_COMMANDS } from './people.js';
 import { nameOfPlace } from './places.js';
 import { SHARE_OF_LAST_COMMANDS, SHARING_COMMANDS } from './sharing.js';
@@ -574,6 +576,37 @@ async function save(ctx, text, sign = 1, loose = false) {
   return ctx.reply(`${updated.justCompleted ? '🎉 *You reached your goal!*' : `✅ ${sign > 0 ? 'Added' : 'Took out'} ${money(ctx, own.amount)}`}\n${goalLine(ctx, status)}${own.note ? `\n${own.note}` : ''}${spent}`);
 }
 
+const goalNamed = async (ctx, said) => (await listGoals(ctx.user, ctx.today)).find(g => goalKey(g.name) === goalKey(said));
+
+/** "Bali 1000" and "500 for the holiday", when Bali or the holiday is a goal: was it saved, or spent? */
+async function askIfSaved(ctx, sum, said, text) {
+  const amount = extractAmount(sum);
+  const goal = amount && await goalNamed(ctx, said);
+  if (!goal || goal.completedAt) return false;
+  return ctx.refuse(`🐖 Did you put *${formatMoney(amount.amount, amount.currency || ctx.user.currency)}* away for your goal *${goal.name}*, or spend it?`, [
+    { id: `say:save ${typed(ctx, amount)} ${goal.name.toLowerCase()}`, title: '🐖 Put it away', isYes: true, also: "(?:(?:i|we)\\s+)?(?:saved?|saving|put|goal|away|(?:into|in|to)\\s+(?:the\\s+|my\\s+)?goal).*" },
+    { id: `log:${text}`, title: '✅ I spent it', also: `${PAID_IT}|spent(?: it)?` },
+  ]);
+}
+
+/** "1000 into the Bali fund". False when there is no goal called that. */
+async function putAway(ctx, text) {
+  const { sum, name, isSure } = readPutAway(text) || {};
+  if (!sum || !extractAmount(sum)) return false;
+  if (!isSure) return askIfSaved(ctx, sum, name, text);
+  const goal = await goalNamed(ctx, name);
+  return goal ? save(ctx, `${sum} ${goal.name}`) : false;
+}
+
+// Bought every day: these are no goals, so there is no need to look.
+const BOUGHT_DAILY = new Set(['groceries', 'dining', 'gas', 'transport', 'airtime', 'utilities', 'pharmacy']);
+/** The same for "bali 1000", as quickAdd.js read it. @returns {Promise<boolean>} whether it was asked */
+export async function askIfForGoal(ctx, text, entry) {
+  const isPlain = entry.type === 'expense' && !entry.recurring && entry.date === ctx.today && !entry.note && entry.merchant.split(' ').length < 4;
+  if (!isPlain || BOUGHT_DAILY.has(entry.category) || findMerchant(entry.merchant, { isName: true })) return false;
+  return await askIfSaved(ctx, `${entry.currency || ''}${entry.amount}`, entry.merchant, text) !== false;
+}
+
 async function dropGoal(ctx, name) {
   const found = await findGoal(ctx.user, name);
   if (!found) return ctx.reply('I could not find that goal. Send *goals* to see them.');
@@ -939,6 +972,7 @@ const COMMANDS = [
   [/^(?:search|find|soek)\s+(.+)$/i, (ctx, m) => search(ctx, clean(m[1]))],
   [/^compare(?:\s+(.+))?$/i, (ctx, m) => compare(ctx, m[1])],
   ...AFFORD_COMMANDS,
+  ...LOOK_UPS,
   [/^(?:left|what'?s left|left to spend|safe to spend|how much (?:can i (?:still )?spend|(?:is )?left|money is left)|can i still spend)\??$/i, ctx => left(ctx)],
   [/^(?:how much|what)(?: money)? (?:do (?:i|we)|have (?:i|we)) (?:still |now |got )*(?:have|got)(?: left| now| in total| altogether)*\??$/i, have],
   [/^(?:(?:what'?s |what is )?(?:my |the )?(?:(?:current|account) )*balance)\??$/i, async ctx => (await showAccounts(ctx)) || left(ctx, { asked: 'balance' })],
@@ -989,6 +1023,7 @@ const COMMANDS = [
   [/^(?:i\s+)?(?:want|would like|need|plan|am trying|'m trying)\s+to\s+spend\s+(?:a\s+)?(?:max(?:imum)?|at\s+most|no\s+more\s+than|only|less\s+than|under)?\s*(?:of\s+)?(\S*\d\S*(?:\s\d{3})*(?:\s+(?:a|per|each|every)\s+(?:day|week|month))?)\s+(?:on|for)\s+(.+)$/i, (ctx, m) => budget(ctx, `${m[2]} ${m[1]}`)],
   [/^(?:i\s+|we\s+)?(?:want|would like|need|have|must|am trying|'m trying)\s+to\s+(?:spend\s+less(?:\s+money)?\s+on|cut\s+(?:down|back)\s+on)\s+([^\d]{2,40})$/i, (ctx, m) => spendLess(ctx, m[1])],
   [/^(?:save|saved)\s+(?!the\s+(?:rhinos?|children|planet|ocean|whales?|turtles?|elephants?|bees|animals)\b)(.+)$/i, (ctx, m) => save(ctx, m[1])],
+  [/\d/, (ctx, m) => putAway(ctx, m.input)],
   [/^put\s+(.+)$/i, (ctx, m) => save(ctx, m[1], 1, true)],
   [/^add\s+(.*\d.*?)\s+to\s+(.+)$/i, (ctx, m) => save(ctx, `${m[1]} ${m[2]}`, 1, true)],
   [/^(?:withdraw|withdrew|take|took)\s+(.+?)\s+(?:out\s+)?(?:of|from)\s+(.+)$/i, (ctx, m) => save(ctx, `${m[1]} ${m[2]}`, -1)],

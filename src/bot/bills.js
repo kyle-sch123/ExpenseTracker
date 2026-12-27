@@ -5,7 +5,7 @@ import { nanoid } from 'nanoid';
 import { categoryEmoji } from '../config/categories.js';
 import { merchantKey, normalizeMerchant } from '../config/merchants.js';
 import { formatMoney, round2 } from '../utils/money.js';
-import { MONTHS, addDays, addMonths, diffDays, extractDate, formatDay, nearestMonthDay, nth, relativeDay, toYmd, weekStart } from '../utils/dates.js';
+import { MONTHS, addDays, addMonths, diffDays, extractDate, formatDay, nearestMonthDay, nth, relativeDay, toYmd, weekStart, wordNumber } from '../utils/dates.js';
 import { cut, listOf } from '../utils/text.js';
 import { setSession } from '../services/conversationState.js';
 import { accountKind } from '../services/accounts.js';
@@ -17,6 +17,7 @@ import { PAY_OFF_COMMANDS, paysCard } from './accounts.js';
 import { EACH_MONTH, PAID_IT, onADay, paidOn } from './answers.js';
 import { billName, dueNote, findNamed, knownBill, knownNote, saveBill, saveEntries } from './entries.js';
 import { cardLines, clean, money, plural } from './messages.js';
+import { PERSON, canBeName } from './names.js';
 import { ON_PAYDAY, PAYDAY, PAY_THEN } from './payday.js';
 import { paysBack, whatIOwe } from './people.js';
 import { extractAmount, extractFrequency, extractPayment, looksLikeQuestion, parseQuickAdd, readBillDay, takeSource } from './quickAdd.js';
@@ -154,7 +155,7 @@ const SEVERAL = /\s*(?:,|&|\+|\band\b)\s*/i;
 const ABOUT_AS_MUCH = 0.35;
 
 /** The bill with this name. "Gym" may be "Gym membership", but "gym shoes" is not "Gym". */
-async function billCalled(user, name, amount) {
+export async function billCalled(user, name, amount) {
   const bill = name && await findRecurring(user, name).catch(err => {
     // Several with that name: the amount may tell which.
     const fitting = err.bills?.filter(b => [b.amount, toPay(b)].includes(amount));
@@ -429,18 +430,25 @@ async function paidAll(ctx) {
   ]);
 }
 
-/** "Did i pay rent?", "when is gym due?": what the list says about one bill. */
-async function billStatus(ctx, name) {
+/**
+ * "Did i pay rent?", "when is gym due?": what the list says about one bill.
+ * @param {(bill: Object) => string} [byAnother] - says who else at home paid it, in place of when they paid it themselves
+ */
+export async function billStatus(ctx, name, byAnother = () => '') {
   const bill = await billCalled(ctx.user, clean(name).replace(/^(?:the|my|our)\s+|\s+(?:bill|yet|already|this\s+month)$/gi, '')).catch(() => null);
   if (!bill) return false;
   const { today } = ctx;
   const price = `${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)}`;
   const paid = bill.type === 'income' ? 'received' : 'paid';
-  const last = bill.lastPaidAt ? `Last ${paid}: ${relativeDay(bill.lastPaidAt, today, { inline: true })}.` : `Nothing is logged as ${paid} for it yet.`;
+  const other = byAnother(bill);
+  const last = other || (bill.lastPaidAt ? `Last ${paid}: ${relativeDay(bill.lastPaidAt, today, { inline: true })}.` : `Nothing is logged as ${paid} for it yet.`);
   const isLate = toYmd(bill.nextDue) < today;
+  const due = bill.type === 'income' ? 'expected' : 'due';
   const next = bill.paidSoFar > 0 ? `${formatMoney(bill.paidSoFar, bill.currency)} is paid so far, *${formatMoney(toPay(bill), bill.currency)}* is still to pay. It ${isLate ? 'was' : 'is'} due ${relativeDay(bill.nextDue, today, { inline: true })}.`
-    : isLate ? `⚠️ It was due ${relativeDay(bill.nextDue, today, { inline: true })}, and that one is not logged.` : `Next due: ${relativeDay(bill.nextDue, today, { inline: true })}.`;
-  return ctx.reply(`${categoryEmoji(bill.category, ctx.custom)} *${bill.merchant}*: ${price}\n${last}\n${next}`, [
+    : isLate ? `⚠️ It was ${due} ${relativeDay(bill.nextDue, today, { inline: true })}, and that one is not logged.` : `Next ${due}: ${relativeDay(bill.nextDue, today, { inline: true })}.`;
+  return ctx.reply(`${categoryEmoji(bill.category, ctx.custom)} *${bill.merchant}*: ${price}\n${last}\n${next}`, other ? [
+    { id: cut(`cmd:skip ${bill.merchant}`, 256), title: '⏭️ Skip this one' }, { id: `bill:paid:${bill.id}`, title: '✅ I paid it too' },
+  ] : [
     { id: `bill:paid:${bill.id}`, title: bill.type === 'income' ? '✅ Received today' : '✅ Paid today' }, { id: `bill:day:${bill.id}`, title: '📅 Change day' },
   ]);
 }
@@ -664,6 +672,42 @@ async function askRest(ctx, sum, what, { isSure }) {
   return true;
 }
 
+const IN_MONTHS = /\b(?:to\s+pay\s+|payable\s+|paid\s+)?in\s+(\d{1,2}|two|three|four|five|six|nine|ten|twelve)\s+(?:months|mnths|mths|maande)\b(?!\s+time)/i;
+/** "Tv 4999 at Makro in 6 months": paid off in six parts, or all of it by then? */
+export async function askIfInParts(ctx, text, entry) {
+  const [found, count] = (entry.recurring?.remaining === 1 && entry.type === 'expense' && text.match(IN_MONTHS)) || [];
+  if (!found) return false;
+  const [parts, sum] = [wordNumber(count), formatMoney(entry.amount, entry.currency || ctx.user.currency)];
+  if (parts === 1) return false;
+  await ctx.refuse(`🤔 Do you pay the *${sum}* off in ${parts} payments, or all of it on ${formatDay(entry.recurring.date)}?`, [
+    { id: cut(`say:${text.replace(IN_MONTHS, `over ${parts} months`)}`, 256), title: `🔁 ${parts} payments`, isYes: true, also: '(?:every|each|a|per) month|monthly|(?:in |over )?(?:payments|instal+ments|parts)(?: .*)?|pay(?:ing)? (?:it )?off.*|\\S+ (?:payments|months)' },
+    { id: cut(`log:${text}`, 256), title: '🔔 All at once', also: '(?:just )?once|one payment|all(?: of it)?(?: then)?|then|later' },
+  ]);
+  return true;
+}
+
+const ON_A_DAY = /\b(?:every|each|monthly|weekly|on\s+the\s+\d{1,2}(?:st|nd|rd|th)|(?:a|per)\s+(?:week|month))\b/i;
+const THEIR_BILL = [
+  new RegExp(`^(?:(?:we|i)\\s+pay\\s+)?(?<what>\\p{L}[^\\n]*\\d.*?)[\\s,;.]+(?:(?:and|but)\\s+)?(?!(?:i|we)\\s)${PERSON.replace('(', '(?<who>')}\\s+(?:always\\s+|usually\\s+)?pays\\s+(?:for\\s+)?(?:it|that|this)[.!]*$`, 'iu'),
+  new RegExp(`^${PERSON.replace('(', '(?<who>')}\\s+(?:always\\s+|usually\\s+)?pays\\s+(?:for\\s+)?(?<what>(?:the|our)\\s+\\p{L}[^\\n]*\\d.*?)[.!]*$`, 'iu'),
+];
+/** "We pay rent 8500 on the 1st, Mpho pays it", "Mpho pays the rent 8500 every month": who, and what. Null when it says something else. */
+export function readTheirBill(text) {
+  const said = THEIR_BILL.map(pattern => text.match(pattern)?.groups).find(Boolean);
+  return said && ON_A_DAY.test(said.what) && canBeName(said.who) ? said : null;
+}
+/** Somebody else pays it every month: is it for this list at all? */
+async function theirBill(ctx, text) {
+  const { who, what } = readTheirBill(text) || {};
+  if (!who) return false;
+  const bill = what.replace(/^(?:the|our)\s+/i, '');
+  const [entry, ...more] = parseQuickAdd(bill, { today: ctx.today, custom: ctx.custom, asBill: true }) || [];
+  if (!entry?.merchant || more.length || entry.type !== 'expense') return false;
+  return ctx.refuse(`🔁 *${who.replace(/^\p{Ll}/u, c => c.toUpperCase())}* pays *${billName(entry)}*, so it belongs on their own list: they can send me *${bill}* and get the reminder. Do you want it on your list as well?`, [
+    { id: cut(`cmd:bill ${bill}`, 256), title: '🔁 Yes, remind me', isYes: true }, { id: 'never-mind', title: '👍 No, it is theirs', isNo: true },
+  ]);
+}
+
 async function addBill(ctx, text) {
   if (/^(?:(?:this|that|it)\s+)?to\b/i.test(text)) return false; // "bill this to Acme" is a claim
   return (await newBill(ctx, text)) || ctx.invite('Tell me the name, the amount and when. For example: *bill netflix 199 monthly on the 5th*', 'bill');
@@ -714,6 +758,7 @@ const DID_NOT_PAY = new RegExp(`^(?:no[,.!]?\\s+)?(?:(?:i|we)\\s+)?(?:have|did)$
 const BOUNCED = new RegExp(`^${A_BILL}\\s+(?:did${NOT}\\s+(?:go|come)\\s+(?:off|out|through)|(?:(?:has|was|got|is|just)\\s+)*(?:bounced|failed|reversed|returned\\s+unpaid))(?:\\s+(?:yet|again|today|yesterday|this\\s+month|by\\s+the\\s+bank))*${SO_REMOVE_IT}`, 'iu');
 
 export const BILL_COMMANDS = [
+  [/\spays\s/i, (ctx, m) => theirBill(ctx, m.input)],
   [/^bills:\s+(.*\d.*)$/i, (ctx, m) => paidOrMonthly(ctx, m[1])],
   [/^(rest|discount)\? (\S+) of (.+)$/i, (ctx, m) => askRest(ctx, m[2], m[3], { isSure: m[1] === 'rest' })],
   [/^(?:what(?:'?s|\s+is|\s+are)?|which(?:\s+\p{L}+){0,2}|how\s+much)\b[^\d?]{0,30}?\b(?:com(?:es?|ing)|go(?:es|ing)?)\s+(?:off|out)(?:\s+(?:of\s+)?my\s+(?:account|bank))?(?:\s+(.+?))?\??$/iu, (ctx, m) => comingOff(ctx, m[1])],

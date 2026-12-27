@@ -23,7 +23,7 @@ const PRICE = '(\\d{1,3}(?:[.,]\\d{1,3})?)';
 const PUMP_PRICE = '(\\d{2}[.,]\\d{1,3})';
 
 const EACH = '(?:each|pp|p/p|per\\s+(?:person|head|night|session|lesson|class|ticket|item)|an?\\s+(?:head|night|session|lesson|class|ticket)|pn|p/n)';
-const THEM = '(?:people|persons?|pax|of\\s+us|adults|kids|guests|friends|nights?|sessions?|lessons?|class(?:es)?|tickets?|items?)';
+const THEM = '(?:people|persons?|pax|of\\s+us|adults|kids|guests|friends|nights?|sessions?|lessons?|class(?:es)?|tickets?|items?|of\\s+(?:them|those|these))';
 // "5 days 40 a day", "3 hours at 250 an hour". What is said of a week or a month is what they usually spend, see habits.js.
 const LONG = '(days?|hours?|hrs?)';
 const PER_ONE = '(?:(?:a|per|each|every)\\s+(day)|(?:an|per|each|every)\\s+(hour|hr)|/\\s?(day|hour|hr))';
@@ -52,6 +52,9 @@ const BACK = '(?:back(?:\\s+home)?|home)';
 const AND = '(?:\\s*[,;&+]\\s*(?:and\\s+)?|\\s+(?:(?:and|en|then|plus)\\s+)?)';
 const bothWays = (sum, other) => `${markOf(sum)}${round2(valueOf(sum) + valueOf(other))}`;
 
+const inRand = cents => `r${(Number(cents) / 100).toFixed(2)}`;
+const KM = '(?:kms?|kilomet(?:er|re)s?)';
+
 const isProduct = (sum, count, one) => valueOf(sum) === round2(Number(count) * valueOf(one));
 const SUM_BEFORE = new RegExp(`(${N})\\s+(?:for\\s+)?$`, 'iu');
 
@@ -61,6 +64,18 @@ const RULES = [
   // "Coffee 45,lunch 120" and "petrol 600.paid cash", without a space
   rule('(\\d)[,;](?=\\p{L})', '$1, '),
   rule(`(?<=(?:^|\\s)${MARK}\\d+(?:[.,]\\d+)?)\\.(?=\\p{L}{2})(?!${MONTHS})`, '. '),
+  // "Gum 5 rand and 50 cents", "sweets 50 cents", "3 copies at 50c each"
+  rule(`(?<![\\p{L}\\d.,])(?:r\\s?(\\d+)|(\\d+)\\s?(?:rands?|bucks))\\s+(?:(?:and|en)\\s+)?(\\d{1,2})\\s?(?:c|cents?)${END}`, (found, sum, rand, cents) => `r${sum || rand}.${cents.padStart(2, '0')}`),
+  rule(`(?<![\\p{L}\\d.,])(\\d{1,3})\\s?cents?${END}(?!\\s+(?:concert|tickets?|show|tour|album|song|cds?)${END})`, (found, cents) => inRand(cents)),
+  rule(`(?<![\\p{L}\\d.,])(\\d{1,3})\\s?c(?=\\s*${EACH}${END})`, (found, cents) => inRand(cents)),
+  rule(`(\\d\\s*(?:x|@|\\s(?:\\p{L}+\\s+){0,2}at)\\s*)(\\d{1,3})\\s?c${END}`, (found, count, cents) => `${count.replace(/^(\d+)\s+at\s+$/i, '$1 x ')}${inRand(cents)}`),
+  // "Drove to Paarl, 52km there and 52 back", "30km to Makro and 30km back", "52 km each way": the whole trip
+  rule(`(?<![\\p{L}\\d.,])(\\d+(?:[.,]\\d+)?)\\s?${KM}\\s+(?:there|going|one\\s+way|(to\\s+[^\\d,;()]{2,25}?))${AND}(\\d+(?:[.,]\\d+)?)(?:\\s?${KM})?\\s+(?:(?:coming|going)\\s+)?${BACK}${END}`,
+    (found, there, where, back) => `${bothWays(there, back)}km${where ? ` ${where}` : ' there'} and back`),
+  rule(`(?<![\\p{L}\\d.,])(\\d+(?:[.,]\\d+)?)\\s?${KM}\\s+(?:each|either|one)\\s+way${END}`, (found, km) => (/one\s+way$/i.test(found) ? found : `${bothWays(km, km)}km there and back`)),
+  // "Pub 480, we were 4 so I paid 120": what they paid is their part.
+  rule(`^(\\D*\\p{L}\\D*?\\s)(${N})[\\s,;.]+(?:(?:and|we|there)\\s+)*(?:were|was|for|between|split(?:\\s+(?:it|between))?|shared(?:\\s+(?:it|between))?)\\s+(\\d{1,2})(?:\\s+(?:of\\s+us|people|friends|ways))?[\\s,;.]+(?:(?:so|and|then)\\s+)*(?:i\\s+(?:(?:only|just)\\s+)?(?:paid|pay)|my\\s+(?:share|part|bit)\\s+(?:is|was|came\\s+to))\\s+(${N})$`,
+    (found, what, sum, count, part) => (Math.abs(valueOf(sum) / Number(count) - valueOf(part)) < 1 ? `${what}${part}` : found)),
   // "Parking 20 until 5", "parking 30 from 8 to 5"
   rule(`(\\d)\\s+(?:(?:from|between)\\s+${TIME}\\s*(?:to|till?|until|and|-)|until|till?)\\s+${TIME}${NO_DATE}`, '$1'),
   // "Meeting from 8 to 5 cost 300"
@@ -157,6 +172,7 @@ const RULES = [
   rule(`(?<=\\p{L}[\\s,]+)(?:for\\s+)?(\\d{1,2})\\s+${THEM}[\\s,]+(?:at\\s+|@\\s*)?(${N})\\s*${EACH}${STOP}`, (found, count, sum, at, line) => (
     // "Sam owes me 200 for 2 tickets at 100 each" says it already.
     valueOf(line.slice(0, at).match(SUM_BEFORE)?.[1]) === round2(Number(count) * valueOf(sum)) ? found : `${count} x ${sum}`)),
+  rule(`(?<=\\p{L}\\s)(\\d{1,2})\\s+(?:at|@)\\s*(${N})\\s*${EACH}${STOP}`, '$1 x $2'), // "copies 3 at 50 each"
   rule(`(${N})\\s*${EACH}[\\s,]+(?:(?:for|x|times)\\s*)?(\\d{1,2})(?:\\s*x)?(?:\\s+${THEM})?${STOP}`, '$2 x $1'),
   rule(`(?<=\\p{L}[\\s,]+)(?:for\\s+)?(\\d{1,2})\\s+${LONG}[\\s,]+(?:(?:at|@|for)\\s+)?(${N})\\s*${PER_ONE}${STOP}`, (found, count, unit, sum, day, hour, short) => (isOneOf(unit, day, hour, short) ? `${count} x ${sum}` : found)),
   rule(`(${N})\\s*${PER_ONE}[\\s,]+(?:(?:for|x|times)\\s*)?(\\d{1,2})\\s+${LONG}${STOP}`, (found, sum, day, hour, short, count, unit) => (isOneOf(unit, day, hour, short) ? `${count} x ${sum}` : found)),

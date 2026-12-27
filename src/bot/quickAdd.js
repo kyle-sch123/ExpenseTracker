@@ -11,6 +11,7 @@ import { wordsToDigits } from '../utils/numberWords.js';
 import { cut } from '../utils/text.js';
 import { PAYS_IT_OFF, findMerchant, inOneWord, normalizeMerchant, shopOfAccount } from '../config/merchants.js';
 import { categoryLabel, isIncomeCategory, matchCategory } from '../config/categories.js';
+import { isAsked } from './asked.js';
 import { spellOut } from './emoji.js';
 import { itemsOf } from './headings.js';
 import { takeNumbers } from './longNumbers.js';
@@ -127,7 +128,6 @@ const THING_PAID = /^(?!jean\b|.*\b(?:insurance|medical aid|sars|uif|grant)\b)(.
 const REFUND_CUES = /\b(?:refund(?:ed)?|money back|returned(?!.*\b(?:fine|courier|delivery|postage|shipping)\b)|took\s+(?:\p{L}+\s+){1,4}back)\b/iu;
 // "takealot paid me back 250", "checkers gave 60 back"
 const SHOP_PAYS_BACK = /^(.+?)\s+(?:has\s+)?(?:(?:paid|gave|sent)\s(?:.*\s)?back\b|(?:repaid|reimbursed)\b)/i;
-const QUESTION = /^(?:what|whats|what's|how|hows|how's|when|where|which|who|whose|why|(?:can|could|should|shall|will|would|may|must|do|does|did|is|are|was|were|have|has)\s+(?:i|we|you|he|she|they|it|my|our|the|there|this)|does|am i|(?:kan|moet|sal|mag)\s+(?:ek|ons|jy|julle)|show me|show my|show all|list|compare|tell me|give me|hoeveel|wat|wanneer|waar)\b|\?\s*$/i;
 
 
 // Clearly not spending, whatever number is in it. Nothing is saved for these.
@@ -393,9 +393,7 @@ function takeInstalments(text, { frequency, interval = 1 }) {
   return { remaining, rest: squeeze(`${text.slice(0, m.index)} ${text.slice(m.index + m[0].length)}`) };
 }
 
-export function looksLikeQuestion(text) {
-  return QUESTION.test(String(text).trim());
-}
+export const looksLikeQuestion = isAsked;
 
 // "huur 8500 elke maand op die 1ste"
 const AFRIKAANS_RHYTHM = [
@@ -756,23 +754,27 @@ export function takeAccount(text, accounts = []) {
 const IT = '(?:it|this|that|them|these|those|both|all|everything)';
 const WHOM = '(?:(?:my|the|our)\\s+)?[^\\s\\d,;:.!)]+(?:\\s+[^\\s\\d,;:.!)]+)?';
 const KEEP = `(?:keep|make|mark|log|save)\\s+(?:${IT}\\s+|one\\s+)*(?:as\\s+|a\\s+)*`;
+const IN_PRIVATE = 'private|privaat|privat|prvt|prvate|priv(?=[\\s.!)]*$)|pvt(?!\\s+ltd)|confidential|vertroulik';
 // "Private lessons" and "private hospital" say what it was, and not who may see it.
 const KIND_OF_PRIVATE = 'schools?|lessons?|tuition|tut(?:or|ori)\\w*|teachers?|class(?:es)?|doctors?|dr|gp|hospitals?|clinics?|nurses?|wards?|rooms?|physio\\w*|dentists?|specialists?|practice|consult\\w*|medical|health\\w*|cars?|drivers?|taxis?|cabs?|shuttles?|transfers?|jets?|charters?|plates?|tours?|guides?|guided|chefs?|cooks?|coach\\w*|train(?:er|ing)|sessions?|part(?:y|ies)|functions?|events?|dining|hire|parking|security|propert(?:y|ies)|beach|game|villas?|cabins?|bank\\w*|clients?|wealth|equity|loans?|label|investigators?|detectives?|college|creche|nursery|sale|skool|lesse?|dokter|hospitaal|kliniek';
 const HIDDEN = `(?:please\\s+)?(?:${[
-  `(?:${KEEP})?(?:private|privaat)(?!\\s+(?:${KIND_OF_PRIVATE})\\b)(?:\\s+(?:expenses?|purchases?))?`,
-  `${IT}(?:'?s|\\s+(?:is|was))\\s+(?:a\\s+|still\\s+|meant\\s+to\\s+be\\s+|supposed\\s+to\\s+be\\s+)*(?:private|privaat|secret|hidden|surprise(?:\\s+for\\s+${WHOM})?)(?=[\\s.!)]*(?:$|[,;:]))`,
+  `(?:${KEEP})?(?:${IN_PRIVATE})(?!\\s+(?:${KIND_OF_PRIVATE})\\b)(?:\\s+(?:expenses?|purchases?))?`,
+  `${IT}(?:'?s|\\s+(?:is|was))\\s+(?:a\\s+|still\\s+|meant\\s+to\\s+be\\s+|supposed\\s+to\\s+be\\s+)*(?:${IN_PRIVATE}|secret|hidden|surprise(?:\\s+for\\s+${WHOM})?)(?=[\\s.!)]*(?:$|[,;:]))`,
   // "Gift 350 secret" and "secret gift 350", but not "Victoria's Secret 500".
-  '(?<=\\d(?:\\s?rands?)?[\\s,;:.(–-]*)(?:in\\s+|a\\s+)?(?:secret(?:ly)?|hidden|privately)(?=[\\s.!)]*$)',
+  `(?<=\\d(?:\\s?rands?)?[\\s,;:.(–-]*)(?:in\\s+|a\\s+)?(?:secret(?:ly)?|hidden|privately|in\\s+confidence)(?:\\s+from\\s+${WHOM})?(?=[\\s.!)]*$)`,
+  '(?<=^[\\s(]*)(?:(?:a|top)\\s+)?(?:secret|hidden|surprise)(?=[\\s.!)]*$)', // all there is with a photo
   '(?:secret|hidden|surprise)(?=\\s+(?:gifts?|presents?|surprise|expenses?|purchases?)\\b)',
   // "Ring 9000 surprise for Naledi", but not "kinder surprise 25".
   `(?:(?:as\\s+)?a\\s+|(?<!\\bkinder\\s))surprise(?:\\s+for\\s+${WHOM})?(?=[\\s.!)]*$)`,
   `${KEEP}(?:secret|hidden|to\\s+myself)`,
-  `hide\\s+${IT}(?:\\s+one)?(?:\\s+from\\s+.+)?`,
+  `hide\\s+${IT}(?:\\s+one)?(?:\\s+from\\s+.+)?|(?:hide|keep(?:\\s+${IT})?)\\s+from\\s+${WHOM}(?=[\\s.!)]*$)`,
+  // "Naledi must not see it", "she can't know about this"
+  `(?:(?:my|the)\\s+)?[^\\s\\d,;:.!)]+\\s+(?:(?:must|may|should|can|shall)\\s*(?:not|n['’]?t)|can['’]?t)\\s+(?:see|know|find\\s+out)(?:\\s+(?:about|of))?(?:\\s+${IT})?(?=[\\s.!)]*$)`,
   '(?:don\'?t|do\\s+not)\\s+(?:show|share|tell)\\b.*',
   '(?:just|only)\\s+(?:for\\s+)?me(?:\\s+(?:to|can)\\s+see(?:\\s+it)?)?(?=[\\s.!)]*(?:$|:))',
 ].join('|')})(?:\\s+(?:please|pls))?`;
 const IS_PRIVATE = new RegExp(`(?:^|[\\s,;:.([*_#])\\s*(?:(?:and|but)\\s+)?${HIDDEN}(?=[\\s,;:.)\\]*_!]|$)[\\s,;:.)\\]*_!]*`, 'i');
-const NOT_PRIVATE = /(?:^|[\s,;:.(])\s*(?:and\s+|but\s+)?(?:(?:it|this|that)(?:'s|\s+is)\s+)?(?:not|no\s+longer)\s+(?:private|privaat)(?:\s+(?:any\s?more|now))?(?=[\s,;:.)!]|$)[\s,;:.)!]*/i;
+const NOT_PRIVATE = /(?:^|[\s,;:.(])\s*(?:and\s+|but\s+)?(?:(?:it|this|that)(?:'s|\s+is)\s+)?(?:not|no\s+longer)\s+(?:private|privaat|privat|prvt|confidential)(?:\s+(?:any\s?more|now))?(?=[\s,;:.)!]|$)[\s,;:.)!]*/i;
 // "private: gift 350, flowers 200" and "gift 350, flowers 200, keep it private" are about both.
 const PRIVATE_FROM_HERE = new RegExp(`^\\s*${HIDDEN}(?:\\s*:|\\s+[–-]\\s)\\s*`, 'i');
 const SURPRISE = /\bsurprise\s+(?:part(?:y|ies)|birthday|dinner|lunch|trip|holiday|weekend|visit|for)\b|\S(?<!\bkinder)\s+surprise\s+r?\s?\d/i; // hidden as well, and that is what it is called
@@ -1021,6 +1023,7 @@ function parseSegment(input, context) {
     entry.tags.push(tag.toLowerCase());
     return lead;
   });
+  text = text.replace(/^\s*(?:another|(?:an?\s+)?(?:extra|further))\s+(?=(?:r\s?)?\d)/i, ' '); // "another 500 for petrol"
   const numbers = [];
   text = text.replace(ASIDE, (_, note) => { numbers.push(show(note)); return ' '; });
   text = text.replace(/\b(?:note|notes)\s*:\s*(.+)$/i, (_, note) => { entry.note = note.trim(); return ''; });
@@ -1228,10 +1231,10 @@ const INTERJECTION = /^(?:(?:oh|ja|yes|yeah|yep|yup|so|hey|plus|ok(?:ay)?|hold\s
 // "Quickly bought airtime", "treated myself to a massage", "went for sushi": how they got it is no part of its name.
 const HOW = new RegExp(`^(?:(?:i|we|i've|ive)\\s+)?(?:(?:just|also|then|quickly|finally|ended\\s+up|had\\s+to|needed\\s+to|decided\\s+to|managed\\s+to|went\\s+and)\\s+)*(?:${[
   '(?:busy\\s+)?(?:buying|getting|paying(?:\\s+for)?|ordering)|bought|buy|purchased|got|get|had|having|paid|pay|grab(?:bed)?|pick(?:ed)?\\s+up|order(?:ed)?|fetch(?:ed)?|renew(?:ed)?|ate(?:\\s+at)?|drank|been\\s+to|donated(?:\\s+to)?',
-  'saw(?=\\s+(?:the|an?|my|our|some|dr)\\b)|found(?=\\s+(?:a\\s+)?parking\\b)',
+  'did(?=\\s+\\p{L})|saw(?=\\s+(?:the|an?|my|our|some|dr)\\b)|found(?=\\s+(?:a\\s+)?parking\\b)',
   '(?:splurged|splashed\\s+out|blew)(?:\\s+on)?|(?:forked|shelled)\\s+out(?:\\s+for)?|coughed\\s+up(?:\\s+for)?|treated\\s+(?:myself|ourselves|us|(?:the|my)\\s+[^\\s\\d]+)(?:\\s+to)?',
   'went\\s+(?:to|for|out\\s+for)|popped\\s+(?:into|in\\s+(?:at|to)|out\\s+for|by)|stopped\\s+(?:at|by|for)|loaded(?=\\s+(?:some\\s+)?(?:electricity|airtime|data|prepaid))',
-].join('|')})(?:\\s+|$)`, 'i');
+].join('|')})(?:\\s+|$)`, 'iu');
 // "Bread on the way home", "domestic for this week", "tickets for everyone"
 const TAIL = /\s+(?:on\s+(?:the|my)\s+way\s+(?:home|back|to\s+work)|(?:for\s+)?this\s+(?:week|month|year)|(?:right\s+|for\s+)?now|for\s+(?:today|every(?:one|body)|all\s+of\s+us|us|me|myself))$/i;
 // "The other day", "a few days ago": not today, and which day is still to be said.

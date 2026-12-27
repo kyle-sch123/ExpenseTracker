@@ -6,8 +6,10 @@ import { matchCategory } from '../config/categories.js';
 import { findMerchant } from '../config/merchants.js';
 import { extractDate, findDate } from '../utils/dates.js';
 import { round2 } from '../utils/money.js';
-import { isWhen } from './bills.js';
+import { asQuestion } from './asked.js';
+import { isWhen, readTheirBill } from './bills.js';
 import { isUndo, readDivision } from './corrections.js';
+import { goalKey, readPutAway } from './goals.js';
 import { isFixed, monthlyKind, readRate } from './monthly.js';
 import { readFromSavings, readPartPaid } from './partPaid.js';
 import { PAYDAY } from './payday.js';
@@ -188,7 +190,7 @@ const isDetail = (text, ctx) => isDay(text, ctx.today) || TAGS.test(text) || Boo
 // ── Cutting ──────────────────────────────────────────────────────────────────
 
 // A quick look first, so that a plain message costs nothing.
-const HAS_CUE = new RegExp(`(?:\\b(?:owes?|skuld|borrowed|${LENT}|${PAID}|refunded|reimbursed|got|received|gekry|settled|split|shared?|halved|halves|half|fifty|dutch|moved?|transfer|shift(?:ed)?|deposit(?:ed)?|withdrew|withdraw|drew|took|atm|saved?|put|add(?:ed)?|trip|drove|drive|travell?ed|balance|have|got|must|need|should|remind|cancell?ed|cancel|stop(?:ped)?|skip|delete|remove|change|edit|fix|correct|update|set|undo|both|all|each|claim(?:able)?|reimbursable|earn|spend|will|shall|going|gonna|wanna|want|planning|thinking|considering|looking|might|may|could|would|like|paying|settling|saw|seen|spotted|found|quoted?|quotation|estimated?|kwotasie|return(?:ed|ing)|sent|taking|sending|due|summary|overview|left|owed|debts?|accounts?|bills|budgets?|goals?|targets?|limits?|max(?:imum)?|trips|logbook|recent|salary|pay|wages?)|km)\\b|\\?\\s*$`, 'i');
+const HAS_CUE = new RegExp(`(?:\\b(?:did|does|owes?|skuld|borrowed|${LENT}|${PAID}|refunded|reimbursed|got|received|gekry|settled|split|shared?|halved|halves|half|fifty|dutch|moved?|transfer|shift(?:ed)?|deposit(?:ed)?|withdrew|withdraw|drew|took|atm|saved?|put|into|fund|add(?:ed)?|trip|drove|drive|travell?ed|balance|have|got|must|need|should|remind|cancell?ed|cancel|stop(?:ped)?|skip|delete|remove|change|edit|fix|correct|update|set|undo|both|all|each|claim(?:able)?|reimbursable|earn|spend|will|shall|going|gonna|wanna|want|planning|thinking|considering|looking|might|may|could|would|like|paying|settling|saw|seen|spotted|found|quoted?|quotation|estimated?|kwotasie|return(?:ed|ing)|sent|taking|sending|due|summary|overview|left|owed|debts?|accounts?|bills|budgets?|goals?|targets?|limits?|max(?:imum)?|trips|logbook|recent|salary|pay|wages?)|km)\\b|\\?\\s*$`, 'i');
 // These read a list by themselves, or have "and" in a name.
 const IS_ONE = /^(?:limits(?:\s+a\s+week)?|per\s+month)\?\s|^(?:(?:set|new|add|create|show|my|a|an|the|personal|always)\s+)*(?:budgets?|(?:limit|cap)(?=\s\D*\s)|goals?|bills?|subscriptions?|categor(?:y|ies)|rules?|search|find|compare|export|excel|report|pdf|import|household|join|forget|help|call\s+me|my\s+name|notes?)\b/i;
 
@@ -235,6 +237,8 @@ async function readPart(text, ctx, look) {
   const parts = await ofSeveral(text, ctx, look);
   if (parts) return { parts };
   if (canBeName(text.match(THEIRS)?.[1]) && await isSomebody(text.match(THEIRS)[1], ctx, look)) return { kind: 'said', text, isTheirs: true };
+  const saved = readPutAway(text);
+  if (saved?.isSure && await look.isGoal(goalKey(saved.name))) return { kind: 'said', text };
   const due = toBePaid(text, ctx.today);
   if (due) return { kind: 'said', text: due };
   const entries = parseQuickAdd(text, ctx);
@@ -492,7 +496,7 @@ export async function readClauses(input, ctx, look) {
   if (FROM_BANK.test(said) || readDivision(said, ctx) || saysDivision(said, ctx)) return null;
   const apart = (said.includes('\n') && await lineByLine(said, ctx, look)) || withLimits(said, ctx) || await partsOfPrice(said, ctx, look);
   if (apart) return apart;
-  if (!(HAS_CUE.test(said) || DAYS_OF_BILLS.test(said)) || IS_ONE.test(said)) return null;
+  if (!(HAS_CUE.test(said) || DAYS_OF_BILLS.test(said)) || IS_ONE.test(said) || readTheirBill(said)) return null;
   const text = splitBehind(said);
   const { today } = ctx;
   const { day, pieces } = sharedDay(text, today);
@@ -503,7 +507,7 @@ export async function readClauses(input, ctx, look) {
     const [piece, next, before] = [pieces[i], pieces[i + 1], reader.last];
     if (reader.isTooLong || piece.text.length > MOST_WORDS) return null;
     if (!before && isUndo(piece.text)) { reader.add({ kind: 'undo', text: piece.text }, piece); continue; }
-    if (before && !next && (ASKS.test(piece.text) || looksLikeQuestion(piece.text))) { reader.add({ kind: 'ask', text: piece.text }, piece); continue; }
+    if (before && !next && (ASKS.test(piece.text) || looksLikeQuestion(piece.text))) { reader.add({ kind: 'ask', text: asQuestion(piece.text) }, piece); continue; }
     const all = before && saidOfAll(joined(pieces.slice(i)));
     if (all && all.words.length <= MOST_WORDS && (reader.clauses.length > 1 || !all.isBoth) && await reader.addToLast(all.isBoth ? 2 : reader.clauses.length, all.words)) break;
     if (text !== said && all) return null;

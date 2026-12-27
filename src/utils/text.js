@@ -1,6 +1,9 @@
 /** The start of a text, without half an emoji at the end: the database refuses those. */
 export const cut = (text, max) => text.slice(0, max).replace(/[\ud800-\udbff]$/, '');
 
+/** The first letter as a capital: "Lunch". */
+export const capital = text => text.replace(/^\p{Ll}/u, c => c.toUpperCase());
+
 /** "Sam", "Sam and Alex", "Sam, Alex and Kim" */
 export const listOf = (names, word = 'and') => (names.length > 1 ? `${names.slice(0, -1).join(', ')} ${word} ${names.at(-1)}` : names.join(''));
 

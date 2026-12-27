@@ -6,13 +6,13 @@ import { findMerchant, merchantKey } from '../config/merchants.js';
 import { inOwnMoney, typed } from './amounts.js';
 import { ABOUT_A_DEBT, I, PAID, PERSON, PRONOUN, SUM, THEY, canBeName, canPayForMe, inSentence, people } from './names.js';
 import { parseQuickAdd, readMoney, takePayment, takeSource, paymentMethod } from './quickAdd.js';
-import { addDays, findDate, formatDay } from '../utils/dates.js';
+import { addDays, findDate, formatDay, relativeDay } from '../utils/dates.js';
 import { formatMoney, round2 } from '../utils/money.js';
-import { cut, listOf } from '../utils/text.js';
+import { capital, cut, listOf } from '../utils/text.js';
 import { accountFor, accountKind, listAccounts, moveThroughMain, together } from '../services/accounts.js';
 import { setSession } from '../services/conversationState.js';
 import {
-  addDebt, asListed, housemateCalled, housematesOf, isCalled, isKnown, nameKey, openDebts, openWith, openWithAny, openWithUser, whoIs, writeOffDebt,
+  addDebt, asListed, housemateCalled, housematesOf, isCalled, isKnown, lastSettled, nameKey, openDebts, openWith, openWithAny, openWithUser, whoIs, writeOffDebt,
 } from '../services/debts.js';
 import { ownEntry, updateEntry } from '../services/expenses.js';
 import { findRecurring, listRecurring, tickOff, toPay } from '../services/recurring.js';
@@ -21,7 +21,6 @@ import { accountNote, justNow, quietly, replySeveral, saveEntries, shareNote } f
 import { accountLine, billNote, clean, money, paragraphs, plural } from './messages.js';
 import { storeOf } from './owed.js';
 
-const capital = text => text.replace(/^\p{Ll}/u, c => c.toUpperCase());
 const idsOf = (...rows) => rows.filter(Boolean).map(row => row.id);
 
 // ── Reading ──────────────────────────────────────────────────────────────────
@@ -122,14 +121,21 @@ async function owed(ctx, m) {
   if (!everyone.length) return ctx.reply(paragraphs(theirs, onAccounts) || '🤝 Nobody owes anybody. Reply *split with Sam* to an expense, or send *lent Sam 200*.');
   const line = p => (p.amount > 0 ? `• *${p.person}* owes you ${money(ctx, p.amount)}` : p.amount < 0 ? `• You owe *${p.person}* ${money(ctx, -p.amount)}` : `• You and *${p.person}* are even`);
   const net = round2(everyone.reduce((n, p) => n + p.amount, 0));
-  // A question may have been missed. One that was not sent yet follows by itself.
-  const asked = questions.filter(q => q.isSent).map(q => ({ ...q, person: everyone.find(p => p.housemate === q.from && p.amount > 0)?.person })).find(q => q.person);
+  const asked = stillAsked(ctx, questions, everyone);
   return ctx.reply(paragraphs(
     '🤝 *Who owes what*', everyone.map(line).join('\n'),
     `${net >= 0 ? `Together you get back ${money(ctx, net)}` : `Together you still owe ${money(ctx, -net)}`}\n_Send *settle ${everyone[0].person}* once it is paid._`,
-    theirs, onAccounts,
-    asked && `❓ ${asked.person} says they paid you back *${money(ctx, asked.amount)}*. Did you get it?`,
-  ), asked && [{ id: asked.id, title: '✅ Yes, tick it off' }, { id: `un${asked.id}`, title: '❌ No' }]);
+    theirs, onAccounts, asked?.text,
+  ), asked?.choices);
+}
+
+/** "Sam says they paid you back 200. Did you get it?", as a reminder: the question may have been missed. One that was not sent yet follows by itself. */
+function stillAsked(ctx, questions, people) {
+  const [asked] = questions.filter(q => q.isSent).map(q => ({ ...q, person: people.find(p => p.housemate === q.from && p.amount > 0)?.person })).filter(q => q.person);
+  return asked && {
+    text: `❓ ${asked.person} says they paid you back *${money(ctx, asked.amount)}*. Did you get it?`,
+    choices: [{ id: asked.id, title: '✅ Yes, tick it off' }, { id: `un${asked.id}`, title: '❌ No' }],
+  };
 }
 
 /** What an employer, client or medical aid still has to pay back. */
@@ -177,6 +183,34 @@ async function debt(ctx, person, words, { sign, moves = false, isTotal = false, 
     mate && `_${created.person} does not see this. To have it on their own list, they can send *${(ctx.user.name || 'Sam').trim().split(/\s+/)[0]} owes me ${amount}${note ? ` for ${note}` : ''}*._`,
     await accountNote(ctx.user, [transfer?.fromId, transfer?.toId]), tip,
   ));
+}
+
+/**
+ * "Has Sam paid me back?", "am I even with Sam?": what is open with them, or when the last of it was settled.
+ * @returns {Promise<boolean|string>} false when I don't know that person
+ */
+export async function howItStands(ctx, said) {
+  if (!PRONOUN.test(said) && !canBeName(said)) return false;
+  const [people, atHome, questions] = await Promise.all([whoIsOpen(ctx, said, 0), owedAtHome(ctx.user), openQuestions(ctx.user)]);
+  const open = people.filter(p => p.amount);
+  if (open.length > 1) return askWho(ctx, said, open);
+  const [one] = open;
+  const asked = one && stillAsked(ctx, questions, [one]);
+  if (asked) return ctx.reply(`⏳ ${standing(ctx, one.person, one.amount)}.\n\n${asked.text}`, asked.choices);
+  const theirs = atHome.find(p => (one ? p.userId === one.housemate : isCalled(p.person, said)));
+  if (one || theirs) {
+    const theyOwe = one?.amount > 0;
+    const notes = one ? [...new Set(one.entries.filter(e => e.amount > 0 === theyOwe).map(e => e.note).filter(Boolean))] : [];
+    const about = notes.length ? ` (${cut(listOf(notes.slice(0, 3)), 120)}${notes.length > 3 ? ', …' : ''})` : '';
+    const name = one?.person || theirs.person;
+    const isTold = !one && theirs.waiting >= theirs.amount;
+    return ctx.reply(paragraphs(one && `⏳ ${standing(ctx, name, one.amount)}${about}. I haven't heard that it is paid.`, theirs && `👪 ${theirLine(ctx, theirs)}, by what they noted.`), [
+      !isTold && { id: cut(`cmd:${theyOwe ? `${name} paid me back` : `paid ${name} back`}`, 256), title: theyOwe ? '✅ They paid me' : '✅ I paid them' }, { id: 'cmd:owed', title: '🤝 Who owes what' },
+    ].filter(Boolean));
+  }
+  if (PRONOUN.test(said) || !(await isKnown(ctx.user, said))) return false;
+  const day = await lastSettled(ctx.user, said);
+  return ctx.reply(`✅ Nothing is open with ${inSentence(await whoIs(ctx.user, said))}.${day ? ` The last of it was settled ${relativeDay(day, ctx.today, { inline: true })}.` : ''}`);
 }
 
 /** "Sam still owes me 200", while there is 200 or more on the list. */
@@ -590,6 +624,17 @@ async function iPaid(ctx, person, words = '') {
   return saveEntries(ctx, [entry], { note: `You owed ${inSentence(person)} nothing on my list, so it counts as spent.` });
 }
 
+/** "Wifi 250 to Ayesha paid" */
+async function paidThemFor(ctx, person, sum, what, isPaid) {
+  if (!canBeName(person)) return false;
+  if (!isPaid) {
+    const { amount } = readMoney(sum) || {};
+    const open = [...await openWithAny(ctx.user, person), ...(await owedAtHome(ctx.user)).filter(p => isCalled(p.person, person)).map(p => ({ amount: -Math.abs(p.amount) }))];
+    if (!open.some(p => p.amount === -amount)) return false;
+  }
+  return iPaid(ctx, person, `${sum} for ${what}`);
+}
+
 /** "Paid back 50", without a name: to whoever they owe, or by whoever owes them. */
 async function paidSomeoneBack(ctx, words) {
   const said = readSum(ctx, words);
@@ -854,6 +899,7 @@ export const PEOPLE_COMMANDS = [
   people(`${PERSON}\\s+${WILL_PAY}(\\S*\\d\\S*\\s+(?!back$)\\D.*)`, (ctx, m) => willPay(ctx, m[1], m[2])),
 
   // Settled, or let go.
+  people("(?:(?:let's|lets|can\\s+we|we\\s+must|time\\s+to)\\s+)?(?:settle|square)\\s+up", ctx => owed(ctx)), // who with?
   people(`(?:settle|settled|clear)\\s+(?:up\\s+)?(?:with\\s+)?(?:all|every(?:one|body|thing)|it\\s+all)(?:\\s+(?:the\\s+)?(?:debts?|of\\s+them|up))?`, ctx => settleAll(ctx, 0)),
   people('(?:every(?:one|body)|they\\s+all|all\\s+of\\s+them|almal)\\s+(?:(?:has|have|just|already|finally|now|het)\\s+)*(?:paid|settled|betaal)(?:\\s+(?:me|us|up|back|already|now|everything|in\\s+full|their\\s+\\S+))*', ctx => settleAll(ctx, 1)),
   people(`(?:settle|settled)(?:\\s+(?:up\\s+)?(?:with\\s+)?)${PERSON}(?:\\s+(.*\\d.*))?`, async (ctx, m) => (await settle(ctx, m[1], m[2])) || ctx.reply(`There is nothing open with ${m[1]}. Send *owed* to see the list.`)),
@@ -885,6 +931,9 @@ export const PEOPLE_COMMANDS = [
   people(`${I}(?:(?:paid|gave|sent)\\s+(?:back\\s+${SUM}|${SUM}\\s+back)|repaid\\s+${SUM})((?:\\s+(?:cash|eft|card|now|already|today|yesterday|this\\s+morning|(?:last|on)\\s+\\S+day))*)`, (ctx, m) => paidSomeoneBack(ctx, `${m[1] || m[2] || m[3]}${m[4]}`)),
   people(`(?:(?:(?:ek|ons)\\s+)?het\\s+)?${SUM}\\s+terug\\s*betaal`, (ctx, m) => paidSomeoneBack(ctx, m[1])),
   people(`${I}${PAID}\\s+(?:back\\s+)?(?:the\\s+)?${SUM}(?:\\s+back)?\\s+(?:to|vir|aan)\\s+${PERSON}${TAIL}`, (ctx, m) => iPaid(ctx, m[2], `${m[1]} ${m[3] || ''}`)),
+  // "Wifi 250 to Ayesha paid". Without "paid" only when that is what is open with them: "uber 90 to Sam" was a ride.
+  people(`(\\p{L}[^\\d]{1,40}?)\\s+${SUM}\\s+(paid\\s+|sent\\s+)?(?:to|vir|aan)\\s+${PERSON}(\\s+(?:is\\s+|was\\s+)?(?:paid|sent|done|betaal))?`, (ctx, m) => paidThemFor(ctx, m[4], m[2], m[1], m[3] || m[5])),
+  people(`${SUM}\\s+(\\p{L}[^\\d]{1,40}?)\\s+(paid\\s+|sent\\s+)?(?:to|vir|aan)\\s+${PERSON}(\\s+(?:is\\s+|was\\s+)?(?:paid|sent|done|betaal))?`, (ctx, m) => paidThemFor(ctx, m[4], m[1], m[2], m[3] || m[5])),
   people(`(?:(?:i|we)\\s+)?(?:(?:did|made|sent|done)\\s+)?(?:an?\\s+)?(?:eft|e-?wallet|payment|transfer|payshap|cash\\s?send|instant\\s+payment)\\s+(?:of\\s+${SUM}\\s+)?to\\s+${PERSON}${TAIL}`, (ctx, m) => (/\d/.test(`${m[1]}${m[3]}`) ? iPaid(ctx, m[2], `${m[1] || ''} ${m[3] || ''}`) : false)),
   people(`${THEY}(?:${PAID}|refunded|reimbursed)${TAIL}`, (ctx, m) => theyPaid(ctx, m[1], m[2])),
   people(`${THEY}paid\\s+${SUM}\\s+for\\s+(.+)`, (ctx, m) => paidForMe(ctx, m[1], `${m[2]} for ${m[3]}`)),

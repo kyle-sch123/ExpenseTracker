@@ -30,12 +30,17 @@ const withoutTrip = words => words.replace(/^work\s+(?=trip|drive)/i, '').replac
 // "45km client meeting", and not "45km from home", "45km and back"
 const JUST_WORDS = /^(?!(?:for|because|re|about|from|to|via|and|with|return|round|both|one|there|business|private|personal|trip|drive)\b)\p{L}/iu;
 
+// "Drove to Paarl, 104km there and back"
+const THERE_AND_BACK = /[\s,]*(\b\d+(?:[.,]\d+)?\s*(?:km|kms|kilomet(?:er|re)s?))[\s,]+(?:there[\s,]+)?and\s+back(?:\s+(?:again|home))?(?![\p{L}])/iu;
+
 /**
  * "45km from office to Sandton for client meeting yesterday"
  * @returns {Object|null} `isBusiness` is null when nothing says what the trip was for
  */
 function parseTrip(input, today, { bare = false } = {}) {
-  const { date, rest } = extractDate(input, today);
+  const { date, rest: words } = extractDate(input, today);
+  const isReturn = THERE_AND_BACK.test(words);
+  const rest = words.replace(THERE_AND_BACK, ' $1');
   const km = rest.match(/(\d+(?:[.,]\d+)?)\s*(?:km|kms|kilomet(?:er|re)s?|k's)\b/i);
   if (!km) return null;
   const [front, behind] = [rest.slice(0, km.index), rest.slice(km.index + km[0].length).trim()];
@@ -51,7 +56,7 @@ function parseTrip(input, today, { bare = false } = {}) {
   const route = text.match(FROM_TO) || text.match(TWO_PLACES);
   if (route) {
     trip.origin = clean(route[1]) || null;
-    trip.destination = clean(route[2]);
+    trip.destination = `${clean(route[2])}${isReturn ? ' and back' : ''}`;
     trip.reason = clean(route[3] || route[4]) || null;
   } else {
     trip.reason = clean(text.replace(/^(?:for|:|-)\s*/i, '')) || null;
@@ -128,6 +133,9 @@ export const TRIP_COMMANDS = [
   [/^((?:(?:private|personal|business|work)\s+)?(?:trip|drove|drive|travell?ed)\s*:?\s+.+)$/i, (ctx, m) => trip(ctx, m[1])],
   [/^(\d+(?:[.,]\d+)?\s*km\b.*)$/i, (ctx, m) => trip(ctx, m[1], { bare: true })],
   [/^from\s.+$/i, (ctx, m) => (isRoute(m[0]) ? trip(ctx, m[0]) : false)],
+  // "Client visit 45km", "went to Paarl 60km and back"
+  [/^((?:client|customer|site|business)\s+(?:visits?|meetings?)\b[^\d]{0,60}\d+(?:[.,]\d+)?\s*km\b[^\d]*)$/i, (ctx, m) => trip(ctx, m[1])],
+  [/^(?:(?:i|we)\s+)?(?:went|had\s+to\s+go)\s+(to\s[^\d]{2,60}\d+(?:[.,]\d+)?\s*km\b[^\d]*)$/i, (ctx, m) => (NOT_BY_CAR.test(m[1].slice(3)) ? false : trip(ctx, m[1]))],
   [/^\p{L}.*\d\s*km\b.*$/iu, (ctx, m) => (isRoute(m[0]) ? trip(ctx, m[0], { bare: true }) : false)],
   [/^(?:trips|logbook|log ?book|mileage|travel logbook)(?:\s+(.+))?$/i, (ctx, m) => showLogbook(ctx, m[1])],
   [/^odo(?:meter)?\s*(?:is|reading)?\s*:?\s*([\d\s.,]+)(?:\s*km)?(?:\s+(?:on\s+)?(.+))?$/i, async (ctx, m) => {

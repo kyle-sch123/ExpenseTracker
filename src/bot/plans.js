@@ -5,7 +5,7 @@
 import { matchCategory } from '../config/categories.js';
 import { extractDate } from '../utils/dates.js';
 import { formatMoney, round2 } from '../utils/money.js';
-import { cut, listOf } from '../utils/text.js';
+import { capital, cut, listOf } from '../utils/text.js';
 import { typed } from './amounts.js';
 import { PAID_IT } from './answers.js';
 import { findNamed } from './entries.js';
@@ -24,7 +24,6 @@ const SUM = '(\\S*\\d\\S*(?:\\s\\d{3}(?!\\d))*)';
 const AROUND = "(?:of|for|from|by|at|the|an?|my|our|some|to|on|in|another|about|around|is|was|die|'n|vir|van|aan)";
 const EDGES = [new RegExp(`^[\\s,;:.-]*(?:${AROUND}\\s+)+`, 'i'), new RegExp(`(?:\\s+${AROUND})+[\\s,;:.-]*$`, 'i'), /^[\s,;:.-]+|[\s,;:.-]+$/g];
 const nameIn = words => EDGES.reduce((name, edge) => name.replace(edge, ''), ` ${clean(words)} `).trim();
-const capital = name => name.replace(/^./u, c => c.toUpperCase());
 
 /** What it is and what it costs: "shoes for 800". Null without a name, or with more than one amount. */
 export function priced(text) {

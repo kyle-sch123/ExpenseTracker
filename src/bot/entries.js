@@ -5,7 +5,7 @@ import { nanoid } from 'nanoid';
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
-import { cut, listOf } from '../utils/text.js';
+import { capital, cut, listOf } from '../utils/text.js';
 import { addDays, extractDate, formatDay, fromYmd, readDeadline, relativeDay, todayIn, toYmd } from '../utils/dates.js';
 import {
   EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryEmoji, categoryLabel, matchCategory,
@@ -16,7 +16,7 @@ import {
 import { askToDelete, askWhatToUndo, cancel, putTogether, replyBack, replyRemoved, restorePatch, reverse } from './undo.js';
 import { listAccounts, storeAccount, withCards } from '../services/accounts.js';
 import {
-  asListed, claimEntry, dropShares, firstName, housemateCalled, housematesOf, lastClaimant, nameKey, rescaleSlip, shareEntry, sharesOf, splitEntry,
+  asListed, claimEntry, dropShares, firstName, housemateCalled, housematesOf, isNobodyKnown, lastClaimant, nameKey, rescaleSlip, shareEntry, sharesOf, splitEntry,
 } from '../services/debts.js';
 import { getHousehold, memberName } from '../services/household.js';
 import { divideEntry, slipParts, suggestParts } from '../services/parts.js';
@@ -830,7 +830,6 @@ const inWords = ({ date, merchant, paymentMethod, category, isBusiness, isPrivat
 ].filter(Boolean).join(' · ');
 
 const ALONE = '🔒 *Only you see your expenses*, as long as you are not in a household.';
-const capital = text => text.replace(/^./, c => c.toUpperCase());
 
 /** Make several changes without a word: gives what was done, to answer and undo it as one. */
 export async function quietly(ctx, work) {
@@ -1005,7 +1004,7 @@ export async function applyChange(ctx, entry, change, text) {
       const housemates = await housematesOf(user);
       if (change.people.every(name => housemateCalled(housemates, name))) return applyChange(ctx, entry, { action: 'patch', patch: { isPrivate: false } }, text);
     }
-    if (!change.people.length) {
+    if (!change.people.length || await isNobodyKnown(user, change.people)) {
       await setSession(user.phone, 'split', { id: entry.id, ways: change.ways });
       await ctx.reply(`Who are you splitting ${entry.merchant} with?`);
       return true;

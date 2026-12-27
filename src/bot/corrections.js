@@ -40,8 +40,8 @@ const IS_SURE = new RegExp(`(?:^|[\\s,.])(?:${I_MEAN}|instead)(?![\\p{L}'])`, 'i
 const LEAD = /^(?:(?:no|nope|sorry|oops|ag|actually)\b[\s,:]*(?:that|it|last)?\s*(?:to|was|is|should be)?|(?:fix|change|edit|update)\b[\s,:]*(?:(?:that|it|last)\s+)?(?:(?:to|should be)\b|(?=(?:r\s?|[$€£])?\d)))\s*/i;
 
 // "It was 50", "the bill should have been 210".
-const IT_WAS = /^(?:it|that|this|the\s+(?:amount|total|price|cost|date|bill|damage|slip))\s*(?:'s|\s(?:(?:was|is)\s+(?:supposed|meant)\s+to\s+(?:be|say)|was|is|should\s+(?:be|say|have\s+been)|must\s+be|cost|came\s+to))\s+(?:(?:actually|really|only|rather|just)\s+)*(.+)$/i;
-const MAKE_IT = /^(?:was|(?:should|must)\s+(?:be|say|have\s+been)|(?:was\s+)?(?:supposed|meant)\s+to\s+(?:be|say)|ma(?:ke|ak)\s+(?:it|that|dit)|dit\s+was|(?:update|change|correct|fix)\s+(?:(?:it|that)\s+)?to)\s+(?:(?:actually|only|rather|just)\s+)*(.+)$/i;
+const IT_WAS = /^(?:it|that|this|the\s+(?:amount|total|price|cost|date|bill|damage|slip))\s*(?:'s|\s(?:(?:was|is)\s+(?:supposed|meant)\s+to\s+(?:be|say)|was|is|should\s+(?:be|say|have\s+been)|(?:must|has\s+to)\s+be|cost|came\s+to))\s+(?:(?:actually|really|only|rather|just)\s+)*(.+)$/i;
+const MAKE_IT = /^(?:was|(?:should|must|has\s+to)\s+(?:be|say|have\s+been)|(?:was\s+)?(?:supposed|meant)\s+to\s+(?:be|say)|ma(?:ke|ak)\s+(?:it|that|dit)|dit\s+was|(?:update|change|correct|fix)\s+(?:(?:it|that)\s+)?to)\s+(?:(?:actually|only|rather|just)\s+)*(.+)$/i;
 // "The bill was 210" can be how a new expense begins.
 const IS_BILL = /^the\s+(?:bill|damage|slip)\b/i;
 
@@ -115,7 +115,7 @@ function readClaim(text) {
     const person = m[who]?.trim() || null;
     // "Uber 240 acme will pay me back" is a new expense with its own amount, and not somebody's name.
     if (person && extractAmount(person)) return null;
-    if (/^(?:i|we|you|who|nobody)\b|\b(?:not|never|won't|doesn't|didn't|don't)\b/i.test(person || '')) return null;
+    if (/^(?:i|we|you|who|nobody)\b|^(?:did|does|do|has|have|is|are|was|were|will|would|should|can|could|must|may|when)\s|\b(?:not|never|won't|doesn't|didn't|don't)\b/i.test(person || '')) return null;
     const said = amounts.map(i => m[i]).find(Boolean);
     const { amount, currency } = extractAmount(said || '') || {};
     return { person: SOMEONE.test(person || '') ? null : person, ...(amount && { amount }), ...(currency && { currency }) };
@@ -296,6 +296,7 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
   const isShare = /^shared?\b/i.test(text) && { isShare: true };
   if (/^(?:(?:i|we)\s+)?(?:split|shared?)(?:\s+(?:it|this|that|the\s+(?:bill|cost)))$|^split$/i.test(text)) return { action: 'split', people: [], ...isShare };
   if ((m = text.match(/^(?:split|shared?|divided?)\s+(?:(?:this|it|that|the\s+(?:bill|costs?))\s+)?(?:by|in|into)\s+(\d{1,2})(?:\s+(?:parts?|ways?|pieces|people|shares))?$/i)) && m[1] > 1) return { action: 'split', people: [], ways: Number(m[1]) };
+  if (/^(?:split|divide)\s+(?:(?:this|it|that|the\s+(?:bill|costs?))\s+)?with\s+(?:every(?:one|body)|the\s+(?:household|family|others|rest)|all\s+of\s+(?:us|them))$/i.test(text)) return { action: 'split', people: ['everyone'] };
   if ((m = text.match(/^(?:split|shared?|divided?)\s+(?:(?:this|it|that|the\s+(?:bill|costs?))\s+)?(?:(\d{1,2})\s*ways?\s*)?(?:with\s+(?!(?:every(?:one|body)|the\s+(?:household|family|others))$)(.+))?$/i)) && (m[1] || m[2])) {
     const { people = [], shares, ways = m[1] } = m[2] ? readPeople(m[2], today) : {};
     const count = m[2]?.match(/^(\d{1,2})\s+(?:(?:other|of\s+my)\s+)?\p{L}+$/u); // "with 2 friends": their names are asked

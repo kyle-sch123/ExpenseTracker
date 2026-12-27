@@ -467,6 +467,8 @@ export const ACCOUNT_COMMANDS = [
 
   [/^(?:(?:set|update|change|correct)\s+)?(?:the\s+|my\s+)?(?:(?:current|available|actual|real|latest|closing|account|bank)\s+)*balance(?:\s*[:=]\s*|\s+)(.*\d.*)$/i, (ctx, m) => holdOrAsk(ctx, m[1])],
   [/^(?!new\b)(?:(?:set|update|change|correct)\s+)?(\D{2,30}?)\s+balance(?:\s*[:=]\s*|\s+)(.*\d.*)$/i, (ctx, m) => holdOrAsk(ctx, m[2], m[1])],
+  // "I have savings of 5000 at Capitec", "savings of 5000", "I have a savings account with 5000"
+  [new RegExp(`^(?:${HAVE}\\s+)?(?:an?\\s+|my\\s+|some\\s+)?((?:savings?|spaargeld|investments?|emergency\\s+(?:fund|savings))(?:\\s+account)?)\\s+(?:of|with|worth|totall?ing)\\s+${SUM}(?:\\s+(?:at|with|in)\\s+([^\\d]{2,30}))?$`, 'i'), (ctx, m) => hold(ctx, `${m[3] || ''} ${m[1]}`, m[2])],
   [new RegExp(`^${HAVE}\\s+${SUM}\\s+(?:left\\s+)?(?:in|on)\\s+(.+)$`, 'i'), (ctx, m) => hold(ctx, m[2], m[1])],
   [new RegExp(`^${HAVE}\\s+${SUM}\\s+(?:cash(?:\\s+(?:left|on me))?|on me)$`, 'i'), (ctx, m) => hold(ctx, 'cash', m[1])],
   [new RegExp(`^${HAVE}\\s+${SUM}(?:\\s+left)?$`, 'i'), (ctx, m) => (ctx.accounts.length ? hold(ctx, '', m[1]) : ctx.reply(`Is that what is in your bank? Send *balance ${extractAmount(m[1])?.amount || 5000}*, and I keep track of it from there.`))],

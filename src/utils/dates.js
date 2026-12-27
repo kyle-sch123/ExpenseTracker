@@ -170,7 +170,8 @@ function weekdayIndex(word) {
 
 const COUNT_OF = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
 const COUNT = `(?:\\d{1,3}|${Object.keys(COUNT_OF).join('|')})`;
-const wordNumber = word => COUNT_OF[word.toLowerCase()] ?? Number(word);
+/** "Three" and "3" as 3. */
+export const wordNumber = word => COUNT_OF[word.toLowerCase()] ?? Number(word);
 
 const LEAD = '(?:\\b(?:on|from|dated|by|since)\\s+)?(?:the\\s+)?';
 // "10 january 2027", while the 2500 in "rent 10 january 2500" is what it cost.
@@ -204,24 +205,37 @@ const FUTURE_RULES = [
   [new RegExp(`\\b(?:on\\s+)?(?:this\\s+|the\\s+)?coming\\s+(${WEEKDAY_WORDS}|${WHOLE_WEEKDAYS})\\b${PART_OF_DAY}`, 'i'), (m, today) => nearestWeekday(m[1], today, true)],
 ];
 
-// Days that people call by their name: [name, month, day].
+/** The friday after the fourth thursday of november. */
+const blackFriday = year => addDays(`${year}-11-22`, (4 - fromYmd(`${year}-11-22`).getUTCDay() + 7) % 7 + 1);
+// Days that people call by their name: [name, month, day], or [name, how to find it].
 const HOLIDAYS = [
+  [/^black\s+friday$/, blackFriday], [/^cyber\s+monday$/, year => addDays(blackFriday(year), 3)],
   [/^(?:(?:christmas|xmas)\s+eve|kersaand)$/, 12, 24], [/^(?:(?:christmas|xmas|kersfees)(?:\s+day)?|kersdag)$/, 12, 25], [/^boxing\s+day$/, 12, 26],
   [/^(?:new\s+year'?s?\s+eve|old\s+year'?s\s+eve)$/, 12, 31], [/^new\s+year'?s?(?:\s+day)?$/, 1, 1],
 ];
-const HOLIDAY_WORDS = "kersaand|kersdag|(?:christmas|xmas|kersfees)(?:\\s+(?:eve|day))?|boxing\\s+day|(?:new|old)\\s+year'?s?(?:\\s+(?:eve|day))?";
+const HOLIDAY_WORDS = "black\\s+friday|cyber\\s+monday|kersaand|kersdag|(?:christmas|xmas|kersfees)(?:\\s+(?:eve|day))?|boxing\\s+day|(?:new|old)\\s+year'?s?(?:\\s+(?:eve|day))?";
 // "Christmas gifts 900" is a name. Only "on christmas", or the day at the very end, says when.
 const HOLIDAY = new RegExp(`\\bon\\s+(${HOLIDAY_WORDS})\\b|\\b(${HOLIDAY_WORDS})\\s*$`, 'i');
 const HOLIDAY_IS_RECENT_DAYS = 60;
+
+/** The last one that has been, or the first that is still to come. `inYear` says when it is. */
+function around(inYear, today, future) {
+  const year = Number(today.slice(0, 4));
+  const days = [year - 1, year, year + 1].map(inYear);
+  return future ? days.find(day => day >= today) : days.findLast(day => day <= today);
+}
 
 /** The last christmas when that was a few weeks ago, or the next one for what is still to come. */
 function holiday(name, today, future) {
   const known = HOLIDAYS.find(([words]) => words.test(name.toLowerCase().replace(/\s+/g, ' ')));
   if (!known) return null;
-  const date = resolvePastYear(known[1], known[2], today, future);
+  const [, month, day] = known;
+  const date = typeof month === 'function' ? around(month, today, future) : resolvePastYear(month, day, today, future);
   return future || diffDays(today, date) <= HOLIDAY_IS_RECENT_DAYS ? date : null;
 }
 
+// "Black Friday tv 4999" and "good friday lunch 450" say what it was for, and not when.
+const NO_NAME = '(?<!\\b(?:black|cyber|good|easter|ash|palm|super|giving)\\s)';
 // [pattern, (match, today, future) => "YYYY-MM-DD" or null]. The first that gives a date wins.
 const DATE_RULES = [
   [new RegExp(`${LEAD}\\b(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})\\b`, 'i'),
@@ -263,9 +277,9 @@ const DATE_RULES = [
     return day < 2 ? today : day < 5 ? addDays(today, -day) : null;
   }],
   [new RegExp(`\\b(?:(?:on|last|this(?:\\s+past)?|next)\\s+)(${WEEKDAY_WORDS})\\b${PART_OF_DAY}`, 'i'), (m, today, future) => nearestWeekday(m[1], today, future)],
-  [new RegExp(`\\b(?:op\\s+)?(${WHOLE_WEEKDAYS})\\b${PART_OF_DAY}`, 'i'), (m, today, future) => nearestWeekday(m[1], today, future, !/^op\b/i.test(m[0]))],
+  [new RegExp(`${NO_NAME}\\b(?:op\\s+)?(${WHOLE_WEEKDAYS})\\b${PART_OF_DAY}`, 'i'), (m, today, future) => nearestWeekday(m[1], today, future, !/^op\b/i.test(m[0]))],
   // Short names and a bare "12th" only at the very end: "taxi 20 mon", "lunch 120 12th".
-  [/\b(mon|tues?|wed|thur?s?|fri|sat|sun)\s*$/i, (m, today, future) => nearestWeekday(m[1], today, future, true)],
+  [new RegExp(`${NO_NAME}\\b(mon|tues?|wed|thur?s?|fri|sat|sun)\\s*$`, 'i'), (m, today, future) => nearestWeekday(m[1], today, future, true)],
   [/\b(\d{1,2})(?:st|nd|rd|th)\s*$/i, (m, today, future) => nearestMonthDay(Number(m[1]), today, future)],
 ];
 

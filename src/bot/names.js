@@ -24,7 +24,7 @@ const NO_PERSON = new RegExp(`^(?:${[
   'a|an|this|that|these|those|some|all|both|half|money|rent|cash|total|everything|nothing|anything|deposit|balance|split|sharing|tip|discount|refund|from|to|by|on|in|at|with|of|off|about',
   'today|tonight|tomorrow|yesterday|last|next|(?:mon|tues|wednes|thurs|fri|satur|sun)day|now|then|earlier|later|recently|again|once|twice|always|never',
   'too|enough|for|back|and|so|if|ok|okay|yes|no|not|just|also|already|still|finally|only|even|actually|accidentally|probably|maybe|please|plus|sorry|fully|partly',
-  'have|had|did|does|do|is|are|was|should|must|could|would|will|can|got|get|bought|paid|spent|sold|ek|ons',
+  'has|have|had|did|does|do|is|are|was|were|should|must|could|would|will(?=\\s)|can|got|get|bought|paid|spent|sold|ek|ons', // "lent Will 200" 
 ].join('|')})\\b|^(?:my|the|our)(?:\\s+(?:money|rent|cash|bill|rest|car))?$`, 'i');
 /** "He", "them": whoever has something open. */
 export const PRONOUN = /^(?:he|she|they|him|her|them|hy|sy|hulle|hom|haar)$/i;
