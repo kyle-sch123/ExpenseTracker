@@ -14,7 +14,7 @@ export const PHRASES = [
   ['Bills and reminders', [
     'bill gym 499 monthly on the 5th', 'remind me to pay the plumber 850 on friday', 'laptop 4800 in 10x', 'paid netflix', 'skip netflix', 'stop netflix', 'netflix is now 229', 'netflix is due on the 5th', 'bills',
   ]],
-  ['Budgets and income', ['budget groceries 3000', 'budget total 15000', 'remove budget groceries', 'budgets', 'my income is 25000', 'left']],
+  ['Budgets and income', ['budget groceries 3000', 'budget total 15000', 'remove budget groceries', 'budgets', 'my income is 25000', 'left', 'can i afford shoes 800']],
   ['Saving', ['goal bike 10000 by december', 'save 500 holiday', 'took 200 out of holiday', 'remove goal holiday', 'goals']],
   ['Accounts', ['balance 12000', 'balance savings 5000', 'moved 500 to savings', 'withdrew 300', 'paid 2000 on my credit card', 'credit card due on the 10th', 'accounts']],
   ['Driving for work', ['trip 45km to client', 'private trip 20km', 'trips']],

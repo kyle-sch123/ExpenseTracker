@@ -255,7 +255,9 @@ export async function leftToSpend(user, today) {
     return i >= 0 && received.splice(i, 1).length > 0;
   };
   const comingIncome = sum(due.filter(d => d.bill.type === 'income' && !isIn(d)), d => d.homeAmount);
-  const expected = Math.max(user.monthlyIncome || 0, income + comingIncome);
+  // "My salary is 25000 on the 25th", said on the 27th: what came in this month was not logged, and is known all the same.
+  const regular = sum(bills.filter(b => b.active && b.type === 'income'), monthlyCost);
+  const expected = Math.max(user.monthlyIncome || 0, income + comingIncome) || regular;
   // This month's share of every goal with a deadline, or what was already put aside if that is more.
   const forGoals = round2(goals.reduce((total, g) => {
     const saved = sum(g.entries.filter(e => todayIn(user.timezone, e.createdAt).slice(0, 7) === today.slice(0, 7)), e => e.amount);

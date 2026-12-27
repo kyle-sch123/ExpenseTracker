@@ -124,7 +124,7 @@ const PAID_TO_THEM = /^(?!(?:i|we)\b)[\p{L}' -]+\s+paid\s+(?:the\s+|his\s+|her\s
 const SOMEONE_PAID = /^(?!(?:i|we|ive|i've|just)\s)[\p{L}'-]+(?:\s[\p{L}'-]+)?\s+(?:(?:has|have|just|already|finally|also|now)\s+){0,2}(?:paid|returned|gave|sent|transferred)\s+(?:back\s+)?[r$€£]?\s?\d[\d\s.,]*k?(?:\s?(?:rands?|dollars?|euros?|pounds?|usd|eur|gbp))?$/iu;
 // "School fees paid 4000" says what was paid. Insurance and a medical aid may have paid out.
 const THING_PAID = /^(?!jean\b|.*\b(?:insurance|medical aid|sars|uif|grant)\b)(.+?)\s+(?:(?:just|already|finally)\s+)*paid\s+(?!back\b)/i;
-const REFUND_CUES = /\b(?:refund(?:ed)?|money back|returned|took\s+(?:\p{L}+\s+){1,4}back)\b/iu;
+const REFUND_CUES = /\b(?:refund(?:ed)?|money back|returned(?!.*\b(?:fine|courier|delivery|postage|shipping)\b)|took\s+(?:\p{L}+\s+){1,4}back)\b/iu;
 // "takealot paid me back 250", "checkers gave 60 back"
 const SHOP_PAYS_BACK = /^(.+?)\s+(?:has\s+)?(?:(?:paid|gave|sent)\s(?:.*\s)?back\b|(?:repaid|reimbursed)\b)/i;
 const QUESTION = /^(?:what|whats|what's|how|hows|how's|when|where|which|who|whose|why|(?:can|could|should|shall|will|would|may|must|do|does|did|is|are|was|were|have|has)\s+(?:i|we|you|he|she|they|it|my|our|the|there|this)|does|am i|(?:kan|moet|sal|mag)\s+(?:ek|ons|jy|julle)|show me|show my|show all|list|compare|tell me|give me|hoeveel|wat|wanneer|waar)\b|\?\s*$/i;
@@ -1227,7 +1227,8 @@ function removeAlias(text, alias) {
 const INTERJECTION = /^(?:(?:oh|ja|yes|yeah|yep|yup|so|hey|plus|ok(?:ay)?|hold\s+on|hang\s+on)\b[\s,!.]*)+(?=\S)/i;
 // "Quickly bought airtime", "treated myself to a massage", "went for sushi": how they got it is no part of its name.
 const HOW = new RegExp(`^(?:(?:i|we|i've|ive)\\s+)?(?:(?:just|also|then|quickly|finally|ended\\s+up|had\\s+to|needed\\s+to|decided\\s+to|managed\\s+to|went\\s+and)\\s+)*(?:${[
-  'bought|buy|buying|purchased|got|get|getting|had|paid|pay|paying|grab(?:bed)?|pick(?:ed)?\\s+up|order(?:ed)?|fetch(?:ed)?|renew(?:ed)?|ate(?:\\s+at)?|drank|been\\s+to|donated(?:\\s+to)?',
+  '(?:busy\\s+)?(?:buying|getting|paying(?:\\s+for)?|ordering)|bought|buy|purchased|got|get|had|having|paid|pay|grab(?:bed)?|pick(?:ed)?\\s+up|order(?:ed)?|fetch(?:ed)?|renew(?:ed)?|ate(?:\\s+at)?|drank|been\\s+to|donated(?:\\s+to)?',
+  'saw(?=\\s+(?:the|an?|my|our|some|dr)\\b)|found(?=\\s+(?:a\\s+)?parking\\b)',
   '(?:splurged|splashed\\s+out|blew)(?:\\s+on)?|(?:forked|shelled)\\s+out(?:\\s+for)?|coughed\\s+up(?:\\s+for)?|treated\\s+(?:myself|ourselves|us|(?:the|my)\\s+[^\\s\\d]+)(?:\\s+to)?',
   'went\\s+(?:to|for|out\\s+for)|popped\\s+(?:into|in\\s+(?:at|to)|out\\s+for|by)|stopped\\s+(?:at|by|for)|loaded(?=\\s+(?:some\\s+)?(?:electricity|airtime|data|prepaid))',
 ].join('|')})(?:\\s+|$)`, 'i');

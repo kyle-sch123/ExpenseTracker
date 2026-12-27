@@ -21,7 +21,7 @@ const UNDOING = `(?:undo(?: (?:that|it|this|${LAST_ONE}))?|reverse (?:that|it|th
 const JUST_UNDO = new RegExp(`^(?:please )?${UNDOING}(?: please| pls| asb)?$`, 'i');
 const UNDO = new RegExp(`^(?:please )?(?:${UNDOING}|(?:delete|remove|scrap|scratch|cancel|erase|ignore|forget|disregard) (?:that|this|it|${LAST_ONE})(?: one| expense| entry)?|take (?:that|it|this) (?:off|out|away)|delete|remove|verwyder|kanselleer dit)(?: please| pls| asb)?$`, 'i');
 // "That was a mistake", "logged it twice": something has to go, and it is nearly always the last one.
-const MISTAKE = /^(?:(?:(?:it|that|this)(?:'s|\s+(?:is|was))\s+)?(?:(?:a|my|by|an)\s+)?(?:mistake|accident|error|double|duplicate|wrong\s+one)|(?:i\s+)?(?:logged|sent|added|entered|saved|typed|did)\s+(?:(?:it|that|this)\s+)?(?:twice|double|by\s+(?:mistake|accident)))$/i;
+const MISTAKE = /^(?:(?:(?:it|that|this)(?:'s|\s+(?:is|was))\s+)?(?:(?:a|my|by|an)\s+)?(?:mistake|accident|error|double|duplicate|wrong\s+one)|(?:i\s+)?(?:logged|sent|added|entered|saved|typed|did)\s+(?:(?:it|that|this)\s+)?(?:twice|double|by\s+(?:mistake|accident))|(?:(?:i|we)\s+)?(?:did\s*n[o'’]?t|did\s+not)\s+(?:(?:actually|end\s+up)\s+)*(?:buy|get|take|order|buying|getting|taking|ordering)\s+(?:it|that|this|them)(?:\s+(?:after\s+all|in\s+the\s+end|actually))?)$/i;
 
 // What people say with a correction: "ag sorry it was 54", "nee dit was 50", "wrong, it was tea".
 const SORRY = "nope|nee|ja|sorry|oops|ag|eish|askies|jammer|wait|oh|actually|hold\\s+on|hang\\s+on|(?:(?:it|that)(?:'s|\\s+is|\\s+was)\\s+)?wrong(?=\\s*[,.]|\\s+(?:it|that)\\s+(?:is|was|should)\\b)";

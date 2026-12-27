@@ -338,7 +338,7 @@ function isDay(ctx, text) {
 }
 
 /** The answer to a question that came with buttons, when it is typed. A string is what to read in its place. */
-async function answerTyped(ctx, { kind, buttons, messageId, last, replyTo }, text) {
+async function answerTyped(ctx, { kind, buttons, messageId, last, replyTo, isLookUp }, text) {
   if (!buttons || (ctx.replyTo && ctx.replyTo !== messageId)) return false;
   const isWaiting = ['failed', 'asked'].includes(kind);
   const button = chosenButton(buttons, text, { isWaiting });
@@ -356,6 +356,7 @@ async function answerTyped(ctx, { kind, buttons, messageId, last, replyTo }, tex
     await (kind === 'failed' ? ctx.refuse(which, choices, { typed }) : ctx.ask(which, choices, { typed, replyTo }));
     return true;
   }
+  if (isLookUp && last && isUndo(text)) { await undoLast(ctx, last, text); return true; }
   // "Not yet" is what they say about a bill (bills.js).
   if (!isWaiting || !(CLOSES.test(text) || (IS_NO.test(text) && !/^not yet/i.test(text)) || (kind === 'asked' && isUndo(text)))) return false;
   await ctx.reply(CLOSED[kind] || CLOSED.default);

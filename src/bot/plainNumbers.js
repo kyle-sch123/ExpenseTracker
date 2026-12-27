@@ -99,8 +99,8 @@ const RULES = [
   rule("^you(?:'ve|\\s+have)?\\s+bought\\s+", 'bought '),
   // "Coffee 45ish", "about 60 or so"
   rule(`(${N})(?:\\s?-?ish|\\s+or\\s+so|\\s+odd|\\s+rand\\s+or\\s+so)(?![\\p{L}])`, '$1'),
-  // "KFC 120, I think, and uber 60"
-  rule(`(${N})[\\s,]+(?:i\\s+(?:think|guess|believe|reckon|suppose)|if\\s+i\\s+remember(?:\\s+(?:correctly|right))?|or\\s+something(?:\\s+like\\s+that)?)(?=\\s*(?:$|[,;.]|(?:and|&|en)\\s))`, '$1'),
+  // "KFC 120, I think, and uber 60", "coffee 45 maybe"
+  rule(`(${N})[\\s,]+(?:maybe|perhaps|probably|i\\s+(?:think|guess|believe|reckon|suppose)|if\\s+i\\s+remember(?:\\s+(?:correctly|right))?|or\\s+something(?:\\s+like\\s+that)?)(?=\\s*(?:$|[,;.]|(?:and|&|en)\\s))`, '$1'),
   // "I'm paid 2300 weekly", "I get paid weekly 2300 on fridays", "I earn every month 23000", in the words that are read
   rule(`^(?:i\\s*['’]?m|i\\s+am|we\\s*['’]?re|we\\s+are)\\s+paid\\s+(?=(?:${RHYTHM}\\s+)?${N}(?!\\s+(?:for|by|from)\\s))`, 'i get paid '),
   rule(`^((?:(?:i|we)\\s+(?:get\\s+paid|earn|make|get)))\\s+(${RHYTHM})[\\s,]+(${N})(?=\\s*(?:$|[,;.]|(?:and|on|after|before|but)\\s))`, '$1 $3 $2'),

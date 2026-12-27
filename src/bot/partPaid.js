@@ -32,16 +32,17 @@ const HALF = rule(`(paid\\s+|payed\\s+|gave\\s+|put\\s+down\\s+)?(?:(?:him|her|t
 const NO_DAY = '(?:later|soon|(?:when|once|after)\\s+\\D{2,40}|on\\s+(?:delivery|collection|completion|arrival)|over\\s+time)';
 const STILL = `(?:(?:is|are|will\\s+be|to\\s+be|must\\s+be|be|still|only|due|paid|payable|outstanding|owing|owed|left\\s+to\\s+pay|to\\s+(?:pay|go|come)|(?:i|we)(?:\\s+(?:will|must|can|still))*\\s+pay|${NO_DAY})(?=\\s|$)\\s*)*`;
 const IN_PARTS = rule('(?:(?:the|with)\\s+)*(?:rest|balance|remainder|remaining)\\s+(?:(?:is|to\\s+be|will\\s+be)\\s+)?(?:(?:paid|payable)\\s+)?(?:over|in)\\s+(\\d{1,2}\\s+(?:monthly\\s+|weekly\\s+)?(?:months?|weeks?|payments?|instal+ments?))');
+const WILL = "(?:(?:(?:will|must|(?:have|need|going)\\s+to|gonna|still|then|(?:i|we)\\s*['’]?ll)\\s+)*pay(?:ing)?\\s+)?";
 const REST = [
-  rule(`(?:(?:the|with|other|full|second)\\s+)*(?<word>rest|balance|half|remainder|remaining(?:\\s+amount)?|outstanding(?:\\s+amount)?)(?:\\s+of\\s+(?:it|that))?(?:\\s*(?:is|of|=|:))*(?:\\s*(?<sum>${SUM}))?(?:\\s+${STILL}(?<when>.*))?`),
+  rule(`${WILL}(?:(?:the|with|other|full|second)\\s+)*(?<word>rest|balance|half|remainder|remaining(?:\\s+amount)?|outstanding(?:\\s+amount)?)(?:\\s+of\\s+(?:it|that))?(?:\\s*(?:is|of|=|:))*(?:\\s*(?<sum>${SUM}))?(?:\\s+${STILL}(?<when>.*))?`),
   rule(`(?<sum>${SUM})\\s+(?:(?:is|are|still)\\s+)*(?:outstanding|due|owing|to\\s+(?:go|pay)|left\\s+to\\s+pay|(?:is\\s+)?(?:the\\s+)?(?:rest|balance))(?:\\s+${STILL}(?<when>.*))?`),
-  rule(`(?:still\\s+)?(?:owe|owing|(?:need|have)\\s+to\\s+pay|must(?:\\s+still)?\\s+pay|to\\s+pay)\\s+(?:(?:him|her|them|it|the|another)\\s+)*(?<sum>${SUM})(?:\\s+(?:more|still))*(?:\\s+${STILL}(?<when>.*))?`),
+  rule(`(?:still\\s+)?(?:owe|owing|(?:need|have|going)\\s+to\\s+pay|(?:must|will)(?:\\s+still)?\\s+pay|paying|to\\s+pay)\\s+(?:(?:him|her|them|it|the|another)\\s+)*(?<sum>${SUM})(?:\\s+(?:more|still))*(?:\\s+${STILL}(?<when>.*))?`),
   rule(`(?<sum>${SUM})\\s+(?<when>(?:on|by|at|in|next|end|before)\\s.+)`),
 ];
 
 const FIRST_WORDS = /^(?:(?:i|we|have|had|has|only|just|already|also|so|and|but|then|now|of\s+which)\s+)+/i;
 // Where a part ends: a comma, "and", or in front of "the rest", "still owe" and the second "half".
-const BREAK = /\s*[,;()]\s*|\s+[-–]\s+|(?<=[\p{L}\d)])\.\s+|\s+(?:and|but|then)\s+|(?<!\b(?:the|with|other))\s+(?=(?:(?:the|with|other)\s+)*(?:rest|balance|other\s+half|remainder|remaining|outstanding)\b)|\s+(?=(?:i\s+|we\s+)?still\s+(?:owe|have|need|must)\b)|(?<=\b(?:now|today|down|up\s?front|already|first))\s+(?=(?:the\s+)?(?:other\s+)?half\b)/iu;
+const BREAK = /\s*[,;()]\s*|\s+[-–]\s+|(?<=[\p{L}\d)])\.\s+|\s+(?:and|but|then)\s+|(?<!\b(?:the|with|other|pay|paying|owe))\s+(?=(?:(?:the|with|other)\s+)*(?:rest|balance|other\s+half|remainder|remaining|outstanding)\b)|\s+(?=(?:i\s+|we\s+)?still\s+(?:owe|have|need|must)\b)|(?<=\b(?:now|today|down|up\s?front|already|first))\s+(?=(?:the\s+)?(?:other\s+)?half\b)/iu;
 
 const ME = '(?:(?:i|we|have|just|also|only|already)\\s+)*';
 const A = '(?:(?:the|an?|my|our|some|new)\\s+)*';
@@ -56,6 +57,9 @@ const HEADS = [
   // "Paid 500 deposit for the venue, total is 3000", "paid a deposit of 1000 on a tv of 5000"
   [rule(`${ME}(?:paid|gave|put(?:\\s+down)?)\\s+(?:(?:an?|the)\\s+)?(?:${SUM}\\s+(?:as\\s+)?(?:(?:an?|the)\\s+)?(?:deposit|down)|deposit\\s+(?:of\\s+)?${SUM})\\s+(?:for|on|of|towards?)\\s+${THING}[\\s,.]+(?:(?:the|which|that|it|and|but)\\s+)*(?:(?:(?:full|whole)\\s+)?(?:total|price|cost)|costs?|worth|of|at)\\s+(?:(?:is|was|of|=|:)\\s*)*${SUM}${TAIL}`),
     m => ({ paid: m[1] || m[2], price: m[4], what: m[3], tail: m[5] })],
+  // "Paid 5000 deposit for the car, will pay the rest 20000 on friday"
+  [rule(`${ME}(?:paid|gave|put(?:\\s+down)?)\\s+(?:(?:an?|the)\\s+)?(?:${SUM}\\s+(?:as\\s+)?(?:(?:an?|the)\\s+)?deposit|deposit\\s+(?:of\\s+)?${SUM})\\s+(?:for|on|of|towards?)\\s+${THING}${TAIL}`), m => ({ paid: m[1] || m[2], what: m[3], tail: m[4] })],
+  [rule(`${ME}(?:paid|gave|put(?:\\s+down)?)\\s+(?:(?:an?|the)\\s+)?deposit\\s+(?:for|on|of|towards?)\\s+${THING}[\\s:]+${SUM}${TAIL}`), m => ({ paid: m[2], what: m[1], tail: m[3] })],
   // "School trip 1500, …"
   [rule(`${ME}(?:(?:bought|got|ordered|booked|reserved)\\s+)?${THING}(?:\\s+(?:is|was|costs?|for|at|of|=))*[\\s:=]+${SUM}(.*)`), m => ({ price: m[2], what: m[1], tail: m[3], needsMore: true })],
 ];
@@ -100,7 +104,6 @@ export function readPartPaid(text, today) {
     const m = text.match(pattern);
     const { what: named, price, paid: first, tail = '', needsMore } = m ? read(m) : {};
     if (!named || NO_THING.test(named)) continue;
-    const total = valueOf(price);
     const parts = joinSums((tail || '').replace(/[.!]+$/, '').split(BREAK).map(part => part?.trim()).filter(Boolean));
     // "Kids shoes 899 ackermans, …": where it was.
     const where = needsMore && parts.length > 1 && !/\d/.test(parts[0]) && !readPart(parts[0], today) ? parts.shift() : '';
@@ -109,11 +112,13 @@ export function readPartPaid(text, today) {
     const [paidPart, restPart, overPart] = [read1.find(p => p.paid || p.half), read1.find(p => p.rest), read1.find(p => p.over)];
     if (read1.filter(p => p.paid || p.half).length + (first ? 1 : 0) > 1 || read1.filter(p => p.rest).length > 1) continue;
     const left = typeof restPart?.rest === 'string' ? valueOf(restPart.rest) : null;
+    if (!price && left === null) continue;
+    const total = price ? valueOf(price) : round2(valueOf(first) + left);
     const said = first ? valueOf(first) : paidPart?.half ? round2(total / 2) : paidPart ? valueOf(paidPart.paid) : null;
     if (said === null && (left === null || restPart.needsToFit)) continue;
     const paid = said ?? round2(total - left);
     if (!(paid > 0) || paid > total || (left !== null && round2(paid + left) !== total)) continue;
-    const mark = markOf(price) || markOf(first || paidPart?.paid || '');
+    const mark = markOf(price || '') || markOf(first || paidPart?.paid || '');
     const rest = round2(total - paid);
     const isLayBy = read1.some(p => p.isLayBy) || new RegExp(`\\b${LAY_BY}\\b`, 'iu').test(named);
     return {

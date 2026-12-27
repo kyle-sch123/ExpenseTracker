@@ -19,5 +19,24 @@ const ENGLISH = [
   [/\bspaargeld\b/gi, 'savings'], [/\bkruideniersware\b/gi, 'groceries'], [/\bkos\b/gi, 'food'], [/\bbrandstof\b/gi, 'fuel'],
 ];
 
+// "Moet die huur 5200 vrydag betaal", "wil skoene koop vir 800", "netflix 199 gekanselleer": a plan, or something that is over.
+// Only the verb is put in front, in English: that is how plans.js and bills.js know them.
+const START = '(^|(?:[;\\n]|[,.](?!\\d))\\s*|\\s(?:en|and)\\s+)(?:(?:ek|ons)\\s+)?';
+const THING = '((?:(?!\\s(?:en|and)\\s)(?:[^,;.\\n]|[,.](?=\\d)))+?)';
+const THINGS = '((?:[^,;.\\n]|[,.](?=\\d))+?)'; // "melk 30 en brood 20"
+const END = '(?=\\s*(?:$|[;\\n]|[,.](?!\\d)|\\s(?:en|and)\\s))';
+const PLANS = [
+  [`${START}(?:moet|sal|gaan)\\s+(?:nog\\s+)?${THING}\\s+betaal${END}`, '$1must pay $2'],
+  [`${START}(?:wil|moet|sal|gaan|beplan\\s+om)\\s+(?:(?:nog|graag)\\s+)*${THINGS}\\s+(?:te\\s+)?koop(?:\\s+(?:vir\\s+)?(\\S*\\d[^,;\\n]*?))?${END}`, (found, start, thing, sum) => `${start}want to buy ${thing}${sum ? ` ${sum}` : ''}`],
+  [`${START}het\\s+${THING}\\s+nodig(?:\\s+(\\S*\\d[^,;\\n]*?))?${END}`, (found, start, thing, sum) => `${start}need ${thing}${sum ? ` ${sum}` : ''}`],
+  [`${START}(?:het\\s+)?(?:my\\s+)?${THING}\\s+(?:(?:is|reeds|klaar)\\s+)*gekanselleer${END}`, '$1cancelled $2'],
+].map(([words, english]) => [new RegExp(words, 'gi'), english]);
+const PLANNED = /\b(?:betaal|koop|nodig|gekanselleer)\b/i;
+
+const replaceAll = (text, rules) => rules.reduce((said, [words, english]) => said.replace(words, english), text);
+
 /** @returns {string} the same text when it tells nothing in Afrikaans */
-export const inEnglish = text => (TELLS.test(text) ? ENGLISH.reduce((said, [words, english]) => said.replace(words, english), text) : text);
+export function inEnglish(text) {
+  if (TELLS.test(text)) return replaceAll(text, ENGLISH);
+  return PLANNED.test(text) ? replaceAll(text, PLANS) : text;
+}

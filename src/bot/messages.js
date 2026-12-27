@@ -9,6 +9,8 @@ import { taxCategoryLabel } from '../config/tax.js';
 import { accountKind } from '../services/accounts.js';
 
 export const clean = text => String(text || '').trim();
+/** The parts of an answer, with a line between them. What is empty is left out. */
+export const paragraphs = (...parts) => parts.flat().filter(Boolean).join('\n\n');
 export const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
 /** An amount in the currency of whoever we are talking to. */
 export const money = (ctx, n, decimals = 2) => formatMoney(n, ctx.user.currency, { decimals });

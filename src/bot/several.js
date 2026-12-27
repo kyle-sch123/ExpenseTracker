@@ -22,9 +22,11 @@ import { fitting } from './context.js';
 import { readName } from './corrections.js';
 import { claimFor, findNamed, saveEntries, shareNote } from './entries.js';
 import { tryFact } from './facts.js';
+import { tryReturned } from './followUps.js';
 import { changeByName } from './named.js';
 import { inSentence } from './names.js';
 import { inPlainWords } from './plainWords.js';
+import { tryPlan } from './plans.js';
 import { parseQuickAdd, readMoney } from './quickAdd.js';
 import { askWhatToUndo, undoLast } from './undo.js';
 
@@ -151,9 +153,17 @@ async function act(ctx, clause, source) {
     case 'ask': return lookSomethingUp(ctx, clause.text);
     case 'each': return askEach(ctx, clause);
     case 'shares': return saveShared(ctx, clause, source);
+    case 'plan': return doInstead(ctx, await runCommand(ctx, clause.text) || await tryPlan(ctx, clause.text), source);
     default: return await runCommand(ctx, clause.text) || (CHANGES.test(clause.text) && await changeByName(ctx, clause.text) === true);
   }
 }
+
+/** "Plumber quoted 850 and electrician quoted 1200": there is one question at a time, so this only says what was left out. */
+const leftOut = (ctx, plans) => `📋 That isn't paid yet, so I left it out: ${listOf(plans.map(p => `*${inSentence(p.name)}* (${formatMoney(p.amount.amount, p.amount.currency || ctx.user.currency, { decimals: p.amount.amount % 1 ? 2 : 0 })})`))}.`;
+
+/** Some rules say what to read in the place of a part. */
+const doInstead = async (ctx, read, source) => (typeof read !== 'string' ? read
+  : await tryReturned(ctx, read) || await act(ctx, { kind: 'said', text: read }, source) || saveEntries(ctx, parseQuickAdd(read, ctx), { source }));
 
 // ── The answer ───────────────────────────────────────────────────────────────
 
@@ -278,15 +288,17 @@ export async function severalThings(ctx, text, { source = 'text' } = {}) {
   const notRead = (at, said, done = nothing(said)) => parts.push({ at, ...done, texts: [`🤔 I didn't get *${said}*. Please send that by itself.`] });
   /** "My car loan is 200000", next to something else. */
   const tellFact = async (at, said) => {
-    const done = await run(ctx, { said }, async own => {
-      const instead = await tryFact(own, said);
-      return typeof instead === 'string' ? act(own, { kind: 'said', text: instead }, source) : instead;
-    });
+    const done = await run(ctx, { said }, async own => doInstead(own, await tryFact(own, said), source));
     return done.isRead ? parts.push({ at, ...done }) : notRead(at, said);
   };
 
+  const plans = clauses.map(c => c.plan).filter(plan => ['wish', 'quote'].includes(plan?.kind) && !plan.due);
   try {
     for (const [at, clause] of clauses.entries()) {
+      if (plans.length > 1 && plans.includes(clause.plan)) {
+        if (clause.plan === plans[0]) parts.push({ at, ...nothing(clause.text), texts: [leftOut(ctx, plans)] });
+        continue;
+      }
       if (clause.kind === 'plain') {
         // "Drew 500 cash, bank charged 12": in plain words it may be clear after all.
         const said = special && isUnsure(clause) ? [inPlainWords(clause.text)].find(text => parseQuickAdd(text, ctx)?.every(e => e.merchant && !e.unsure)) : clause.text;

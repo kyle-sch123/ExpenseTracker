@@ -36,6 +36,7 @@ import { changeByName } from './named.js';
 import { answerQuestionAtHome, askAboutPerson, askSum, askWhoGotIt } from './people.js';
 import { sumsIn } from './plainNumbers.js';
 import { inPlainWords } from './plainWords.js';
+import { tryPlan } from './plans.js';
 import { hasAccountNumber, hasBalance, hasSecret, looksPrivate } from './secrets.js';
 import { severalThings } from './several.js';
 import { amountsIn, findAmount, isSentence, looksLikeQuestion, parseQuickAdd, paymentMethod, saysDivision, takePrivate } from './quickAdd.js';
@@ -199,7 +200,7 @@ async function followRules(ctx, input, how = {}) {
   if (!followed && (ctx.replyTo || isAboutLast(text, ctx)) && await tryCorrection(ctx, text)) return null;
   if (!followed && (await tryReturned(ctx, text) || await runCommand(ctx, text))) return null;
   // These two can say what to read in its place.
-  const instead = followed || (followed === null && await tryFollowUp(ctx, text)) || await tryCorrection(ctx, text) || await changeByName(ctx, text) || await tryFact(ctx, text);
+  const instead = followed || (followed === null && await tryFollowUp(ctx, text)) || await tryCorrection(ctx, text) || await changeByName(ctx, text) || await tryFact(ctx, text) || await tryPlan(ctx, text);
   if (instead) return instead === true ? null : followRules(ctx, instead, how);
 
   const entries = parseQuickAdd(input, ctx);

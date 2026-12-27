@@ -145,14 +145,14 @@ export async function createContext(user, message = {}) {
   /**
    * Ask before something is done. "Yes", "no" and what is on a button can be typed too, see answers.js.
    * After "no", another "undo" is about what was done before the question: `last`.
-   * @param {{ typed?: Object[], replyTo?: string|null }} [options] - typed: as above.
-   *   replyTo: the message that their answer is about
+   * @param {{ typed?: Object[], replyTo?: string|null, isLookUp?: boolean }} [options] - typed: as above.
+   *   replyTo: the message that their answer is about. isLookUp: it answers them and asks nothing, so "undo" is about what was done before
    */
-  ctx.ask = async (text, choices, { typed, replyTo } = {}) => {
+  ctx.ask = async (text, choices, { typed, replyTo, isLookUp } = {}) => {
     const last = ctx.last?.kind === 'asked' ? ctx.last.last : ctx.last;
     ctx.last = null;
     const buttons = fitting(choices);
-    const [id] = await Promise.all([offer(text, buttons), ctx.done('asked', { ...answers(buttons, typed), ...(last && { last }), ...(replyTo && { replyTo }) })]);
+    const [id] = await Promise.all([offer(text, buttons), ctx.done('asked', { ...answers(buttons, typed), ...(last && { last }), ...(replyTo && { replyTo }), ...(isLookUp && { isLookUp }) })]);
     return id;
   };
 

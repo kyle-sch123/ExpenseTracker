@@ -28,9 +28,8 @@ import { inOwnMoney, typed } from './amounts.js';
 import { isUndo, parseCorrection, parseNamedChange, readName, readPromises, shopName } from './corrections.js';
 import { readPlace } from './places.js';
 import { firstDueDate, extractAmount, parseQuickAdd } from './quickAdd.js';
-import { REVIEW_TEXT, accountLine, asSlip, batchCard, billNote, cardLines, dividedCard, entryAmount, entryButtons, entryCard, entryLine, entryLines, owedText, strayNote } from './messages.js';
+import { accountLine, asSlip, batchCard, billNote, cardLines, dividedCard, entryAmount, entryButtons, entryCard, entryLine, entryLines, owedText, paragraphs, REVIEW_TEXT, strayNote } from './messages.js';
 
-const paragraphs = (...parts) => parts.flat().filter(Boolean).join('\n\n');
 
 const NEARLY_USED = 0.1; // of the limit of a credit card is left
 const MOST_AT_ONCE = 100; // expenses in one message

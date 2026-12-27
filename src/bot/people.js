@@ -18,11 +18,10 @@ import { ownEntry, updateEntry } from '../services/expenses.js';
 import { findRecurring, listRecurring, tickOff, toPay } from '../services/recurring.js';
 import { denyPayment, openQuestions, owedAtHome, repayAtHome, settleWith } from '../services/repayments.js';
 import { accountNote, justNow, quietly, replySeveral, saveEntries, shareNote } from './entries.js';
-import { accountLine, billNote, clean, money, plural } from './messages.js';
+import { accountLine, billNote, clean, money, paragraphs, plural } from './messages.js';
 import { storeOf } from './owed.js';
 
 const capital = text => text.replace(/^\p{Ll}/u, c => c.toUpperCase());
-const paragraphs = (...parts) => parts.filter(Boolean).join('\n\n');
 const idsOf = (...rows) => rows.filter(Boolean).map(row => row.id);
 
 // ── Reading ──────────────────────────────────────────────────────────────────
@@ -309,6 +308,16 @@ async function whoIsOpen(ctx, person, direction, amount) {
   const open = (await openDebts(ctx.user)).filter(p => (!direction || Math.sign(p.amount) === direction) && !(amount > Math.abs(p.amount)));
   const last = ctx.last?.person && open.find(p => nameKey(p.person) === nameKey(ctx.last.person));
   return last ? [last] : open;
+}
+
+/**
+ * "Must pay him back on friday": what they owe that person.
+ * @returns {Promise<{ person: string, amount: string }|null>} the amount as it can be typed. Null when that is not clear
+ */
+export async function whatIOwe(ctx, said) {
+  if (!PRONOUN.test(said) && !canBeName(said)) return null;
+  const [mine, ...others] = await whoIsOpen(ctx, said, -1);
+  return mine?.amount < 0 && !others.length ? { person: mine.person, amount: typed(ctx, { amount: Math.abs(mine.amount) }) } : null;
 }
 
 /**

@@ -138,7 +138,7 @@ async function showExpected(ctx) {
 }
 
 const SENT = '(?:i\\s+|we\\s+)?(?:(?:have|just)\\s+)*';
-const EXPECT = "(?:(?:i|we)(?:\\s*['’]?m|\\s*['’]?re|\\s+am|\\s+are)?\\s+)?(?:(?:still|also)\\s+)*(expecting|expect|awaiting|waiting\\s+(?:for|on))\\s+(?:(?:an?|the|my)\\s+)?(?:(?:payment|deposit|transfer|eft)\\s+(?:of\\s+)?)?";
+const EXPECT = "(?:(?:i|we)(?:\\s*['’]?m|\\s*['’]?re|\\s+am|\\s+are)?\\s+)?(?:(?:still|also)\\s+)*(expecting|expect|awaiting|waiting\\s+(?:for|on)|(?:getting|receiving|(?:(?:i|we)['’]ll|will|should|(?:going|supposed|due)\\s+to|gonna)\\s+(?:get|receive|be\\s+(?:getting|receiving)))(?:\\s+(?:back|paid|(?:my|the|a|an?\\s+other)\\s+money))?)\\s+(?:(?:an?|the|my)\\s+)?(?:(?:payment|deposit|transfer|eft)\\s+(?:of\\s+)?)?";
 const WILL = "(?:will|must|should|is\\s+going\\s+to|are\\s+going\\s+to|has\\s+to|is\\s+supposed\\s+to|to)";
 export const INCOME_COMMANDS = [
   [new RegExp(`^${SENT}invoiced\\s+(.+)$`, 'i'), (ctx, m) => invoiced(ctx, m[1])],

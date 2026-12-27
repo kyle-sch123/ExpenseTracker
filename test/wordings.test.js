@@ -39,7 +39,8 @@ test('an expense that says who pays it back is a new expense, and not a change t
 });
 
 test('a question with an amount in it saves nothing', async () => {
-  await talk(['can we afford a holiday for 15000', DIDNT_GET], ['should we buy a tv for 6000', DIDNT_GET]);
+  const unknown = "I can't tell yet, because I don't know what comes in"; // see plans.test.js for when I do
+  await talk(['can we afford a holiday for 15000', unknown], ['should we buy a tv for 6000', unknown], ['did the plumber charge 850', DIDNT_GET]);
   assert.deepEqual(await entries(), []);
   await talk(['can of coke 15', '✅ *Can of Coke*: *R 15.00*']);
 });

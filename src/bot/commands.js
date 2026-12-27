@@ -45,6 +45,7 @@ import { findEachNamed, findNamed, notTheirsNote, showReview } from './entries.j
 import { HELP, HELP_MENU, HELP_TOPIC_MENU, accountLine, clean, entryLines, helpAbout, helpIn, money, plural } from './messages.js';
 import { DAYS_A_WEEK, HABIT_COMMANDS, HABIT_LISTS, NUMBERS } from './habits.js';
 import { itemsOf } from './headings.js';
+import { AFFORD_COMMANDS } from './afford.js';
 import { INCOME_COMMANDS } from './income.js';
 import { EVERYONE, FULL_NAME, PARTNER } from './names.js';
 import { PEOPLE_COMMANDS } from './people.js';
@@ -937,6 +938,7 @@ const COMMANDS = [
   [/^(?:recent|latest|last)(?:\s+(\d{1,2}))?$/i, (ctx, m) => recent(ctx, Number(m[1]) || 5)],
   [/^(?:search|find|soek)\s+(.+)$/i, (ctx, m) => search(ctx, clean(m[1]))],
   [/^compare(?:\s+(.+))?$/i, (ctx, m) => compare(ctx, m[1])],
+  ...AFFORD_COMMANDS,
   [/^(?:left|what'?s left|left to spend|safe to spend|how much (?:can i (?:still )?spend|(?:is )?left|money is left)|can i still spend)\??$/i, ctx => left(ctx)],
   [/^(?:how much|what)(?: money)? (?:do (?:i|we)|have (?:i|we)) (?:still |now |got )*(?:have|got)(?: left| now| in total| altogether)*\??$/i, have],
   [/^(?:(?:what'?s |what is )?(?:my |the )?(?:(?:current|account) )*balance)\??$/i, async ctx => (await showAccounts(ctx)) || left(ctx, { asked: 'balance' })],

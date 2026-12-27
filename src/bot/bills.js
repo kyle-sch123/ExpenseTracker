@@ -18,7 +18,7 @@ import { EACH_MONTH, PAID_IT, onADay, paidOn } from './answers.js';
 import { billName, dueNote, findNamed, knownBill, knownNote, saveBill, saveEntries } from './entries.js';
 import { cardLines, clean, money, plural } from './messages.js';
 import { ON_PAYDAY, PAYDAY, PAY_THEN } from './payday.js';
-import { paysBack } from './people.js';
+import { paysBack, whatIOwe } from './people.js';
 import { extractAmount, extractFrequency, extractPayment, looksLikeQuestion, parseQuickAdd, readBillDay, takeSource } from './quickAdd.js';
 import { askToDelete } from './undo.js';
 
@@ -338,6 +338,24 @@ async function payday(ctx, said) {
   return true;
 }
 
+// "Getting paid on friday", "my salary comes early this month, on the 23rd", "salary 24500 comes on friday"
+const WAGE = '(?:salary|pay|wages?)';
+const PAID_ON = new RegExp(`^(?:(?:(?:i|we)(?:\\s*['’](?:m|re|ll)|\\s+(?:am|are|will|only))*\\s+)?(?:get|getting|be\\s+getting|receive|receiving)\\s+(?:paid|(?:my|our|the)\\s+${WAGE}(?:\\s+(?<got>\\S*\\d\\S*))?)`
+  + `|(?:(?:my|our|the)\\s+)?(?:${WAGE}|pay\\s?day)(?:\\s+(?:of\\s+)?(?<sum>\\S*\\d\\S*))?\\s+(?:is|comes?|(?:is\\s+)?coming|lands?|arrives?|will\\s+(?:be|come|land)))`
+  + '(?:[\\s,]+(?:in|early|late|only|again|this|next(?=\\s+month\\b)|month|time|be|paid|to|me))*[\\s,]+(?:on\\s+)?(?<when>\\p{L}.*|\\d.*)$', 'iu');
+
+/** The next salary comes on another day than usual, or it is one that I don't know yet. */
+async function salaryOn(ctx, { got, sum = got, when }) {
+  if (!isWhen(when, ctx.today) || extractDate(when, ctx.today, { future: true }).date <= ctx.today) return false;
+  if (sum) return newBill(ctx, `salary ${sum} ${when}`, { once: true });
+  const [salary, ...others] = await salariesOf(ctx.user);
+  if (others.length) return ctx.reply(`Which one? Send for example *move ${salary.merchant.toLowerCase()} to ${when}*.`, [{ id: 'cmd:bills', title: 'Show bills' }]);
+  if (salary) return moveBill(ctx, salary, when);
+  await setSession(ctx.user.phone, 'bill', { text: `salary ${when}`, once: true, asks: 'amount', name: 'Salary' });
+  await ctx.reply('💰 How much do you get then? Just the amount is fine, like *24500*, and I expect it.');
+  return true;
+}
+
 /** What they earn now, for the one salary on their list. @returns {Promise<{ bill: Object, before: Object }|null>} null when there is nothing to change */
 export async function salaryIsNow(user, amount) {
   const salaries = await salariesOf(user);
@@ -617,6 +635,10 @@ export async function newBill(ctx, typed, { once = false } = {}) {
     await ctx.reply(question);
     return true;
   };
+  // "Must pay him back on friday": how much that is, stands on the list of who owes whom.
+  const at = said.toLowerCase().indexOf(name.toLowerCase());
+  const owed = !entry && named.type === 'expense' && at >= 0 && await whatIOwe(ctx, name);
+  if (owed) return newBill(ctx, `${owed.person} ${owed.amount} ${said.slice(0, at)}${said.slice(at + name.length).replace(/^\s+back\b/i, '')}`, { once: true });
   if (!entry) return ask('amount', named.type === 'income' ? `How much is your *${name}*? Just the amount is fine, like *2100*.` : `How much is *${name}*? A guess is fine: when you pay, you tell me what it really was.`);
   const { isGuess, date, day } = entry.recurring;
   if (isOnPayday) return ask('day', `I don't know when your payday is. On which day must *${name}* be paid? For example *the 25th*.`);
@@ -702,13 +724,14 @@ export const BILL_COMMANDS = [
   [/^(?:add\s+)?(?:a\s+)?(?:bill|subscription|debit order|recurring)\s*:?\s+(?!at\s)(.+)$/i, (ctx, m) => addBill(ctx, m[1])],
   [/^(?:(?:(?:what|which)(?:'?s|\s+is|\s+are|\s+bills?)?\b.*?|how\s+much\b.*?)\b(?:due|(?:(?:still\s+)?(?:have|need)|left)\s+to\s+pay|must\s+(?:i|we)(?:\s+still)?\s+pay|coming\s+up)|upcoming|due)\b(?:\s+(?:is|are|still|this|next|in|the|coming|for|week|month|today|tomorrow|now|soon|\d+|days))*\??$/i, showBills],
   // "I must pay the plumber 850 on friday" is a plan.
-  [/^(?:(?:i|we)\s+)?(?:still\s+)?(?:must|(?:have|need)\s+to|should)\s+(?:still\s+)?pay\s+(?:for\s+)?(?:the\s+|my\s+)?(.+?)[.!]*$/i, (ctx, m) => newBill(ctx, m[1], { once: true })],
+  [/^(?:(?:i|we)\s+)?(?:still\s+)?(?:must|(?:have|need)\s+to|should)\s+(?:still\s+)?pay\s+(?:(?:for|off)\s+)?(?:the\s+|my\s+)?(.+?)[.!]*$/i, (ctx, m) => newBill(ctx, m[1], { once: true })],
   [/^(?:the\s+|my\s+)?(.+?)\s+(?:(?:is|are|comes|falls)\s+)?due(?:\s+(?:(?:on|by)\s+)?(.+?))?[.!]*$/i, (ctx, m) => stillDue(ctx, m[1], m[2] || '')],
   // "remind me to pay …", "don't forget the …", "reminder: …"
   [/^(?:please\s+|can\s+you\s+|could\s+you\s+)*(?:(?:remind|herinner)\s+(?:me|us|my|ons)|don'?t\s+(?:let\s+me\s+)?forget|remember(?=\s+to\s)|(?:(?:set|add|create|make|new)\s+)?(?:me\s+)?(?:an?\s+|new\s+)?reminder)\b(?!.*\b(?:pays?|gives?|owes?|sends?)\s+(?:me|us)\b)[\s:,-]*(.*?)[.!]*$/i, (ctx, m) => askedToRemind(ctx, m[1])],
   ...PAY_OFF_COMMANDS,
   [PAYDAY, (ctx, m) => payday(ctx, m.groups.day)],
   [PAY_THEN, (ctx, m) => payThen(ctx, m.groups)],
+  [PAID_ON, (ctx, m) => salaryOn(ctx, m.groups)],
   [/^(?:when\s+(?:is|do\s+i\s+get)\s+(?:my\s+)?(?:(?:next\s+)?pay\s?day|(?:next\s+)?salary|paid)|how\s+(?:many\s+days|long)\s+(?:is\s+it\s+)?(?:till?|until)\s+pay\s?day)(?:\s+again)?\??$/i, async ctx => {
     const [salary] = await salariesOf(ctx.user);
     return salary ? billStatus(ctx, salary.merchant) : ctx.reply('💼 I don\'t know that yet. Send *salary 24500 monthly on the 25th*, and I expect it every month.');
