@@ -435,7 +435,7 @@ test('bought on terms, in whatever order it is said', () => {
   assert.deepEqual(parse('laybye school shoes 600 3 months').map(e => [e.merchant, e.amount, e.recurring]), [['School Shoes', 200, plan(3, 600)]]);
   assert.deepEqual(parse('couch 9000 on account, 24 months').map(e => [e.merchant, e.amount, e.recurring]), [['Couch', 375, plan(24, 9000)]]);
   // The deposit is paid now, and is a part of the price.
-  assert.deepEqual(parse('laybuy bicycle 1800 in 6 months, deposit 300').map(e => [e.merchant, e.amount, e.recurring]), [['Bicycle', 250, plan(6, 1500)], ['Bicycle deposit', 300, undefined]]);
+  assert.deepEqual(parse('laybuy bicycle 1800 in 6 months, deposit 300').map(e => [e.merchant, e.amount, e.recurring]), [['Bicycle', 250, { ...plan(6, 1500), date: '2027-01-26' }], ['Bicycle deposit', 300, undefined]]); // the first part comes a month after the deposit
 });
 
 test('a rate of interest is no expense', () => {

@@ -78,6 +78,21 @@ const RULES = [
   rule(`^((?:${TRIP}|from\\b)[^\\d]*\\d+(?:[.,]\\d+)?\\s*km)\\s+(?!(?:for|from|to|via|and|with|at|because|about)\\b)(?=\\p{L}[^\\d]*\\d)`, '$1, '),
   rule(`^((?:${TRIP}|from\\b)[^\\d]*\\d+(?:[.,]\\d+)?\\s*km\\b[^\\d,]*?)\\s+(?=(?:petrol|diesel|fuel|tolls?|parking)\\s+(?:(?:was|cost)\\s+)?${N})`, '$1, '),
   rule(`^(\\D*\\p{L}\\D*${N})\\s+(?=${TRIP}\\s+(?:from|to)\\s[^\\d]+\\d+(?:[.,]\\d+)?\\s*km\\b)`, '$1, '),
+  // "Groceries 850, paid cash, petrol 600", "rent 8500, paid. Gym 450, paid". Behind a list it is about all of them.
+  rule(`(${N}),\\s*(?:(?:i|we|already)\\s+)*paid(?:\\s+(?:(?:by|with|in|on|via)\\s+)?(?:my\\s+)?((?:credit\\s+|debit\\s+)?card|cash|eft|debit|credit))?(?=\\s*(?:$|[,;\\n]|\\.(?:\\s|$)))`, (found, sum, how, at, line) => {
+    const isBehindAll = /\d.*\p{L}/u.test(line.slice(0, at)) && !line.slice(at + found.length).trim();
+    return `${sum}${!how ? '' : isBehindAll ? `, all paid ${how}` : ` ${how}`}`;
+  }),
+  // "Dinner 300 with tip 330", "tv 5000, with delivery 5250": the second is what it came to.
+  rule(`(?<![\\p{L}\\d.,])(${N})[\\s,]+(?:(?:and|but|so)\\s+)?(?:with|incl(?:uding|\\.)?|plus)\\s+(?:the\\s+)?(tip|delivery|shipping|courier|postage|installation|fitting|fees?|service(?:\\s+(?:fee|charge))?)\\s+(?:(?:it\\s+)?(?:is|was|came\\s+to|comes\\s+to|makes|made)\\s+|[=:]\\s*)?(${N})${STOP}`, (found, sum, what, all) => {
+    const more = round2(valueOf(all) - valueOf(sum));
+    return more > 0 && more <= valueOf(sum) / 2 ? `${all} ${what.toLowerCase() === 'tip' ? `incl ${more} tip` : `(incl. ${more} ${what})`}` : found;
+  }),
+  // "Doctor 650 claim from medical aid 500", "doctor 650, claiming 500 from discovery"
+  rule(`(?<![\\p{L}\\d.,])(${N})[\\s,]+(?:(?:and|but|of\\s+which|i\\s+(?:can|will)|i\\s*['’]?(?:m|ll)|we\\s*['’]?(?:re|ll))\\s+)*claim(?:ing|ed)?\\s+(?:back\\s+)?from\\s+([^\\d,;.]{3,30}?)\\s+(${N})${STOP}`, '$1, claim $3 from $2'),
+  rule(`(?<![\\p{L}\\d.,])(${N})[\\s,]+(?:(?:and|but|of\\s+which|i\\s+(?:can|will)|i\\s*['’]?(?:m|ll)|we\\s*['’]?(?:re|ll))\\s+)*claim(?:ing|ed)\\s+(${N})\\s+(?:of\\s+(?:it|that)\\s+)?(?:back\\s+)?from\\s+(?=\\p{L})`, '$1, claim $2 from '),
+  // "Paid a deposit of 1000 for the tv"
+  rule(`\\b(paid|gave|put\\s+down)\\s+(?:an?\\s+|the\\s+)?deposit\\s+of\\s+(${N})\\s+(?=(?:for|on|at)\\s)`, '$1 $2 deposit '),
   // "Tithe 2500 (10%)"
   rule('(\\d)\\s?\\((\\d{1,3}(?:[.,]\\d+)?)\\s?%\\)', '$1 ($2 percent)'),
   // "You bought R50 electricity. Token 1234 5678… Units 21.5"

@@ -32,6 +32,9 @@ const IS_PAY = /\b((?:my|our|monthly|net|nett|the)\s+)pay(?=\s)/gi;
 export const PAYDAY = new RegExp('^(?:(?:(?:my|our|the)\\s+)?(?:pay\\s?day|salary\\s+day)\\s+(?:is|falls|comes)|(?:i|we)(?:\\s*\'m|\\s*\'re|\\s+am|\\s+are|\\s+get)\\s+(?:(?:always|usually)\\s+)?paid(?:\\s+(?:monthly|every\\s+month))?)'
   + '\\s+(?:(?:always|usually|only)\\s+)?(?:(?:on|at|by)\\s+)?(?<day>(?:the\\s+)?(?:\\d{1,2}(?:st|nd|rd|th)|last\\s+day(?:\\s+of\\s+the\\s+month)?|month[\\s-]?end|end\\s+of\\s+(?:the\\s+)?month))(?:\\s+(?:of\\s+)?(?:the|every|each)\\s+month)?$', 'i');
 
+/** "Must pay the couch on payday", "remind me when I get paid": the day of the salary on the list. */
+export const ON_PAYDAY = /(?:^|\s+)(?:(?:on|at|by|around|after|next|my|the|(?<often>every|each)|until|till?)\s+)*(?:pay\s?day|when\s+(?:i|we)\s+(?:get|am|are)\s+paid|when\s+(?:my\s+)?(?:salary|pay|money)\s+(?:comes|is)\s+in)$/i;
+
 /** "Salary 24500 on the 25th": that can be the one that came in, or each of them. */
 export const PAY_THEN = new RegExp(`^(?:(?:my|our|the|net|nett|monthly)\\s+)*(?<name>(?:(?:${[...INCOME].join('|')})\\s+)+)(?:of\\s+)?(?<sum>${SUM})\\s+(?:paid\\s+)?on\\s+(?<day>the\\s+\\d{1,2}(?:st|nd|rd|th))$`, 'i');
 

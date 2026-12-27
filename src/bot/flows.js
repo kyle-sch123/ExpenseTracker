@@ -84,6 +84,10 @@ const AMOUNT_TO_SHARE = /^r?\s?\d[\d\s.,]*\s+(?:and\s+)?(?:(?:i|we)\s+)?(?:split
 const NO_PAYMENT = /^(?:(?:it'?s|its|it\s+is|that'?s|this\s+is|there\s+is|there'?s)\s+)?(?:(?:not|no|isn'?t)\s+(?:a\s+|an\s+|any\s+)?(?:payment|bill|amount|money|cost|price|charge)|nothing\s+to\s+pay|(?:for\s+)?free|(?:just|only)\s+(?:a\s+)?reminder|(?:it\s+)?(?:costs?|is)\s+nothing|r?\s?0+|gratis|mahala|niks)[.!]*$/i;
 const NOT_FOR_MONEY = '👍 No problem, I left it. I can only remind you of things to pay, like *remind me to pay the plumber 850 on friday*.';
 
+// When something must be paid? "No reminder", and for the rest of a price also "that was all".
+const NO_REMINDER = /^(?:no[\s,.]+)?(?:(?:no|without)\s+(?:a\s+)?reminders?(?:\s+(?:needed|necessary|please|thanks|for\s+(?:this|that|it)))?|(?:do\s*n[o']?t|no\s+need\s+to)\s+remind(?:\s+me)?(?:\s+(?:about|of)\s+(?:it|that|this))?)[.!]*$/i;
+const ALL_PAID = /^(?:no[\s,.]+)?(?:(?:(?:it|that)(?:\s*['’]?s|\s+is|\s+was)\s+)?(?:all|everything|(?:all\s+|fully\s+)?paid(?:\s+(?:in\s+full|already|up))?)|nothing(?:\s+(?:more|left|else))?|no\s+more|(?:(?:it|that)(?:\s*['’]?s|\s+is|\s+was)\s+|(?:i|they)\s+(?:got|gave(?:\s+me)?)\s+)?(?:(?:an?|the)\s+)?(?:on\s+)?(?:discount|special|sale|promotion|offer))[.!]*$/i;
+
 const IS_THAT_ONE = /^(?:yes|ja|y|(?:(?:yes|ja)[\s,]+)?(?:please\s+)?(?:change|correct|fix|update|edit)(?:\s+(?:it|that|this))?|(?:that|the\s+same)(?:\s+one)?)[.!]*$/i;
 const IS_ANOTHER = /^(?:(?:it'?s\s+)?(?:an?\s+)?(?:another|new|second|different|other)(?:\s+one)?|(?:add|save|log)(?:\s+(?:it|that|this|both|another))?(?:\s+(?:one|too|as\s+well))?|both)[.!]*$/i;
 
@@ -219,10 +223,16 @@ const STEPS = {
   'bill-day': async (ctx, { id }, text) => moveBill(ctx, await ownRecurring(ctx.user, id), text),
 
   /** What a new bill costs, or when it is due. "8000 every month" answers both. */
-  async bill(ctx, { text: about, once, asks, others }, text) {
+  async bill(ctx, { text: about, once, asks, others, isRest }, text) {
     if (looksLikeQuestion(text)) return false;
     if (asks === 'amount' && NO_PAYMENT.test(text)) { await ctx.reply(NOT_FOR_MONEY); return true; }
     if (asks === 'day') {
+      if (NO_REMINDER.test(text) || (isRest && ALL_PAID.test(text))) { await ctx.reply(CLOSED.bill); return true; }
+      if (isRest && IS_YES.test(text)) { // "is it still to be paid?"
+        await setSession(ctx.user.phone, 'bill', { text: about, once, asks, isRest });
+        await ctx.reply('🔔 On which day? For example *friday*, *the 25th* or *payday*.');
+        return true;
+      }
       if (!isWhen(text, ctx.today)) return false;
       const when = /^\d+$/.test(text) ? `on the ${text}th` : text;
       return others ? [about, ...others].map(one => `must pay ${one} ${when}`).join('\n') : newBill(ctx, `${about} ${when}`, { once });

@@ -9,6 +9,7 @@ import { round2 } from '../utils/money.js';
 import { isWhen } from './bills.js';
 import { isUndo, readDivision } from './corrections.js';
 import { monthlyKind, readRate } from './monthly.js';
+import { readFromSavings, readPartPaid } from './partPaid.js';
 import { PAYDAY } from './payday.js';
 import { ABOUT_A_DEBT, FULL_NAME, I, PAID, PERSON, SUM, THEY, canBeName, people } from './names.js';
 import { extractAmount, isAside, looksLikeQuestion, parseQuickAdd, paymentMethod, readMoney, saysDivision, takeSource, tidyMessage } from './quickAdd.js';
@@ -28,7 +29,7 @@ const only = source => people(source)[0]; // for a whole part
 
 // ── Money between people ─────────────────────────────────────────────────────
 
-const LENT = '(?:lent|lend|loaned|advanced)';
+const LENT = '(?:lent|lend|loaned|advanced)(?:\\s+out)?';
 const STILL = '(?:(?:still|also|now|only|just|nog)\\s+)*';
 const TAIL = '(\\s+.+)?';
 const TO_ME = '(?:me|us|my|ons)';
@@ -41,6 +42,7 @@ const ABOUT = [
   { isDebt: true, isOwed: true, said: only(`(?:(?:i|we|ek|ons)\\s+)?${STILL}(?:owe|skuld)\\s+(?:vir\\s+)?${PERSON}\\s+(.*\\d.*)`), read: m => [m[1], m[2]], say: (who, sum) => `i owe ${who} ${sum}` },
   { theyOwe: true, isDebt: true, said: only(`${I}${LENT}\\s+${SUM}\\s+to\\s+${PERSON}${TAIL}`), read: m => [m[2], `${m[1]}${m[3] || ''}`], say: (who, sum) => `lent ${who} ${sum}` },
   { theyOwe: true, isDebt: true, said: only(`${I}${LENT}\\s+${PERSON}\\s+(.*\\d.*)`), read: m => [m[1], m[2]], say: (who, sum) => `lent ${who} ${sum}` },
+  { theyOwe: true, isDebt: true, said: only(`${THEY}borrowed\\s+(?:from\\s+(?:me|us)\\s+)?${SUM}(?:\\s+(?:from|off)\\s+(?:me|us))?${TAIL}`), read: m => [m[1], `${m[2]}${m[3] || ''}`], say: (who, sum) => `lent ${who} ${sum}` },
   { isDebt: true, said: only(`${I}borrowed\\s+${SUM}\\s+(?:from|off)\\s+${PERSON}${TAIL}`), read: m => [m[2], `${m[1]}${m[3] || ''}`], say: (who, sum) => `borrowed from ${who} ${sum}` },
   { isDebt: true, said: only(`${I}borrowed\\s+from\\s+${PERSON}\\s+(.*\\d.*)`), read: m => [m[1], m[2]], say: (who, sum) => `borrowed from ${who} ${sum}` },
   { isDebt: true, said: only(`${THEY}${LENT}\\s+${TO_ME}\\s+(.*\\d.*)`), read: m => [m[1], m[2]], say: (who, sum) => `${who} lent me ${sum}` },
@@ -72,12 +74,12 @@ const OF_SEVERAL = [
   { isDebt: true, said: only(`${NAMES}\\s+${BOTH}(?:owes?|skuld)\\s+${TO_ME}\\s+(.*\\d.*)`), read: m => [m[1], m[2]], say: (who, sum) => `${who} owes me ${sum}` },
   { said: only(`${NAMES}\\s+${BOTH}${PAID}\\s+(?:back\\s+)?${TO_ME}\\s+(?:back\\s+)?(.*\\d.*)`), read: m => [m[1], m[2]], say: (who, sum) => `${who} paid me ${sum}` },
   { isDebt: true, said: only(`${I}${LENT}\\s+${NAMES}\\s+(\\S*\\d.*)`), read: m => [m[1], m[2]], say: (who, sum) => `lent ${who} ${sum}` },
-  { isDebt: true, said: only(`${I}${LENT}\\s+${SUM}((?:\\s+each)?)\\s+to\\s+(?:each\\s+of\\s+|both\\s+)?${NAMES}((?:\\s+(?:for|each)\\b.*)?)`), read: m => [m[3], `${m[1]}${m[2]}${m[4]}`], say: (who, sum) => `lent ${who} ${sum}` },
+  { isDebt: true, said: only(`${I}${LENT}\\s+${SUM}((?:\\s+each)?)\\s+to\\s+(?:each\\s+of\\s+|both\\s+)?${NAMES}((?:\\s+(?:for|each|till?|until|before|by)\\b.*)?)`), read: m => [m[3], `${m[1]}${m[2]}${m[4]}`], say: (who, sum) => `lent ${who} ${sum}` },
   { isDebt: true, said: only(`(?:i|we)\\s+${STILL}owe\\s+${NAMES}\\s+(\\S*\\d.*)`), read: m => [m[1], m[2]], say: (who, sum) => `i owe ${who} ${sum}` },
-  { isDebt: true, said: only(`(?:i|we)\\s+${STILL}owe\\s+${SUM}((?:\\s+each)?)\\s+to\\s+(?:each\\s+of\\s+|both\\s+)?${NAMES}((?:\\s+(?:for|each)\\b.*)?)`), read: m => [m[3], `${m[1]}${m[2]}${m[4]}`], say: (who, sum) => `i owe ${who} ${sum}` },
-  { isDebt: true, said: only(`${I}borrowed\\s+${SUM}((?:\\s+each)?)\\s+from\\s+(?:each\\s+of\\s+|both\\s+)?${NAMES}((?:\\s+(?:for|each)\\b.*)?)`), read: m => [m[3], `${m[1]}${m[2]}${m[4]}`], say: (who, sum) => `borrowed from ${who} ${sum}` },
-  { said: only(`${I}(?:got|received)\\s+${SUM}((?:\\s+each)?)(?:\\s+back)?\\s+from\\s+(?:each\\s+of\\s+|both\\s+)?${NAMES}((?:\\s+(?:for|each)\\b.*)?)`), read: m => [m[3], `${m[1]}${m[2]}${m[4]}`], say: (who, sum) => `${who} paid me ${sum}` },
-  { said: only(`${I}${PAID}\\s+(?:back\\s+)?${SUM}((?:\\s+each)?)(?:\\s+back)?\\s+to\\s+(?:each\\s+of\\s+|both\\s+)?${NAMES}((?:\\s+(?:for|each)\\b.*)?)`), read: m => [m[3], `${m[1]}${m[2]}${m[4]}`], say: (who, sum, text) => `${verbIn(text)} ${who} ${sum}` },
+  { isDebt: true, said: only(`(?:i|we)\\s+${STILL}owe\\s+${SUM}((?:\\s+each)?)\\s+to\\s+(?:each\\s+of\\s+|both\\s+)?${NAMES}((?:\\s+(?:for|each|till?|until|before|by)\\b.*)?)`), read: m => [m[3], `${m[1]}${m[2]}${m[4]}`], say: (who, sum) => `i owe ${who} ${sum}` },
+  { isDebt: true, said: only(`${I}borrowed\\s+${SUM}((?:\\s+each)?)\\s+from\\s+(?:each\\s+of\\s+|both\\s+)?${NAMES}((?:\\s+(?:for|each|till?|until|before|by)\\b.*)?)`), read: m => [m[3], `${m[1]}${m[2]}${m[4]}`], say: (who, sum) => `borrowed from ${who} ${sum}` },
+  { said: only(`${I}(?:got|received)\\s+${SUM}((?:\\s+each)?)(?:\\s+back)?\\s+from\\s+(?:each\\s+of\\s+|both\\s+)?${NAMES}((?:\\s+(?:for|each|till?|until|before|by)\\b.*)?)`), read: m => [m[3], `${m[1]}${m[2]}${m[4]}`], say: (who, sum) => `${who} paid me ${sum}` },
+  { said: only(`${I}${PAID}\\s+(?:back\\s+)?${SUM}((?:\\s+each)?)(?:\\s+back)?\\s+to\\s+(?:each\\s+of\\s+|both\\s+)?${NAMES}((?:\\s+(?:for|each|till?|until|before|by)\\b.*)?)`), read: m => [m[3], `${m[1]}${m[2]}${m[4]}`], say: (who, sum, text) => `${verbIn(text)} ${who} ${sum}` },
   { said: only(`${I}${PAID}\\s+(?:back\\s+)?(?:both\\s+)?${NAMES}\\s+(\\S*\\d.*)`), read: m => [m[1], m[2]], say: (who, sum, text) => `${verbIn(text)} ${who} ${sum}` },
   // "Sam and Lerato paid", "settled with Sam and Lerato": all that is open with them.
   { isAll: true, said: only(`${NAMES}\\s+${BOTH}(?:paid|settled)(?:\\s+(?:me|us|up|back))*`), read: m => [m[1]], say: who => `${who} paid` },
@@ -384,6 +386,50 @@ function withLimits(said, ctx) {
   return [...apart.map(({ text }) => ({ kind: 'plain', text })), { kind: 'said', text: `limits${isWeekly ? ' a week' : ''}? ${limits.map(({ rate }, i) => `${rate.what} ${sums[i]}`).join('; ')}` }];
 }
 
+const HAS_PARTS = /\d.*\b(?:paid|payed|deposit|down|half|rest|balance|remainder|remaining|owe|owing|outstanding|still|so\s+far|up\s?front|advance|savings|fund)\b|\b(?:paid|gave|put)\b.*\d.*\d|\bhalf\b.*\d/i;
+/** "School trip 1500, paid 750 so far", also with other things around it. Null when nothing in it is said like that. */
+async function partsOfPrice(said, ctx, look) {
+  if (!HAS_PARTS.test(said) || IS_ONE.test(said)) return null;
+  const whole = await partOfPrice(said, ctx, look);
+  const pieces = whole ? [] : cutUp(said);
+  if (pieces.length < 2 || pieces.length > 12) return whole;
+  for (let from = 0; from < pieces.length; from++) {
+    for (let to = Math.min(pieces.length, from + 4); to > from; to--) {
+      const clauses = await partOfPrice(joined(pieces.slice(from, to)), ctx, look);
+      if (!clauses) continue;
+      const others = [];
+      for (const text of [joined(pieces.slice(0, from)), joined(pieces.slice(to))]) others.push(text ? await readClauses(text, ctx, look) || [await readPart(text, ctx, look)].flatMap(one => one.parts || [one]) : []);
+      return others.flat().every(c => c.kind) ? [...others[0], ...clauses, ...others[1]] : null;
+    }
+  }
+  return null;
+}
+
+/** What was paid of the price of one thing, and what still has to be. Null when it says something else. */
+async function partOfPrice(said, ctx, look) {
+  const buys = (text, amount) => { const [entry, ...more] = parseQuickAdd(text, ctx) || []; return entry?.type === 'expense' && entry.merchant && !entry.recurring && !more.length && (!amount || entry.amount === amount); };
+  const plain = text => ({ kind: 'plain', text, isOurs: true });
+
+  // "Microwave 1200, taking 200 from savings": all of it is spent, and some of it was moved first.
+  const saving = readFromSavings(said);
+  if (saving && buys(saving.bought)) {
+    if (await look.isGoal(saving.from)) return [plain(saving.bought), { kind: 'said', text: `took ${saving.sum} from ${saving.from}` }];
+    if (ctx.accounts.some(a => a.kind === 'savings')) return [plain(saving.bought), { kind: 'said', text: `moved ${saving.sum} from ${saving.from}` }];
+    return [plain(`${saving.bought} (${saving.sum} from ${saving.from})`)];
+  }
+
+  const part = readPartPaid(said, ctx.today);
+  if (!part) return null;
+  const { what, where, how, paid, total, rest, sum, when, over, isSure } = part;
+  const words = (...list) => list.filter(Boolean).join(' ');
+  if (rest && !over && await look.isBill(what)) return [{ kind: 'said', text: words('paid', paid, 'of the', what, how), isOurs: true }];
+  const bought = words(what, paid, where, how, rest && `(${where ? `${what}, ` : ''}${paid} of ${total})`);
+  if (!buys(bought, readMoney(paid)?.amount)) return null;
+  if (!rest) return [plain(bought)];
+  if (over) return [plain(words(what, total, 'over', `${over},`, 'deposit', paid, how))];
+  return [plain(bought), { kind: 'said', isAfter: true, text: when ? `must pay ${what} ${sum} once ${when}` : `${isSure ? 'rest' : 'discount'}? ${sum} of ${what}` }];
+}
+
 /** Reads piece after piece, each with what came before it. */
 class Reader {
   clauses = [];
@@ -434,7 +480,7 @@ class Reader {
 export async function readClauses(input, ctx, look) {
   const said = tidyMessage(input);
   if (FROM_BANK.test(said) || readDivision(said, ctx) || saysDivision(said, ctx)) return null;
-  const apart = (said.includes('\n') && await lineByLine(said, ctx, look)) || withLimits(said, ctx);
+  const apart = (said.includes('\n') && await lineByLine(said, ctx, look)) || withLimits(said, ctx) || await partsOfPrice(said, ctx, look);
   if (apart) return apart;
   if (!(HAS_CUE.test(said) || DAYS_OF_BILLS.test(said)) || IS_ONE.test(said)) return null;
   const text = splitBehind(said);

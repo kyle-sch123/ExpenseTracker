@@ -10,14 +10,14 @@ import { cut, listOf } from '../utils/text.js';
 import { setSession } from '../services/conversationState.js';
 import { accountKind } from '../services/accounts.js';
 import {
-  dueBetween, findRecurring, isBillFor, isOnce, listRecurring, monthlyCost, paymentsSince, rhythm, skipRecurring, toPay, updateRecurring,
+  dueBetween, findRecurring, isBillFor, isOnce, listRecurring, monthlyCost, paymentsSince, rhythm, shiftDue, skipRecurring, toPay, updateRecurring,
 } from '../services/recurring.js';
 import { MOST_IN_BUTTON, billLine, cardsToPay, reminded } from '../services/reminders.js';
 import { PAY_OFF_COMMANDS, paysCard } from './accounts.js';
 import { EACH_MONTH, PAID_IT, onADay, paidOn } from './answers.js';
 import { billName, dueNote, findNamed, knownBill, knownNote, saveBill, saveEntries } from './entries.js';
 import { cardLines, clean, money, plural } from './messages.js';
-import { PAYDAY, PAY_THEN } from './payday.js';
+import { ON_PAYDAY, PAYDAY, PAY_THEN } from './payday.js';
 import { paysBack } from './people.js';
 import { extractAmount, extractFrequency, extractPayment, looksLikeQuestion, parseQuickAdd, readBillDay, takeSource } from './quickAdd.js';
 import { askToDelete } from './undo.js';
@@ -474,8 +474,9 @@ function dayOf(text, today, bill) {
  * Another due date: "the 25th", "month end", "friday".
  * @returns {Promise<boolean>} false when the text is no day
  */
-export async function moveBill(ctx, before, text) {
+export async function moveBill(ctx, before, typed) {
   const { user, today } = ctx;
+  const text = await withPayday(ctx, typed);
   const { nextDue, day } = dayOf(text, today, before);
   if (!nextDue) return false;
   const bill = await updateRecurring(user, before.id, { nextDue, ...(day && { anchorDay: day }) });
@@ -493,7 +494,7 @@ const DUE_THEN = /^(?:(?:and|but|it|they|that|those|these|all|both|each|is|are|(
  */
 export async function dueThen(ctx, note, text) {
   const ids = note.kind === 'bills' ? note.bills.map(b => b.id) : note.kind === 'several' && !note.ids?.length ? note.list.filter(one => one.kind === 'bills').flatMap(one => one.bills.map(b => b.id)) : [];
-  const when = text.replace(DUE_THEN, '');
+  const when = await withPayday(ctx, text.replace(DUE_THEN, ''));
   if (!ids.length || extractAmount(when)?.rest === '' || !isWhen(when, ctx.today)) return false;
   const bills = (await listRecurring(ctx.user)).filter(b => ids.includes(b.id));
   if (!bills.length) return false; // deleted since
@@ -567,8 +568,18 @@ async function autoBill(ctx, name) {
 
 // ── Reminders ────────────────────────────────────────────────────────────────
 
-/** Whether a text only says when: "friday", "every month on the 1st". */
-export const isWhen = (text, today) => !extractDate(text, today, { future: true }).rest || extractFrequency(text)?.rest === '' || Boolean(readBillDay(text));
+/** Whether a text only says when: "friday", "every month on the 1st", "on payday". */
+export const isWhen = (text, today) => !extractDate(text, today, { future: true }).rest || extractFrequency(text)?.rest === '' || Boolean(readBillDay(text)) || text.match(ON_PAYDAY)?.index === 0;
+
+/** "The couch 3000 on payday" with the day of the salary on the list. As it was when that is not known. */
+async function withPayday(ctx, text) {
+  const said = text.match(ON_PAYDAY);
+  const [salary] = said ? await salariesOf(ctx.user) : [];
+  if (!salary) return text;
+  let due = toYmd(salary.nextDue);
+  while (due <= ctx.today) due = shiftDue(salary, due);
+  return `${text.slice(0, said.index)} ${said.groups.often && salary.frequency === 'monthly' ? `monthly on the ${nth(salary.anchorDay)}` : `on ${formatDay(due)}`}`.trim();
+}
 
 export const whenDue = names => `When must ${listOf(names.map(name => `*${name}*`))} be paid? For example *friday*, *3 january* or *every month on the 1st*.`;
 
@@ -577,8 +588,10 @@ export const whenDue = names => `When must ${listOf(names.map(name => `*${name}*
  * @param {{ once?: boolean }} [options] - once: a day without a rhythm means a single payment
  * @returns {Promise<boolean>} false when it names nothing to pay
  */
-export async function newBill(ctx, text, { once = false } = {}) {
+export async function newBill(ctx, typed, { once = false } = {}) {
   const { user, today, custom } = ctx;
+  const dated = await withPayday(ctx, typed);
+  const [text, isOnPayday] = [dated.replace(ON_PAYDAY, ''), ON_PAYDAY.test(dated)];
   // "Tomorrow at 10" is a time, and not ten rand. A "credit card payment" is for the card.
   const said = text.replace(/\b(credit\s?card)\s+(?:(?:re)?payment|bill|statement)\b/i, '$1').replace(/\s+at\s+\d{1,2}(?:[:h.]\d{2})?(?:\s?(?:am|pm|o'?clock))?(?=\s|$)/i, ' ').trim();
   const read = words => {
@@ -600,17 +613,32 @@ export async function newBill(ctx, text, { once = false } = {}) {
   }
 
   const ask = async (asks, question) => {
-    await setSession(user.phone, 'bill', { text: said, once, asks, name });
+    await setSession(user.phone, 'bill', { text: once && isOnPayday ? `${said} once` : said, once, asks, name });
     await ctx.reply(question);
     return true;
   };
   if (!entry) return ask('amount', named.type === 'income' ? `How much is your *${name}*? Just the amount is fine, like *2100*.` : `How much is *${name}*? A guess is fine: when you pay, you tell me what it really was.`);
   const { isGuess, date, day } = entry.recurring;
+  if (isOnPayday) return ask('day', `I don't know when your payday is. On which day must *${name}* be paid? For example *the 25th*.`);
   if (once && isGuess && !date && !day) return ask('day', whenDue([name]));
 
   const { bill, note, buttons } = await saveBill(ctx, entry);
   await ctx.done('bills', { bills: [{ id: bill.id, before: bill.earlier }] });
   await ctx.reply(note, buttons);
+  return true;
+}
+
+/**
+ * What is left of a price, see partPaid.js: when must that be paid?
+ * @param {{ isSure: boolean }} options - isSure: false when it may have been a discount
+ */
+async function askRest(ctx, sum, what, { isSure }) {
+  const { amount, currency } = extractAmount(sum);
+  const rest = formatMoney(amount, currency || ctx.user.currency);
+  await setSession(ctx.user.phone, 'bill', { text: `${what} ${sum} once`, once: true, asks: 'day', name: what, isRest: true });
+  const then = { id: cut(`cmd:must pay ${what} ${sum} once month end`, 256), title: '📅 At month end' };
+  await (isSure ? ctx.reply(`🔔 When must the other *${rest}* be paid? For example *friday*, *the 25th* or *payday*.`, [then, { id: 'never-mind', title: '🔕 No reminder' }])
+    : ctx.reply(`🤔 Is the other *${rest}* still to be paid? Then tell me when, like *friday*, *the 25th* or *payday*.`, [{ id: 'never-mind', title: '✅ That was all' }, then]));
   return true;
 }
 
@@ -665,6 +693,7 @@ const BOUNCED = new RegExp(`^${A_BILL}\\s+(?:did${NOT}\\s+(?:go|come)\\s+(?:off|
 
 export const BILL_COMMANDS = [
   [/^bills:\s+(.*\d.*)$/i, (ctx, m) => paidOrMonthly(ctx, m[1])],
+  [/^(rest|discount)\? (\S+) of (.+)$/i, (ctx, m) => askRest(ctx, m[2], m[3], { isSure: m[1] === 'rest' })],
   [/^(?:what(?:'?s|\s+is|\s+are)?|which(?:\s+\p{L}+){0,2}|how\s+much)\b[^\d?]{0,30}?\b(?:com(?:es?|ing)|go(?:es|ing)?)\s+(?:off|out)(?:\s+(?:of\s+)?my\s+(?:account|bank))?(?:\s+(.+?))?\??$/iu, (ctx, m) => comingOff(ctx, m[1])],
   [/^(?:how\s+much|what)\s+(?:are|is|do)\s+(?:all\s+)?(?:my|our|the)\s+(debit\s+orders?|debietorders?|subscriptions?|subs|bills|recurring\s+payments)(?:\s+(?:cost(?:ing)?|come\s+to|add\s+up\s+to|in\s+total|altogether|together|me|us|a\s+month|per\s+month|monthly|each\s+month|every\s+month))*\??$/i, (ctx, m) => costPerMonth(ctx, m[1])],
   [/^(?:total|sum)\s+(?:of\s+)?(?:all\s+)?(?:my\s+|our\s+)?(debit\s+orders?|subscriptions?|subs|bills)(?:\s+(?:a|per)\s+month)?\??$/i, (ctx, m) => costPerMonth(ctx, m[1])],

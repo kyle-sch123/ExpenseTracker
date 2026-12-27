@@ -11,11 +11,12 @@ const NO_SURNAME = [
   'the|an?|his|her|their|my|our|back|for|from|to|on|off|of|in|via|by|with|at|and|or|but|cash|money|eft|card|today|yesterday|tonight|this|that|what|it|me|us|him|them|i|we|debts?|loans?|shares?|payment',
   'owes?|owed|pays?|paid|repaid|gives?|gave|sen[dt]s?|brought|bought|got|covered|treated|returned|refunded|reimbursed|transferred|settled|e-?wallet\\w*|len[dt]|loaned|borrowed|took|fetched|ordered|splits?|shared',
   "too|as|will|won't|wont|can't|cant|cannot|does|doesn't|doesnt|did|didn't|didnt|hasn't|hasnt|isn't|isnt|refuses|must|should|vir|en|skuld|het|betaal|terug|nog|nou",
-  '(?:mon|tues|wednes|thurs|fri|satur|sun)day',
+  '(?:mon|tues|wednes|thurs|fri|satur|sun)day|till?|until+|tot|before|after|since|when|next|last|pay\\s?day|month(?:[\\s-]?end)?',
 ].join('|');
 const NAME = "\\p{L}(?:[\\p{L}'-]*\\p{L})?";
-/** "Sam", "Sam Jones", "Jan van der Merwe", "Mom's friend". */
-export const FULL_NAME = `${NAME}(?:\\s(?!(?:${NO_SURNAME})(?![\\p{L}'-]))(?:(?:janse|van|von|den|der|de|du|le|la|di|da)\\s)*${NAME})?`;
+const TITLE = 'mrs|mr|ms|miss|dr|prof|adv|rev|pastor|aunt(?:y|ie)?|uncle|tannie|oom|ouma|oupa|gogo|bra|sis';
+/** "Sam", "Sam Jones", "Jan van der Merwe", "Mom's friend", "neighbour Mrs Pillay". */
+export const FULL_NAME = `${NAME}(?:\\s(?!(?:${NO_SURNAME})(?![\\p{L}'-]))(?:(?:janse|van|von|den|der|de|du|le|la|di|da|(?:${TITLE})\\.?)\\s)*${NAME})?`;
 export const PERSON = `((?:my|the|our)\\s+${FULL_NAME}|${FULL_NAME})`;
 
 const NO_PERSON = new RegExp(`^(?:${[

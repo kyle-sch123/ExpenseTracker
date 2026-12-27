@@ -203,7 +203,7 @@ function askTogether(parts) {
 }
 
 /** "Bills: rent 8500; gym 450" is what aboutMe.js made of their words. */
-const inTheirWords = said => said.replace(/^limits a week\?\s+/, 'weekly: ').replace(/^(?:per month\?|limits\?|bills:)\s+/, 'monthly: ').replace(/;\s/g, ', ');
+const inTheirWords = said => said.replace(/^limits a week\?\s+/, 'weekly: ').replace(/^(?:rest|discount)\? (\S+) of (.+)$/, 'must pay $2 $1').replace(/^(?:per month\?|limits\?|bills:)\s+/, 'monthly: ').replace(/;\s/g, ', ');
 
 /** One question can be open at a time. The others have to wait, or are answered with a whole sentence. */
 function oneQuestion(parts) {
@@ -303,7 +303,7 @@ export async function severalThings(ctx, text, { source = 'text' } = {}) {
         continue;
       }
       // What is in an account now, how much of a budget is used, or what they want to know: all of it after what was said before it.
-      if (['holds', 'ask'].includes(clause.kind) || IS_BUDGET.test(clause.text)) await savePlain();
+      if (['holds', 'ask'].includes(clause.kind) || clause.isAfter || IS_BUDGET.test(clause.text)) await savePlain();
       const done = await run(ctx, { said: clause.text, last: clause.kind === 'undo' ? ctx.last : null, isLookUp: clause.kind === 'ask' }, own => act(own, clause, source));
       if (done.isRead) parts.push({ at, ...done });
       else if (parseQuickAdd(clause.text, ctx)?.every(e => e.merchant && !e.isOdd)) plain.push({ ...clause, at });

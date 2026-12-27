@@ -281,6 +281,8 @@ export async function answerLender(ctx, { text }, who) {
 }
 
 const IS_LOAN = /^(?:\S+ )?loan\b/i;
+// "Till payday", "until the 25th": when it comes back, and not what it was for
+const ONLY_WHEN = /^(?:until+|till?|tot|before|by|after|next|end)\s/i;
 
 /** "Paid 500 on my loan", when the only loan I know of is money they owe somebody. "My car loan" has to be called that. */
 async function paidLoan(ctx, text, kind = '') {
@@ -347,7 +349,7 @@ async function settle(ctx, person, words = '', direction = 0, { bySum = true, qu
   const mayStop = bill && !left && (ticked?.bill || bill).active;
   // "I owe Kim 100 for lunch" was noted, and is no expense by itself.
   const [bought, ...rest] = new Set(theyPaid || over ? [] : mine.entries.map(e => (e.receiptId ? '' : thingIn(e.note))));
-  const isBought = bought && !rest.length && !IS_LOAN.test(bought);
+  const isBought = bought && !rest.length && !IS_LOAN.test(bought) && !ONLY_WHEN.test(bought);
   const about = more?.state === 'asked' ? 'What you noted yourself is settled' : `All settled with ${who}`;
   const buttons = [
     // A medical aid often pays only a part.
@@ -579,6 +581,22 @@ async function iPaid(ctx, person, words = '') {
   return saveEntries(ctx, [entry], { note: `You owed ${inSentence(person)} nothing on my list, so it counts as spent.` });
 }
 
+/** "Paid back 50", without a name: to whoever they owe, or by whoever owes them. */
+async function paidSomeoneBack(ctx, words) {
+  const said = readSum(ctx, words);
+  if (!said.amount || said.note) return false;
+  const [open, atHome] = await Promise.all([openDebts(ctx.user), owedAtHome(ctx.user)]);
+  const mine = [...open.filter(p => p.amount < 0), ...atHome.filter(p => !open.some(other => other.housemate === p.userId && other.amount < 0))];
+  const able = mine.length === 1 ? mine : mine.filter(p => said.amount <= Math.abs(p.amount));
+  if (able.length) return able.length === 1 ? iPaid(ctx, able[0].person, `back ${words}`) : askWho({ ...ctx, said: `paid them back ${words}` }, 'them', able);
+  const theirs = open.filter(p => p.amount >= said.amount).slice(0, 3);
+  if (!theirs.length || mine.length) return false;
+  const [sum, isOne] = [formatMoney(said.amount, said.currency || ctx.user.currency), theirs.length === 1];
+  return ctx.refuse(isOne ? `🤔 Did ${theirs[0].person} pay you *${sum}* back?` : `🤔 Who paid you *${sum}* back?`,
+    [...theirs.map(p => ({ id: cut(`cmd:${p.person} paid me back ${words}`, 256), title: isOne ? '✅ Yes' : cut(p.person, 20).trim(), isYes: isOne })),
+      ...(theirs.length < 3 ? [{ id: 'never-mind', title: isOne ? 'No' : 'Nobody', isNo: true }] : [])]);
+}
+
 /** "Got 200 from Sam", "got my money back from Sam". A shop or an employer is not on the list, so that is money received. */
 const gotFrom = (ctx, person, words = '') => changedHands(ctx, person, words.replace(/^(?:(?:back|my|the|an?|paid)\s+)+|\s+(?:back|terug)$/gi, ''), 1);
 
@@ -780,7 +798,7 @@ export async function askAboutPerson(ctx, text, entry) {
 
 // ── The list ─────────────────────────────────────────────────────────────────
 
-const LENT = '(?:lent|lend|loaned|borrowed\\s+out|advanced)';
+const LENT = '(?:(?:lent|lend|loaned|advanced)(?:\\s+out)?|borrowed\\s+out)';
 const MONEY = '(?:(?:some|a\\s+bit\\s+of|the)\\s+)?(?:money|cash)\\s+';
 const LET_GO = '(?:please\\s+)?(?:write|wrote|written|writing)\\s+off|forgive|forgave|waive|let\\s+go\\s+of|skryf\\s+af';
 const DECLINED = '(?:declined|rejected|refused|denied|turned\\s+down)';
@@ -805,7 +823,7 @@ export const PEOPLE_COMMANDS = [
   people(`${I}(?:gave|give|sent)\\s+${PERSON}\\s+(.*\\d.*?)\\s+(?:as\\s+a\\s+loan|on\\s+loan|to\\s+borrow)`, (ctx, m) => debt(ctx, m[1], m[2], { sign: 1, moves: true })),
   people(`(?:an?\\s+)?loan\\s+(?:of\\s+${SUM}\\s+)?to\\s+${PERSON}${TAIL}`, (ctx, m) => debt(ctx, m[2], `${m[1] || ''} ${m[3] || ''}`, { sign: 1, moves: true })),
   people(`${THEY}(?:lent|lend|loaned|borrowed|leen|geleen)\\s+(?:me|us|my)\\s+(.*\\d.*)`, (ctx, m) => debt(ctx, m[1], m[2], { sign: -1, moves: true })),
-  people(`${THEY}borrowed\\s+(.*\\d.*?)(?:\\s+(?:from|off)\\s+(?:me|us))?(?:\\s+(for\\s.+))?`, (ctx, m) => debt(ctx, m[1], `${m[2]} ${m[3] || ''}`, { sign: 1, moves: true })),
+  people(`${THEY}borrowed\\s+(?:(?:from|off)\\s+(?:me|us)\\s+)?(.*\\d.*?)(?:\\s+(?:from|off)\\s+(?:me|us)(\\s.+)?)?`, (ctx, m) => debt(ctx, m[1], `${m[2]}${m[3] || ''}`, { sign: 1, moves: true })),
   people(`${I}borrowed\\s+(?:${MONEY})?from\\s+${PERSON}\\s+(.*\\d.*)`, (ctx, m) => debt(ctx, m[1], m[2], { sign: -1, moves: true })),
   people(`${I}borrowed\\s+${SUM}\\s+(?:from|off)\\s+${PERSON}${TAIL}`, (ctx, m) => debt(ctx, m[2], `${m[1]} ${m[3] || ''}`, { sign: -1, moves: true })),
   people(`${I}borrowed\\s+${PERSON}\\s+(.*\\d.*)`, (ctx, m) => askWhoLent(ctx, m[1], m[2])),
@@ -851,10 +869,12 @@ export const PEOPLE_COMMANDS = [
   people(`${THEY}(?:bought|fetched|ordered|covered|sponsored)\\s+(.*\\d.*)`, (ctx, m) => boughtFor(ctx, m[1], m[2])),
   people(`${THEY}got\\s+(.*\\d.*)`, async (ctx, m) => (await isKnown(ctx.user, m[1]) ? boughtFor(ctx, m[1], m[2]) : false)),
   people(`${THEY}paid\\s+for\\s+(.*\\d.*)`, (ctx, m) => paidForMe(ctx, m[1], m[2])),
-  people(`(.*\\d\\S*)[\\s,]+(?:(?:was|is)\\s+)?(?:paid|bought|covered|sponsored)\\s+(?:for\\s+)?by\\s+${PERSON}`, (ctx, m) => boughtFor(ctx, m[2], m[1])),
-  people(`(.*\\d\\S*)[\\s,]+(?:but\\s+)?${THEY}(?:paid(?:\\s+(?:it|that|for\\s+(?:it|that|this|me|us)))?|bought(?:\\s+(?:it|that))?|covered(?:\\s+(?:it|that|me|us))?|treated(?:\\s+(?:me|us))?)`, (ctx, m) => boughtFor(ctx, m[2], m[1])),
+  people(`(.*\\d[^\\s,]*)[\\s,]+(?:(?:was|is)\\s+)?(?:paid|bought|covered|sponsored)\\s+(?:for\\s+)?by\\s+${PERSON}`, (ctx, m) => boughtFor(ctx, m[2], m[1])),
+  people(`(.*\\d[^\\s,]*)[\\s,]+(?:but\\s+)?${THEY}(?:paid(?:\\s+(?:it|that|for\\s+(?:it|that|this|me|us)))?|bought(?:\\s+(?:it|that))?|covered(?:\\s+(?:it|that|me|us))?|treated(?:\\s+(?:me|us))?)`, (ctx, m) => boughtFor(ctx, m[2], m[1])),
 
   // Paid back.
+  people(`${I}(?:(?:paid|gave|sent)\\s+(?:back\\s+${SUM}|${SUM}\\s+back)|repaid\\s+${SUM})((?:\\s+(?:cash|eft|card|now|already|today|yesterday|this\\s+morning|(?:last|on)\\s+\\S+day))*)`, (ctx, m) => paidSomeoneBack(ctx, `${m[1] || m[2] || m[3]}${m[4]}`)),
+  people(`(?:(?:(?:ek|ons)\\s+)?het\\s+)?${SUM}\\s+terug\\s*betaal`, (ctx, m) => paidSomeoneBack(ctx, m[1])),
   people(`${I}${PAID}\\s+(?:back\\s+)?(?:the\\s+)?${SUM}(?:\\s+back)?\\s+(?:to|vir|aan)\\s+${PERSON}${TAIL}`, (ctx, m) => iPaid(ctx, m[2], `${m[1]} ${m[3] || ''}`)),
   people(`(?:(?:i|we)\\s+)?(?:(?:did|made|sent|done)\\s+)?(?:an?\\s+)?(?:eft|e-?wallet|payment|transfer|payshap|cash\\s?send|instant\\s+payment)\\s+(?:of\\s+${SUM}\\s+)?to\\s+${PERSON}${TAIL}`, (ctx, m) => (/\d/.test(`${m[1]}${m[3]}`) ? iPaid(ctx, m[2], `${m[1] || ''} ${m[3] || ''}`) : false)),
   people(`${THEY}(?:${PAID}|refunded|reimbursed)${TAIL}`, (ctx, m) => theyPaid(ctx, m[1], m[2])),

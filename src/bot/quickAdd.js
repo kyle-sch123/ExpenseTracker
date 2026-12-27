@@ -1474,13 +1474,14 @@ function severalDays(segment) {
   return m ? m.slice(2).filter(Boolean).map(day => segment.replace(m[0], `${m[1]}${day}`)) : [segment];
 }
 
-/** "bicycle 1800 on lay-by over 6 months, deposit 300": the deposit is paid now, and what is left of the price in parts. */
-function payDeposit(entries) {
+/** "bicycle 1800 on lay-by over 6 months, deposit 300": the deposit is paid now, and what is left of the price in parts, from the next month on. */
+function payDeposit(entries, today) {
   const [plan, deposit] = entries;
   const { total, remaining } = plan?.recurring || {};
   if (entries.length !== 2 || !total || !remaining || deposit.recurring || deposit.type !== 'expense' || !/^deposit$/i.test(deposit.merchant || '') || deposit.amount >= total) return;
   plan.recurring.total = round2(total - deposit.amount);
   plan.amount = round2(plan.recurring.total / remaining);
+  if (!plan.recurring.date) plan.recurring.date = plan.recurring.frequency === 'weekly' ? addDays(deposit.date || today, 7) : addMonths(deposit.date || today, 1);
   Object.assign(deposit, { merchant: `${plan.merchant} deposit`, category: plan.category });
 }
 
@@ -1813,7 +1814,7 @@ function readSection({ heading, kind, lines: below, total: said }, { allPrivate,
     entries.push(...folded);
   }
   if (!entries.length) return null;
-  payDeposit(entries);
+  payDeposit(entries, today);
   // "bread 20, milk 35, discount 10": money off the rest of the list.
   for (const [i, e] of entries.entries()) if (i && e.type === 'expense' && e.amount > 0 && /^(?:discount|off|korting)$/i.test(e.merchant || '')) Object.assign(e, { amount: -e.amount, category: entries[i - 1].category });
 

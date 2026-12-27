@@ -354,3 +354,38 @@ test('"share it" shows a private expense to the household again, or splits it', 
   await talk(['lunch 120'], ['share it', 'Who are you splitting Lunch with?'], ['sam', 'Sam owes you *R 60.00*'], ['share it with kim', 'Kim owes you *R 60.00*']);
   assert.deepEqual(await open(), { Kim: 60 });
 });
+
+test('until when it was lent is a note, and no part of the name', async () => {
+  const owed = async () => (await app.prisma.debt.findMany({ orderBy: { createdAt: 'asc' } })).map(d => [d.person, d.amount, d.note]);
+  for (const [text, ...expected] of [
+    ['lent 300 to thabo till friday', ['Thabo', 300, 'till friday']],
+    ['borrowed out 200 to sam', ['Sam', 200, null]],
+    ['lent my neighbour Mrs Pillay 200', ['My neighbour Mrs Pillay', 200, null]],
+    ['thabo borrowed 200 from me till payday', ['Thabo', 200, 'till payday']],
+  ]) {
+    await app.reset();
+    user = await app.user({ name: 'Kim Botha' });
+    const [answer] = await app.say(user, text);
+    assert.match(answer.text, /owes you/, text);
+    assert.deepEqual(await owed(), expected, text);
+  }
+});
+
+test('"paid back 50" goes to whom they owe, and otherwise it asks who paid', async () => {
+  await talk(['i owe sam 200'], ['paid back 50', 'Still open with Sam: R 150.00']);
+  assert.deepEqual(await open(), { Sam: -150 });
+  await app.reset();
+  user = await app.user({ name: 'Thabo Nkosi' });
+  await talk(['lent sam 200'], ['paid back 50', 'Did Sam pay you *R 50.00* back?'], ['yes', 'Still open with Sam: R 150.00']);
+  assert.deepEqual(await open(), { Sam: 150 });
+  await app.reset();
+  user = await app.user({ name: 'Thabo Nkosi' });
+  await talk(['ek skuld sam 200'], ['ek het 50 terugbetaal', 'Still open with Sam: R 150.00']);
+  assert.deepEqual(await open(), { Sam: -150 });
+  assert.deepEqual(await entries(), []);
+});
+
+test('two people who borrowed until a day: each, or together?', async () => {
+  await talk(['lent 200 to sam and ben till friday', 'each'], ['together', '*R 100.00*']);
+  assert.deepEqual(await open(), { Ben: 100, Sam: 100 });
+});
