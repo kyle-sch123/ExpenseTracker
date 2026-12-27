@@ -630,7 +630,7 @@ export function readHowPaid(input, { today, accounts = [] }) {
 }
 
 // "I mean takkies": a few words that can be what something is called, and nothing they want done.
-const NO_THING = /^(?:it|that|this|them|these|those|there|here|yes|no|not|nothing|something|the|a|an|i|you|he|she|we|they|show|send|give|tell|stop|help|please|thanks?|ok|okay|wait|never|later|now|and|or|but|to|do|does|did|is|was|were|are|can|could|will|would|should|have|has|had|what|why|when|where|who|how|which|my|your|for|with|without)\b/i;
+const NO_THING = /^(?:it|that|this|them|these|those|there|here|yes|no|not|nothing|something|the|a|an|i|you|he|she|we|they|show|send|give|tell|stop|help|delete|remove|undo|cancel|scrap|skip|log|add|change|move|split|paid|please|thanks?|ok|okay|wait|never|later|now|and|or|but|to|do|does|did|is|was|were|are|can|could|will|would|should|have|has|had|what|why|when|where|who|how|which|my|your|for|with|without)\b/i;
 const isNameOnly = text => /^[\p{L}\p{M}][\p{L}\p{M}'&.-]*(?: [\p{L}\p{M}'&.-]+){0,2}$/u.test(text) && !NO_THING.test(text) && !/ (?:was|is|were|are|do|does|did|not|to|me|you|it)\b/i.test(text);
 
 export const shopName = text => findMerchant(text, { isName: true })?.name || text.charAt(0).toUpperCase() + text.slice(1);

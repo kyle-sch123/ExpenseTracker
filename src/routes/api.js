@@ -423,7 +423,10 @@ router.patch('/accounts/:id', route(async req => {
   const { difference } = balance === undefined ? {} : await setBalance(req.user, req.params.id, balance);
   return { difference, ...await accountOverview(req) };
 }));
-router.delete('/accounts/:id', route(async req => { await deleteAccount(req.user, req.params.id); return accountOverview(req); }));
+router.delete('/accounts/:id', route(async req => {
+  const { kept } = await deleteAccount(req.user, req.params.id);
+  return { kept, ...await accountOverview(req) };
+}));
 router.post('/transfers', route(async (req, res) => {
   const { from, to, amount, date, note } = req.body || {};
   const { id } = await addTransfer(req.user, { from, to, amount, date, note });

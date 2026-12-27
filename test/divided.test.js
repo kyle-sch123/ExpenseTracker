@@ -57,6 +57,35 @@ test('a discount, a tip and money back are about all of it', async () => {
   await talk(['dinner 650'], ['50 of it was airtime'], ['tip 50', '*Dinner*, R 700.00 divided', 'Eating out: *R 650.00*', 'Airtime & data: *R 50.00*']);
 });
 
+test('what others pay back of a slip stays the same when its parts change, and undo puts it back to the cent', async () => {
+  const open = async () => (await app.prisma.debt.findMany({ where: { userId: user.id }, orderBy: [{ amount: 'asc' }, { person: 'asc' }] })).map(d => `${d.person} ${d.amount}`);
+  const total = list => Math.round(list.reduce((sum, line) => sum + Number(line.split(' ').at(-1)) * 100, 0)) / 100;
+  for (const [first, division, corrections] of [
+    // [what they say, what is paid back then]
+    [[['checkers 350'], ['claim 300 from Acme']], 'groceries 100, pets 250', [['it was 400', 300], ['change checkers to 280; [All of it]', 280], ['50 off', 300], ['change pets to 200', 300]]],
+    [[['checkers 350'], ['split it with Sam']], 'groceries 200, pets 150', [['it was 100', 175], ['it was 400', 200]]],
+    [[['dinner 100'], ['split it with Sam and Kim']], 'eating out 70, groceries 30', [['it was 20', 66.66], ['it was 131', 87.34], ['tip 20', 80]]],
+    [[['checkers 350'], ['claim it from Acme']], 'groceries 200, pets 150', [['it was 100', 350], ['it was 500', 500]]],
+  ]) {
+    await talk(...first, [`divide it: ${division}`, 'divided']);
+    const before = await open();
+    for (const [text, back] of corrections) {
+      await talk(...text.split('; ').map(line => [line, 'divided']));
+      assert.equal(total(await open()), back, `${first.flat().join('; ')}; ${division}; ${text}`);
+      await talk(['undo', 'Changed back']);
+      assert.deepEqual(await open(), before, `undo after "${text}"`);
+    }
+    await app.prisma.receipt.deleteMany();
+    await app.prisma.debt.deleteMany();
+  }
+});
+
+test('less than what went elsewhere: together again, or only one part', async () => {
+  await talk(['checkers 350'], ['claim 300 from Acme'], ['divide it: groceries 100, pets 250']);
+  await talk(['change checkers to 200', 'Was *R 200.00* all of it, or one part?'], ['[All of it]', 'R 250.00 of *Checkers* went somewhere else', 'Make it one expense of R 200.00 again?'], ['[Put together]', 'R 200.00']);
+  assert.deepEqual([await parts(), await owed()], [{ groceries: 200 }, [['Acme', 200]]]);
+});
+
 test('split, claimed and for work: every part', async () => {
   await talk(...PETROL, ['split with sam', 'R 650.00 divided', 'Sam owes you *R 325.00*']);
   assert.deepEqual(await owed(), [['Sam', 325]]);

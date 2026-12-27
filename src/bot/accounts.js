@@ -17,6 +17,7 @@ import { accountNote, saveEntries } from './entries.js';
 import { accountLine, billNote, cardLines, clean, money } from './messages.js';
 import { storeOf } from './owed.js';
 import { extractAmount } from './quickAdd.js';
+import { replyRemoved } from './undo.js';
 
 const LEAD = new Set(['my', 'the', 'our', 'a', 'an', 'in', 'into', 'on', 'onto', 'off', 'of', 'to', 'towards', 'from', 'for', 'at', 'is', 'was', 'now', 'still', '=', ':']);
 const TAIL = new Set([...LEAD, 'account', 'acc', 'balance', 'left', 'today']);
@@ -420,8 +421,8 @@ export async function handleAccountAction(ctx, action, value) {
     const { amount } = await deleteTransfer(ctx.user, value);
     return ctx.reply(`↩️ Taken back: ${money(ctx, amount)} did not move.`);
   }
-  const account = await deleteAccount(ctx.user, value);
-  return ctx.reply(`🗑️ Removed the account ${account.name}. What you logged stays.`);
+  const { name, kept } = await deleteAccount(ctx.user, value);
+  return replyRemoved(ctx, { kept }, `🗑️ Removed the account ${name}. What you logged stays.`);
 }
 
 // ── The list ─────────────────────────────────────────────────────────────────

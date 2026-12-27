@@ -202,6 +202,8 @@ test('money that was lent to somebody else than they said', async () => {
     await talk(['lent sam 200'], [said, 'Lebo owes you *R 200.00*']);
     assert.deepEqual(await owed(), [['Lebo', 200]], said);
   }
+  await talk(['undo', 'Back to how it was', 'Sam owes you *R 200.00*']);
+  assert.deepEqual(await owed(), [['Sam', 200]]);
   await talk(['undo']);
   assert.deepEqual(await owed(), []);
 });

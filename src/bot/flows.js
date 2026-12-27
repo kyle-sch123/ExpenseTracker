@@ -37,7 +37,7 @@ import { canBeName } from './names.js';
 import { eachMonth, payingOff } from './owed.js';
 import { answerLender, gotBack, notGotBack, paidByOther, shareSaid } from './people.js';
 import { answerTripPurpose, isRoute } from './trips.js';
-import { replyRemoved, reverse, undoLast } from './undo.js';
+import { beforeCorrection, makeWay, replyRemoved, reverse, undoLast } from './undo.js';
 import { amountsIn, extractAmount, findAmount, looksLikeQuestion, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
 
 // These always mean the command, even while the bot is waiting for an answer.
@@ -231,12 +231,13 @@ async function sameWithAmount(ctx, note, text) {
   const { kind, said } = note;
   const redo = note.redo || kind === 'failed'; // there is nothing to take back first
   if (!said || ctx.replyTo || !(REDO.has(kind) || redo)) return null;
-  const money = onlyAmount(ctx, text);
-  if (!money || extractAmount(text)?.rest === '') return null; // a bare number is not a correction
+  const typed = kind === 'trip' ? text.replace(/(?<=\d)\s*(?:kms?|k'?s|kilomet\w+)[.!]*$/i, '') : text;
+  const money = onlyAmount(ctx, typed);
+  if (!money || (typed === text && extractAmount(text)?.rest === '')) return null; // a bare number is not a correction
   const km = kind === 'trip' ? said.match(/\d+(?:[.,]\d+)?(?=\s*(?:km|kms|kilomet|k's))/i) : null;
   const old = km ? { before: said.slice(0, km.index), after: said.slice(km.index + km[0].length) } : findAmount(said);
   if (!old) return null;
-  if (!redo && !(await reverse(ctx, note, { quiet: true }))) {
+  if (!redo && !(await makeWay(ctx, note))) {
     await ctx.reply('I could not change that one. Please send it again with the right amount.');
     return true;
   }
@@ -256,7 +257,7 @@ async function payItMonthly(ctx, note, text) {
   if (!(open?.amount < 0)) return null;
   // A store account is better kept like a loan: then what they pay off counts as spent, and what they buy on it adds to it.
   const isNew = open.entries.length === 1 && payingOff(open.person, String(-open.amount), paid, day);
-  if (!isNew || !(await reverse(ctx, note, { quiet: true }))) return `bill ${open.person} ${paid} monthly${day}`;
+  if (!isNew || !(await makeWay(ctx, note))) return `bill ${open.person} ${paid} monthly${day}`;
   return isNew.join('\n');
 }
 
@@ -317,6 +318,8 @@ export async function continueFlow(ctx, text) {
     const chosen = session.data.kind === 'asked' && await answerTyped(ctx, session.data, text); // "delete it" is a yes here
     if (chosen) return chosen;
     if (isUndo(text) && !(ctx.replyTo && ctx.replyTo !== messageId)) {
+      const before = await beforeCorrection(ctx, session.data, text);
+      if (before) return before;
       await undoLast(ctx, session.data, text);
       return true;
     }

@@ -136,12 +136,18 @@ async function saveShares(user, { debts: all, ...entry }, shares, replaced, keyO
 }
 const isOpenShare = d => !d.isClaim && !d.settledAt;
 
+/** Money that came in is not theirs to pay back: it is the other way round. */
+function checkIsSpent({ type, merchant }, [person], user) {
+  if (type === 'income') throw new UserError(`*${merchant}* is money that came in, so nobody owes you a part of it. If ${person} gets some of it, send *i owe ${person} ${user.currency === 'ZAR' ? 'R' : `${user.currency} `}100*.`);
+}
+
 /** Share an expense: each of the others owes an equal part of it. Returns who owes how much now. */
 export const splitEntry = inTurn(async (user, id, people, ways = people.length + 1) => {
   const names = [...new Set(people.map(tidyName).filter(Boolean))];
   if (!names.length) throw new UserError('Who are you splitting with? For example: split with Sam');
   if (ways < names.length + 1 || ways > 50) throw new UserError('That number of people does not add up.');
   const [entry, housemates] = await Promise.all([sharedEntry(user, id), housematesOf(user), checkRoom(user, 'debt', names.length)]);
+  checkIsSpent(entry, names, user);
   // Only what is left after a claim is there to share.
   const amount = round2((entry.homeTotal - add(entry.debts.filter(d => d.isClaim))) / ways);
   if (!(amount * entry.homeTotal > 0)) throw new UserError('Someone already pays back all of this, so there is nothing to split.');
@@ -156,6 +162,7 @@ export const splitEntry = inTurn(async (user, id, people, ways = people.length +
  */
 export const shareEntry = inTurn(async (user, id, shares, { instead = false } = {}) => {
   const [entry, housemates] = await Promise.all([sharedEntry(user, id), housematesOf(user), checkRoom(user, 'debt', shares.length)]);
+  checkIsSpent(entry, shares.map(s => tidyName(s.person)), user);
   const keyOf = keyFor(housemates);
   const isTheirs = d => !d.isClaim && shares.some(s => keyOf(s.person) === keyOf(d.person));
   const isReplaced = d => isOpenShare(d) && (instead || isTheirs(d));
@@ -271,6 +278,33 @@ export async function rescaleDebts(user, entry, before, all = null) {
   const now = [...Map.groupBy(changed.filter(isOpen), d => nameKey(d.person)).values()].map(share => ({ person: share[0].person, amount: add(share) }));
   return { now, was: all };
 }
+
+/**
+ * The same for a slip that was divided, once its parts have other amounts: what everybody pays back is of all of it.
+ * A claim of 300 is still 300 when some of it moves from one part to another.
+ * @param {Object[]} before - its parts with their debts, as slipParts() gave them before the change
+ * @returns {Promise<boolean>} whether it changed any. To undo that: restoreShares() for each part
+ */
+export const rescaleSlip = inTurn(async (user, before) => {
+  const debts = before.flatMap(p => p.debts);
+  const sharers = p => new Set(p.debts.map(d => `${nameKey(d.person)}|${d.isClaim}`));
+  const isOfAll = before.every(p => p.debts.length === sharers(p).size && sharers(p).symmetricDifference(sharers(before[0])).size === 0);
+  if (!debts.length || !isOfAll || debts.some(d => d.settledAt)) return false; // then each part goes by its own amount
+  const now = await prisma.receipt.findMany({ where: { userId: user.id, id: { in: before.map(p => p.id) } }, include: { debts: true } });
+  const parts = before.map(({ id }) => now.find(p => p.id === id)); // the main one first
+  if (parts.some(p => !p || p.homeTotal * before[0].homeTotal <= 0 || p.debts.length !== before[0].debts.length)) return false;
+  const sum = (list, key) => round2(list.reduce((n, p) => n + p[key], 0));
+  const whole = list => ({ currency: list[0].currency, total: sum(list, 'total'), homeTotal: sum(list, 'homeTotal') });
+  const all = whole(parts);
+  const updates = newShares(debts, whole(before), all).flatMap(({ debts: [{ person, isClaim }], amount }) => {
+    const isTheirs = d => nameKey(d.person) === nameKey(person) && d.isClaim === isClaim;
+    const [first, ...others] = parts.map(part => ({ id: part.debts.find(isTheirs).id, amount: round2(amount * part.homeTotal / all.homeTotal) }));
+    return [{ ...first, amount: round2(amount - add(others)) }, ...others];
+  });
+  await prisma.$transaction(updates.map(({ id, amount }) => prisma.debt.update({ where: { id }, data: { amount } })));
+  await countShares(parts.map(p => p.id));
+  return true;
+});
 
 /**
  * Undo what rescaleDebts() did, to the cent: a claim that no longer fitted has its own amount back.

@@ -10,9 +10,9 @@ import { claimNotices, releaseNotices, waitingNotices } from '../services/notifi
 import { sendButtons, sendDocument, sendLink, sendList, sendText, sentThisMonth, showTyping } from '../services/whatsapp.js';
 import { todayIn } from '../utils/dates.js';
 import { hasChanged } from '../utils/turns.js';
-import { cut } from '../utils/text.js';
 
 const MAX_BODY = 1024; // for messages with buttons
+const MAX_SAID = 1000; // a longer message is not kept at all: half of it would say something else
 const [MAX_ID, MAX_ROW_ID] = [256, 200]; // characters behind a button, and behind a row of a menu
 
 /** What is too long to go behind a button waits in the note about the question, and the button points to it. */
@@ -49,6 +49,7 @@ export async function createContext(user, message = {}) {
     accounts, // to know them by name; services/accounts.js has what is in them now
     prefix: null, // e.g. what we heard in a voice note
     said: null, // the typed message being answered
+    was: null, // the message that this one corrects, when what it did was taken back for that
     last: null, // what the message before this one did, see ctx.done
     replied: false,
   };
@@ -113,8 +114,8 @@ export async function createContext(user, message = {}) {
   };
 
   /** Note what this message did, so a following "undo" takes back exactly that (undo.js). */
-  // The words are kept too: "it was 3500" sends them again with the new amount (flows.js).
-  ctx.done = (kind, data = {}) => setSession(user.phone, 'done', { kind, ...data, ...(ctx.said && { said: cut(ctx.said, 300) }) });
+  // The words are kept too: "it was 3500" sends them again with the new amount (flows.js). `was` is what they said before that.
+  ctx.done = (kind, data = {}) => setSession(user.phone, 'done', { kind, ...data, ...(ctx.said?.length <= MAX_SAID && { said: ctx.said }), ...(ctx.was && { was: ctx.was }) });
 
   /**
    * Say why nothing was saved, or what to choose from first. "It was 50" is about this message then, and not about

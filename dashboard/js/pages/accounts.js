@@ -7,6 +7,7 @@ import { app, categoriesOf, loadProfile } from '../store.js';
 import { money, parseAmount, plural } from '../format.js';
 import { bar } from '../charts.js';
 import { diffDays, formatDay, monthName } from '../dates.js';
+import { undoDelete } from '../deleted.js';
 import { link } from '../router.js';
 import { checkbox, confirmDialog, empty, field, formDialog, loadInto, skeletonRows, toast } from '../ui.js';
 
@@ -25,7 +26,7 @@ export function accounts(region, url, openIfAsked) {
   let data = null;
   const draw = next => { data = next; replace(region, render()); };
   /** Every change answers with all accounts again; other pages offer them too, so those are told. */
-  const changed = (next, text) => { draw(next); toast(text); loadProfile().catch(() => {}); };
+  const changed = (next, text, more) => { draw(next); toast(text, more); loadProfile().catch(() => {}); };
 
   loadInto(region, () => api('/accounts'), next => { data = next; return render(); }, { skeleton: () => skeletonRows(4) })
     .then(() => openIfAsked(url, () => accountForm()));
@@ -81,7 +82,7 @@ export function accounts(region, url, openIfAsked) {
               title: `Remove ${a.name}?`, confirm: 'Remove account',
               text: 'Its entries stay as they are; they just no longer belong to an account. Money that moved between it and another account stays with the other one.',
               work: async () => { data = await api(`/accounts/${a.id}`, { method: 'DELETE' }); },
-            }).then(ok => { if (ok) changed(data, `Removed ${a.name}.`); }),
+            }).then(ok => { if (ok) changed(data, `Removed ${a.name}.`, undoDelete(data.kept, async () => { draw(await api('/accounts')); await loadProfile(); })); }),
           }, icon('trash', { size: 18 })))));
   }
 

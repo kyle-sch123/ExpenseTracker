@@ -158,7 +158,7 @@ test('undo puts back what was asked, and what was noted', async () => {
 
   // Sam notes it, and it was not so: then Lerato's own note is a new one.
   await app.talk(sam, [['Lerato paid me 50', 'R 150.00'], ['undo', 'Open again']]);
-  await app.talk(lerato, [['paid Sam 50', 'I will ask Sam Smith'], ['it was 60', '*R 60.00* paid back'], ['undo', 'Open again']]);
+  await app.talk(lerato, [['paid Sam 50', 'I will ask Sam Smith'], ['it was 60', '*R 60.00* paid back'], ['undo', 'Back to how it was', '*R 50.00* paid back'], ['undo', 'Open again']]);
   assert.deepEqual([await notices(sam), await bank(lerato)], [[], 4900]);
 
   // Lerato takes back what Sam had noted first. It can be noted again.

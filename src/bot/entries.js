@@ -16,7 +16,7 @@ import {
 import { askToDelete, askWhatToUndo, cancel, putTogether, replyBack, replyRemoved, restorePatch, reverse } from './undo.js';
 import { listAccounts, withCards } from '../services/accounts.js';
 import {
-  asListed, claimEntry, dropShares, firstName, housemateCalled, housematesOf, lastClaimant, nameKey, shareEntry, sharesOf, splitEntry,
+  asListed, claimEntry, dropShares, firstName, housemateCalled, housematesOf, lastClaimant, nameKey, rescaleSlip, shareEntry, sharesOf, splitEntry,
 } from '../services/debts.js';
 import { getHousehold, memberName } from '../services/household.js';
 import { divideEntry, slipParts, suggestParts } from '../services/parts.js';
@@ -24,7 +24,7 @@ import { createRecurring, dueAfter, isOnce, listRecurring, rhythm, shiftDue } fr
 import { applyRuleToPast, deleteRule } from '../services/rules.js';
 import { clearSession, getSession, setSession } from '../services/conversationState.js';
 import { findMerchant, merchantKey, normalizeMerchant } from '../config/merchants.js';
-import { inOwnMoney } from './amounts.js';
+import { inOwnMoney, typed } from './amounts.js';
 import { isUndo, parseCorrection, parseNamedChange, readName, readPromises, shopName } from './corrections.js';
 import { readPlace } from './places.js';
 import { firstDueDate, extractAmount, parseQuickAdd } from './quickAdd.js';
@@ -41,6 +41,8 @@ const FOLLOW = {
   'credit card': '_To follow your credit card too, send *balance credit card 3500* with what you owe on it._',
   cash: '_To follow your cash too, send *balance cash 350* with what is in your wallet._',
 };
+
+const followStore = (ctx, { merchant, amount, currency }) => `_That did not come out of your bank account. To keep track of what you owe there, send *i owe ${merchant.toLowerCase()} ${typed(ctx, { amount, currency })}*._`;
 
 /**
  * What is in these accounts now, for people who keep them. Null when none of them is an account.
@@ -153,7 +155,7 @@ export async function saveEntries(ctx, entries, { source = 'text', share = null,
   }
   notes.push(await accountNote(user, saved.flatMap(movesOf), saved.map(e => toYmd(e.date)).sort().at(-1)));
   if (saved.length === 1) notes.push(await surpriseNote(user, saved[0]));
-  if (ctx.accounts.length) notes.push(...new Set(single.map(e => FOLLOW[e.unkept])));
+  if (ctx.accounts.length) notes.push(...new Set(single.map(e => (e.unkept === 'store' ? followStore(ctx, e) : FOLLOW[e.unkept]))));
   const [duplicate] = results.map(r => r.duplicate).filter(Boolean);
   const buttons = duplicate && duplicateButtons(saved[0].id);
   if (duplicate) notes.unshift(await duplicateNote(ctx, duplicate, { isOneOfMany: saved.length > 1 }));
@@ -860,13 +862,30 @@ async function replyWithParts(ctx, entry, list, { isClaim = false } = {}) {
   return replySeveral(ctx, paragraphs(dividedCard(main, others, ctx), shared), [main], list, [{ id: `edit:${main.id}`, title: '✏️ Edit' }]);
 }
 
+/** Give its parts other amounts. Who pays back something of the slip still pays that. */
+async function reprice(ctx, parts, work) {
+  const list = await quietly(ctx, work);
+  // "Undo" starts at the end of the list: once every part has its old amount again, so has everyone's share.
+  return list.length && await rescaleSlip(ctx.user, parts) ? [{ kind: 'shares', parts: parts.map(({ id, debts }) => ({ id, debts })) }, ...list] : list;
+}
+
+/** They say that all of it was less than what went to other categories. */
+function askToJoin(ctx, main, others, amount) {
+  const money = n => formatMoney(n, main.currency);
+  const total = Math.sign(main.total) * amount;
+  return ctx.ask(`⚠️ ${money(sumOf(others))} of *${main.merchant}* went somewhere else, so all of it can't be *${money(amount)}*. Make it one expense of ${money(amount)} again?\n${dividedCard(main, others, ctx)}`, [
+    { id: `join:${main.id}::${JSON.stringify({ total })}`, title: '➕ Put together', also: '(?:put|bring) (?:it|them) (?:back )?together(?: again)?|join.*', isYes: true }, { id: 'never-mind', title: 'Leave it', isNo: true },
+  ]);
+}
+
 /** All of a divided slip came to this. Its main part makes up the difference, unless the other one was "half" of it. */
 async function changeWhole(ctx, entry, amount, patch = {}) {
   const [main, ...others] = await slipParts(ctx.user, entry);
   const { kind, about, share } = lastNote(ctx) || {};
   const isShare = kind === 'parts' && about === main.id && share && others.length === 1;
   const other = isShare ? round2(amount * share) : sumOf(others);
-  const list = await quietly(ctx, async quiet => {
+  if (other >= amount) return askToJoin(ctx, main, others, amount);
+  const list = await reprice(ctx, [main, ...others], async quiet => {
     if (isShare) await applyPatch(quiet, others[0].id, withRefund(others[0], { total: other }));
     await applyPatch(quiet, main.id, withRefund(main, { ...patch, total: round2(amount - other) }));
   });
@@ -879,7 +898,7 @@ async function changePart(ctx, part, amount, patch = {}) {
   const [main] = parts;
   const left = round2(sumOf(parts) - sumOf(parts.filter(p => p.id !== part.id && p !== main)) - amount);
   if (!(left > 0)) return ctx.reply(`⚠️ The whole slip is ${formatMoney(sumOf(parts), main.currency)}, so a part of it can't be ${formatMoney(amount, main.currency)}.`);
-  const list = await quietly(ctx, async quiet => {
+  const list = await reprice(ctx, parts, async quiet => {
     await applyPatch(quiet, part.id, withRefund(part, { ...patch, total: amount }));
     await applyPatch(quiet, main.id, withRefund(main, { total: left }));
   });
@@ -898,18 +917,15 @@ async function priceSlip(ctx, entry, { total: said, currency, ...patch }, { isWo
   const [main, ...others] = parts;
   const money = n => formatMoney(n, main.currency);
   const isMore = !hasBeen(entry, patch); // more than a new price
-  if (isWorkedOut) await replyWithParts(ctx, main, await quietly(ctx, quiet => applyPatch(quiet, entry.id, withRefund(entry, { ...patch, total: said }))));
+  if (isWorkedOut) await replyWithParts(ctx, main, await reprice(ctx, parts, quiet => applyPatch(quiet, entry.id, withRefund(entry, { ...patch, total: said }))));
   else if (entry.id !== main.id) await changePart(ctx, entry, said, patch);
   else if (said >= sumOf(parts) || (isMore && said > sumOf(others))) await changeWhole(ctx, main, said, patch);
-  else if (isMore) {
-    await ctx.ask(`⚠️ ${money(sumOf(others))} of *${main.merchant}* went somewhere else, so all of it can't be *${money(said)}*. Put it together again first?\n${dividedCard(main, others, ctx)}`, [
-      { id: `join:${main.id}`, title: '➕ Put together', also: '(?:put|bring) (?:it|them) (?:back )?together(?: again)?|join.*', isYes: true }, { id: 'never-mind', title: 'Leave it', isNo: true },
-    ]);
-  } else if (others.length === 1 && said <= sumOf(others)) await changePart(ctx, others[0], said); // "50 of it was chips", "it was 40"
+  else if (isMore) await askToJoin(ctx, main, others, said);
+  else if (others.length === 1 && said <= sumOf(others) && sumOf(others) <= Math.abs(main.total)) await changePart(ctx, others[0], said); // "50 of it was chips", "it was 40"
   else {
     const name = p => cut(`${categoryEmoji(p.category, ctx.custom)} ${categoryLabel(p.category)}${p.isBusiness ? ' 💼' : ''}`, 20);
     await ctx.ask(`🤔 Was *${money(said)}* all of it, or one part?\n${dividedCard(main, others, ctx)}`, [
-      ...(said > sumOf(others) ? [{ id: `whole:${main.id}:${said}`, title: 'All of it', also: '(?:the )?(?:whole|total|slip|everything|all)(?: (?:slip|thing|lot))?' }] : []),
+      { id: `whole:${main.id}:${said}`, title: 'All of it', also: '(?:the )?(?:whole|total|slip|everything|all)(?: (?:slip|thing|lot))?' },
       ...others.map(p => ({ id: `part:${p.id}:${said}`, title: name(p) })),
     ]);
   }

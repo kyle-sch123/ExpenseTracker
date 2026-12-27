@@ -111,12 +111,12 @@ export function entryJson(entry, user) {
 export const billJson = ({ earlier, ...bill }) => ({ ...bill, toPay: toPay(bill), nextDue: day(bill.nextDue), lastPaidAt: day(bill.lastPaidAt) });
 
 /** What was deleted together, as one line in a list. */
-export const removedJson = ({ id, removedAt, entries, moved, bills, goal, category, trip }) => ({
+export const removedJson = ({ id, removedAt, entries, moved, bills, goal, category, trip, account }) => ({
   id, removedAt, count: entries.length, moved,
   total: round2(entries.reduce((sum, e) => sum + e.homeTotal, 0)),
   entries: entries.slice(0, 4).map(e => ({ merchant: e.merchant, total: e.total, currency: e.currency, category: e.category, date: day(e.date) })),
   bills: bills.map(b => b.merchant),
-  goal: goal?.name, category: category?.name,
+  goal: goal?.name, category: category?.name, account: account && { name: account.name, kind: account.kind },
   trip: trip && { destination: trip.destination, km: trip.km, date: String(trip.date).slice(0, 10) },
 });
 

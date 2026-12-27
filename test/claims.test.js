@@ -192,6 +192,13 @@ test('two housemates with the same first name are told apart', async () => {
   assert.deepEqual([await owed(jones), await owed(smith)], [[], [250]]);
 });
 
+test('money that came in is not split', async () => {
+  await app.talk(user, [['Pete paid me 200'], ['split it with Thandi', 'is money that came in', '*i owe Thandi R100*'], ['owed', 'Nobody owes anybody']]);
+  const [entry] = await app.prisma.receipt.findMany();
+  assert.match(await refused('POST', `/receipts/${entry.id}/split`, { people: ['Thandi'] }), /money that came in/);
+  assert.equal(await app.prisma.debt.count(), 0);
+});
+
 test('a refund that is shared goes the other way', async () => {
   await app.talk(user, [
     ['refund 100 at spar'], ['split with Alex', 'you owe Alex *R 50.00*.'], ['it was 80', 'You owe Alex *R 40.00* now'],

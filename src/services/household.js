@@ -7,6 +7,7 @@ import { UserError } from '../utils/errors.js';
 import { cleanName } from '../utils/text.js';
 import { inTurn } from '../utils/turns.js';
 import { isValidCategory } from './categories.js';
+import { countShares } from './debts.js';
 import { queueNotice } from './notifications.js';
 
 const MAX_MEMBERS = 10;
@@ -94,6 +95,9 @@ export const leaveHousehold = inTurn(async (user, from) => {
       })
       : prisma.household.delete({ where: { id: household.id } }),
   ]);
+  // For those who stay it is the same: what this one pays back no longer stays in the family.
+  const shared = others.length ? await prisma.receipt.findMany({ where: { householdId: household.id, paidBackHome: { not: 0 } }, select: { id: true } }) : [];
+  if (shared.length) await countShares(shared.map(e => e.id));
   return { ...household, others, budgets };
 });
 

@@ -14,6 +14,7 @@ import { claimEntry, deleteDebt, dropShares, restoreDebts, restoreShares, shares
 import { deleteEntry, deleteTogether, latestEntry, updateEntry } from '../services/expenses.js';
 import { contribute, deleteGoal } from '../services/goals.js';
 import { joinParts, slipParts } from '../services/parts.js';
+import { rhythm, toPay } from '../services/recurring.js';
 import { reopenWith, takeBackPayment } from '../services/repayments.js';
 import { bringBack } from '../services/restore.js';
 import { deleteRule, learnRule } from '../services/rules.js';
@@ -43,9 +44,11 @@ function removedText(ctx, { entries, moved, bills: { gone = [], changed = [], op
   const what = !entries.length ? moves && `🗑️ Removed ${moves}.`
     : entries.length === 1 && !moves ? `🗑️ Removed: ${entryLine(entries[0], ctx.user, ctx.today, ctx.custom)}`
       : `🗑️ Removed ${plural(entries.length, 'entry', 'entries')}, ${formatMoney(entries.reduce((n, e) => n + e.homeTotal, 0), ctx.user.currency)} in total${moves ? `, and ${moves}` : ''}.`;
+  const byItself = b => b.autoLog && entries.some(e => e.recurringId === b.id && e.source === 'recurring');
   return [
     what, ...changed.map(b => `↩️ ${b.merchant} is back as it was.`), ...gone.map(b => `↩️ ${b.merchant} is no longer tracked.`),
-    ...open.map(b => `🔁 ${b.merchant} is due on ${formatDay(b.nextDue, { today: ctx.today })} again.`),
+    ...open.map(b => `🔁 ${b.merchant} is due on ${formatDay(b.nextDue, { today: ctx.today })} again${b.paidSoFar > 0 ? `, with ${formatMoney(toPay(b), b.currency)} to go` : ''}.${
+      byItself(b) ? ' I won\'t log this one by myself again, so tell me when you paid it.' : ''}`),
   ].filter(Boolean).join('\n') || null;
 }
 
@@ -57,6 +60,13 @@ export async function replyRemoved(ctx, removed, text = removedText(ctx, removed
   await (removed.kept ? ctx.done('removed', { kept: removed.kept, messageId }) : ctx.done('final'));
 }
 
+/** What was undone on a bill is done again. */
+function changedAgain({ before, merchant, amount, currency, active, autoLog, nextDue, ...bill }, today) {
+  if (!active) return `🛑 ${merchant} is off your list again.`;
+  if (autoLog !== before.autoLog) return autoLog ? `🤖 I log ${merchant} by myself again.` : `🔔 I remind you about ${merchant} again.`;
+  return `🔁 ${merchant} is changed again: ${formatMoney(amount, currency)} ${rhythm(bill)}, next one ${formatDay(nextDue, { today })}.`;
+}
+
 /**
  * What was deleted comes back.
  * @returns {Promise<Result|null>} null when it is gone for good
@@ -65,16 +75,25 @@ async function broughtBack(ctx, kept) {
   const { user, today, custom } = ctx;
   const back = await bringBack(user, kept).catch(err => { if (isGone(err)) return null; throw err; });
   if (!back) return null;
-  const { entries, moved, batchId, bills, paid, goal, category, trip } = back;
+  const { entries, moved, batchId, bills, changed, same, goal, category, trip, account } = back;
+  if (account) {
+    const itself = (await listAccounts(user)).find(a => a.id === account.id);
+    return { note: { kind: 'balance', id: account.id }, text: `↩️ *Back again*\n${accountLine(itself, user.currency)}` };
+  }
   if (goal) return { note: { kind: 'goal', id: goal.id }, text: `↩️ The goal *${goal.name}* is back, with ${formatMoney(goal.saved, user.currency, { decimals: 0 })} of ${formatMoney(goal.target, user.currency, { decimals: 0 })} saved.` };
   if (category) return { note: { kind: 'category', key: category.name }, text: `↩️ *${categoryLabel(category.name)}* is back, and so is what was in it.` };
   if (trip) return { note: { kind: 'trip', id: trip.id }, text: `↩️ The trip${trip.destination ? ` to ${trip.destination}` : ''} is back: ${trip.km} km.` };
+  const isPaid = entries.length + moved > 0;
   const billLines = [
     ...bills.map(b => `🔁 ${b.merchant} is on your list of bills again.`),
-    ...paid.map(b => `🔁 Counts as your ${b.merchant} bill again.${b.active ? ` Next one: ${formatDay(b.nextDue, { today })}.` : ''}`),
+    ...changed.map(b => (isPaid ? `🔁 Counts as your ${b.merchant} bill again.${b.active ? ` Next one: ${formatDay(b.nextDue, { today })}.` : ''}` : changedAgain(b, today))),
+    ...same.map(b => `🔁 ${b.merchant} changed since then, so I left it as it is now.`),
   ].join('\n');
   const added = bills.map(({ id }) => ({ id }));
-  if (!entries.length && !moved) return { note: { kind: 'bills', bills: added }, text: billLines };
+  if (!isPaid) {
+    const again = [...added, ...changed.map(({ id, before }) => ({ id, before }))];
+    return { note: again.length ? { kind: 'bills', bills: again } : { kind: 'undone' }, text: billLines || '👍 That is how it is already.' };
+  }
   const note = { kind: 'back', ...(moved ? { batchId } : { ids: entries.map(e => e.id) }), ...(entries.length === 1 && { about: entries[0].id }), bills: added };
   if (entries.length === 1 && !moved) {
     const open = (await sharesOf(user, entries[0].id)).filter(d => !d.settledAt && !d.isClaim);
@@ -169,6 +188,11 @@ const REVERSE = {
     if (before) return restoreShares(ctx.user, id, before).then(() => '↩️ It is shared the way it was before.');
     return (await dropShares(ctx.user, id, { isClaim: false })).length ? '↩️ No longer split. Nobody owes you for it.' : null;
   },
+  /** What everybody pays back of each part of a slip. */
+  async shares(ctx, { parts }) {
+    for (const { id, debts } of parts) await restoreShares(ctx.user, id, debts);
+    return '';
+  },
   async claim(ctx, { id, before }) {
     if (before) {
       const { person, amount } = await claimEntry(ctx.user, id, before);
@@ -178,7 +202,10 @@ const REVERSE = {
   },
   parts: putTogether,
   async balance(ctx, { id, before }) {
-    if (!before) return `↩️ Removed the account ${(await deleteAccount(ctx.user, id)).name}.`;
+    if (!before) {
+      const { name, kept } = await deleteAccount(ctx.user, id);
+      return { text: `↩️ Removed the account ${name}.`, kept };
+    }
     return `↩️ Back as it was.\n${accountLine(await restoreBalance(ctx.user, before), ctx.user.currency)}`;
   },
   async card(ctx, { id, before }) {
@@ -278,6 +305,26 @@ export async function reverse(ctx, { kind, ...data }, { quiet = false, isDelete 
 
 /** Whether "undo" has something to take back. */
 export const isReversible = note => Boolean(note) && !['failed', 'asked', 'undone', 'removed', 'final'].includes(note.kind);
+
+/**
+ * Before a corrected message is read, what the first one did goes.
+ * @returns {Promise<boolean>} false when that is not there any more
+ */
+export async function makeWay(ctx, note) {
+  if (!(await reverse(ctx, note, { quiet: true }))) return false;
+  Object.assign(ctx, { last: null, was: note.said });
+  return true;
+}
+
+/**
+ * "I owe Kim 250", "it was 80", "undo": then it is 250 again, and not nothing.
+ * @returns {Promise<string|null>} what they said before the correction, to read again. Null when nothing was corrected
+ */
+export async function beforeCorrection(ctx, note, text) {
+  if (!note.was || !saysUndo(text) || !(await reverse(ctx, note, { quiet: true }))) return null;
+  Object.assign(ctx, { last: null, prefix: '↩️ *Back to how it was*' });
+  return note.was;
+}
 
 /** Someone said "undo" (or "delete that") straight after an action. */
 export async function undoLast(ctx, note, text) {

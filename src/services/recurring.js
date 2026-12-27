@@ -1,6 +1,8 @@
 // Bills, subscriptions and regular income: when they are due, whether they were
 // paid, and which past expenses look like one.
 
+import { isDeepStrictEqual } from 'node:util';
+import { Prisma } from '@prisma/client';
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
@@ -166,9 +168,6 @@ export const createRecurring = inTurn(async (user, input, { isNew = false } = {}
     earlier: null,
   };
 });
-
-/** The update that makes a bill what it was before. */
-export const restoreBill = (user, { id, userId, createdAt, homeAmount, ...data }) => prisma.recurring.updateMany({ where: { id, userId: user.id }, data });
 
 export async function ownRecurring(user, id) {
   const bill = await prisma.recurring.findFirst({ where: { id: String(id), userId: user.id } });
@@ -340,6 +339,7 @@ function judgePlan(bill, { total, currency, ymd }, isPart) {
 
 /** What a payment changes on a bill, and what there is to say about it. */
 function judgePayment(bill, { total, currency, ymd }, isPart) {
+  if (bill.remaining === 0) return { data: {} }; // all of it was paid
   if (bill.planLeft > 0 && bill.remaining > 0) return judgePlan(bill, { total, currency, ymd }, isPart);
   const due = toYmd(bill.nextDue);
   const last = bill.lastPaidAt && toYmd(bill.lastPaidAt);
@@ -380,7 +380,7 @@ function judgePayment(bill, { total, currency, ymd }, isPart) {
   let paidFor = due;
   let missed = 0;
   for (let next = shiftDue(bill, due); !soFar && next <= ymd; next = shiftDue(bill, next)) { paidFor = next; missed++; }
-  const isNewPrice = isSameMoney && !soFar && isWhole;
+  const isNewPrice = isSameMoney && !soFar && isWhole && !isPart;
   const data = {
     nextDue: fromYmd(shiftDue(bill, paidFor)), lastPaidAt: fromYmd(ymd), paidSoFar: 0, ...(isNewPrice && { amount: total }), ...countDown(),
   };
@@ -395,6 +395,15 @@ function judgePayment(bill, { total, currency, ymd }, isPart) {
 
 const DAYS = new Set(['nextDue', 'lastPaidAt']);
 const plain = (key, value) => (DAYS.has(key) && value ? toYmd(value) : value ?? null);
+const asColumn = (key, value) => (DAYS.has(key) && value ? fromYmd(value) : value);
+
+/** What changes on a bill, as plain values: { column: [before, after] }. */
+export const changeOf = (bill, data) => Object.fromEntries(Object.keys(data)
+  .map(key => [key, [plain(key, bill[key]), plain(key, data[key])]]).filter(([, [before, after]]) => before !== after));
+
+// Payments count in the order in which they were noted.
+let place = 0;
+const nextPlace = () => { place = Math.max(place + 1, Date.now()); return place; };
 
 /**
  * Work out a payment without saving anything, so an import can go through
@@ -406,18 +415,23 @@ const plain = (key, value) => (DAYS.has(key) && value ? toYmd(value) : value ?? 
  *
  * @param {Object} bill
  * @param {{ total: number, currency: string, ymd: string }} payment
- * @param {{ isPart?: boolean }} said - when the person told us; otherwise the amount decides
+ * @param {{ isPart?: boolean, due?: string }} [said] - isPart: when the person told us; otherwise the amount decides.
+ *   due: it is for this date, although an earlier one is still open
  * @returns {{ data: Object, record: Object, bill: Object }} what to save on the bill, what to
  *   keep with the entry to take it back later, and the bill afterwards with what to say about it
  */
-export function planPayment(bill, payment, { isPart } = {}) {
-  const { data, ...result } = judgePayment(bill, payment, isPart);
-  const changed = Object.keys(data).filter(key => plain(key, data[key]) !== plain(key, bill[key]));
+export function planPayment(bill, payment, { isPart, due } = {}) {
+  const asked = due ? { ...bill, nextDue: fromYmd(due), paidSoFar: 0 } : bill;
+  const { data: judged, ...result } = judgePayment(asked, payment, isPart);
+  const data = due ? { nextDue: asked.nextDue, paidSoFar: 0, ...judged } : judged;
   return {
     data,
     record: {
-      due: toYmd(data.nextDue ?? bill.nextDue),
-      set: Object.fromEntries(changed.map(key => [key, [plain(key, bill[key]), plain(key, data[key])]])),
+      at: nextPlace(),
+      for: result.paidFor ?? toYmd((result.part && data.nextDue) || asked.nextDue), // the due date it settled
+      due: toYmd(data.nextDue ?? bill.nextDue), // the one it left open
+      set: changeOf(bill, data),
+      isPart: isPart ?? null,
     },
     bill: { ...bill, ...data, ...result },
   };
@@ -473,50 +487,184 @@ export const tickOff = inTurn(async (user, id, { total, ymd }) => {
 /** Whether a payment is the newest one of its bill, which may still be changed freely. */
 export const isLatestPayment = (bill, record) => toYmd(bill.nextDue) === record?.due;
 
-/** What to save on a bill to take a payment back. */
+const monthOf = ymd => Number(ymd.slice(0, 4)) * 12 + Number(ymd.slice(5, 7));
+/** How many due dates a payment moved the bill on. */
+const stepsOf = ({ frequency, interval = 1 }, [before, after]) => Math.round(
+  (frequency === 'weekly' ? diffDays(after, before) / 7 : (monthOf(after) - monthOf(before)) / (frequency === 'yearly' ? 12 : 1)) / interval);
+
+/** What to save on a bill to take its last payment back. */
 export function takeBack(bill, record) {
   const data = {};
+  const due = toYmd(bill.nextDue);
+  const isLast = isLatestPayment(bill, record);
+  // Another day since, but still the same turn.
+  const isMoved = record && !isLast && due > shiftDue(bill, record.due, -1) && due < shiftDue(bill, record.due);
   for (const [key, [before, after]] of Object.entries(record?.set || {})) {
+    const isStill = plain(key, bill[key]) === after;
     if (key === 'remaining') {
       if (bill.remaining === null) continue;
       data.remaining = bill.remaining + before - after;
       if (bill.remaining === 0 && data.remaining > 0) data.active = true;
     } else if (key === 'planLeft') {
       if (bill.planLeft !== null) data.planLeft = round2(bill.planLeft + before - after);
-    } else if (!isLatestPayment(bill, record)) {
-      continue; // a later payment moved the bill on
     } else if (key === 'paidSoFar') {
-      data.paidSoFar = Math.max(0, round2(bill.paidSoFar + before - after));
-    } else if (plain(key, bill[key]) === after) {
-      data[key] = DAYS.has(key) && before ? fromYmd(before) : before;
+      if (isLast || (isMoved && isStill)) data.paidSoFar = Math.max(0, round2(bill.paidSoFar + before - after));
+    } else if (key === 'nextDue' && isMoved) {
+      data.nextDue = fromYmd(shiftDue(bill, due, -stepsOf(bill, [before, after])));
+    } else if ((isLast || isMoved) && isStill) {
+      data[key] = asColumn(key, before);
     }
   }
   return data;
 }
 
-/** @param {{ recurringId: string, record: Object }[]} payments - to take back, in this order */
-async function changeBack(payments) {
-  if (!payments.length) return [];
-  const bills = await prisma.recurring.findMany({ where: { id: { in: payments.map(p => p.recurringId) } } });
-  return bills.flatMap(bill => {
-    const data = {};
-    for (const p of payments) if (p.recurringId === bill.id) Object.assign(data, takeBack({ ...bill, ...data }, p.record));
-    return Object.keys(data).length ? [prisma.recurring.update({ where: { id: bill.id }, data })] : [];
-  });
+/**
+ * What becomes of a bill when some of its payments turn out different, or did not happen. Those that came after
+ * them count once more, on top of what is then there.
+ * @param {Object} bill
+ * @param {{ id: string, total: number, currency: string, ymd: string, record: Object }[]} payments - all that count for it
+ * @param {Map<string, Object|null>} changes - by id: the payment as it is from now on, or null when it is gone
+ * @returns {{ data: Object, records: Map<string, Object>, bill: Object }} what to save on the bill, and on the payments
+ *   as far as that changes, and the bill afterwards with what to say about the last payment
+ */
+export function recount(bill, payments, changes) {
+  const all = payments.toSorted((a, b) => a.record.at - b.record.at);
+  const first = all.findIndex(p => changes.has(p.id));
+  const again = first < 0 ? [] : all.slice(first);
+  let now = bill;
+  for (const { record } of again.toReversed()) now = { ...now, ...takeBack(now, record) };
+  let last = null;
+  const records = new Map();
+  for (const { id, record, ...earlier } of again) {
+    const payment = changes.has(id) ? changes.get(id) : earlier;
+    if (!payment) continue;
+    const isPart = payment.isPart ?? record.isPart;
+    // What completed a part is a part itself without that one.
+    const isRest = !changes.has(id) && record.set.paidSoFar?.[0] > 0;
+    // What was for a later date is still for that one, and not for what is open again.
+    const isLater = record.for > toYmd(now.nextDue) && periodOf({ ...now, nextDue: fromYmd(record.for) }, payment.ymd) === 'next';
+    const plan = planPayment(now, payment, { isPart: isPart ?? (isRest ? true : null), ...(isLater && { due: record.for }) });
+    const made = { ...plan.record, at: record.at, isPart };
+    if (!isDeepStrictEqual(made, record)) records.set(id, made);
+    now = { ...now, ...plan.data };
+    last = plan.bill;
+  }
+  const data = Object.fromEntries(Object.entries(changeOf(bill, now)).map(([key, [, after]]) => [key, asColumn(key, after)]));
+  return { data, records, bill: { ...last, ...now } };
 }
 
-const paymentsIn = entries => entries.filter(e => e.recurringId && e.billChange)
-  .sort((a, b) => a.billChange.due.localeCompare(b.billChange.due) || new Date(a.date) - new Date(b.date));
+/**
+ * What was logged for their bills since that day, the newest first.
+ * @param {string} [billId] - only for this one
+ */
+export const paymentsSince = (user, since, billId) => prisma.receipt.findMany({
+  where: { userId: user.id, recurringId: billId || { not: null }, date: { gte: fromYmd(since) } }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }], take: 20,
+});
 
-/** The updates that put bills back when these entries or transfers are deleted. */
-export const undoPayments = entries => changeBack(paymentsIn(entries).reverse().map(({ recurringId, billChange }) => ({ recurringId, record: billChange })));
+/** An entry or a transfer, as a payment. A divided slip pays with all of it. */
+const asPayment = (user, { id, recurringId, billChange, date, total, slipTotal, amount, currency }) => ({
+  id, recurringId, record: billChange, ymd: toYmd(date), total: slipTotal ?? total ?? amount, currency: currency ?? user.currency,
+});
 
-/** The updates that count them again, when they come back. */
-export const redoPayments = entries => changeBack(paymentsIn(entries).map(({ recurringId, billChange: { due, set = {} } }) => ({
-  recurringId,
-  // Taking back that it was taken back.
-  record: { due: set.nextDue?.[0] ?? due, set: Object.fromEntries(Object.entries(set).map(([key, [before, after]]) => [key, [after, before]])) },
-})));
+/** Every entry and transfer that counts as a payment of these bills. */
+async function paymentsOf(user, ids) {
+  const where = { userId: user.id, recurringId: { in: ids }, NOT: { billChange: { equals: Prisma.DbNull } } };
+  const select = { id: true, recurringId: true, billChange: true, date: true };
+  const [entries, transfers] = await Promise.all([
+    prisma.receipt.findMany({ where, select: { ...select, total: true, slipTotal: true, currency: true } }),
+    prisma.transfer.findMany({ where, select: { ...select, amount: true } }),
+  ]);
+  return [['receipt', entries], ['transfer', transfers]].flatMap(([model, rows]) => rows.map(row => ({ model, ...asPayment(user, row) })));
+}
+
+const saveRecords = (records, payments) => [...records].map(([id, billChange]) => prisma[payments.find(p => p.id === id).model].update({ where: { id }, data: { billChange } }));
+
+/**
+ * The updates for a bill when one of its payments turns out different.
+ * @param {string} id - of the entry
+ * @param {{ total: number, currency: string, ymd: string, isPart?: boolean }|null} payment - as it is now. Null: it pays something else
+ * @returns {Promise<{ updates: Promise[], record: Object, bill: Object|null }>} record: to keep with that entry.
+ *   bill: what to say about it, or null when nothing came of it
+ */
+export async function changedPayment(user, bill, id, payment) {
+  const payments = await paymentsOf(user, [bill.id]);
+  const { data, records, bill: after } = recount(bill, payments, new Map([[id, payment]]));
+  const record = records.get(id) ?? payments.find(p => p.id === id).record;
+  records.delete(id);
+  const isChanged = Object.keys(data).length > 0;
+  return {
+    updates: [...(isChanged ? [prisma.recurring.update({ where: { id: bill.id }, data })] : []), ...saveRecords(records, payments)],
+    record, bill: isChanged || isLatestPayment(after, record) ? after : null,
+  };
+}
+
+/**
+ * What becomes of the bills when entries or transfers that paid them are deleted.
+ * @param {Object[]} gone
+ * @returns {Promise<{ updates: Promise[], open: Object[], kept: Object[] }>} open: the bills that this changes, as they are then.
+ *   kept: for withPayments(), when they come back
+ */
+export async function withoutPayments(user, gone) {
+  const paid = gone.filter(e => e.recurringId && e.billChange);
+  const ids = [...new Set(paid.map(e => e.recurringId))];
+  if (!ids.length) return { updates: [], open: [], kept: [] };
+  const [bills, payments] = await Promise.all([prisma.recurring.findMany({ where: { userId: user.id, id: { in: ids } } }), paymentsOf(user, ids)]);
+  const changes = new Map(paid.map(e => [e.id, null]));
+  const updates = [];
+  const open = [];
+  const kept = bills.map(bill => {
+    const own = payments.filter(p => p.recurringId === bill.id);
+    const { data, records } = recount(bill, own, changes);
+    if (Object.keys(data).length) {
+      updates.push(prisma.recurring.update({ where: { id: bill.id }, data }));
+      open.push({ ...bill, ...data });
+    }
+    updates.push(...saveRecords(records, own));
+    return { id: bill.id, set: changeOf(bill, data), records: own.filter(p => records.has(p.id)).map(({ id, model, record }) => ({ id, model, record })) };
+  });
+  return { updates, open, kept };
+}
+
+/**
+ * Make a bill what it was before something was done to it.
+ * @param {Object} earlier - that whole row
+ * @returns {{ update: Promise, kept: Object }} kept: as in withoutPayments()
+ */
+export function restoreBill(bill, { id, userId, createdAt, homeAmount, ...data }) {
+  return { update: prisma.recurring.update({ where: { id }, data }), kept: { id, set: changeOf(bill, data), records: [] } };
+}
+
+/**
+ * What becomes of the bills when that is undone. Whoever paid or changed one in the meantime keeps that: then what
+ * comes back counts on top of it.
+ * @param {Object[]} kept - from withoutPayments()
+ * @param {Object[]} back - the entries and transfers that come back; they get another `billChange` when that is so
+ * @returns {Promise<{ updates: Promise[], changed: Object[], same: Object[] }>} changed: the bills as they are then, each
+ *   with how it was in `before`; same: those left alone, because they changed since
+ */
+export async function withPayments(user, kept, back) {
+  const bills = kept.length ? await prisma.recurring.findMany({ where: { userId: user.id, id: { in: kept.map(k => k.id) } } }) : [];
+  const result = { updates: [], changed: [], same: [] };
+  for (const bill of bills) {
+    const { set, records } = kept.find(k => k.id === bill.id);
+    const own = back.filter(row => row.recurringId === bill.id && row.billChange).sort((a, b) => a.billChange.at - b.billChange.at);
+    let data = {};
+    if (Object.entries(set).every(([key, [, after]]) => plain(key, bill[key]) === after)) {
+      data = Object.fromEntries(Object.entries(set).map(([key, [before]]) => [key, asColumn(key, before)]));
+      result.updates.push(...records.map(({ id, model, record }) => prisma[model].updateMany({ where: { id, userId: user.id }, data: { billChange: record } })));
+    } else {
+      for (const row of own) {
+        const plan = planPayment({ ...bill, ...data }, asPayment(user, row), { isPart: row.billChange.isPart });
+        row.billChange = plan.record;
+        Object.assign(data, plan.data);
+      }
+    }
+    if (!Object.keys(changeOf(bill, data)).length) { if (!own.length) result.same.push(bill); continue; }
+    result.updates.push(prisma.recurring.update({ where: { id: bill.id }, data }));
+    result.changed.push({ ...bill, ...data, before: bill });
+  }
+  return result;
+}
 
 /** Skip one due date without logging anything. A single payment has no next one: it is off the list. */
 export const skipRecurring = inTurn(async (user, id) => {

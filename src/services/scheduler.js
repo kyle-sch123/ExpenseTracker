@@ -58,16 +58,19 @@ async function remindBills(user, today) {
   for (const { bill: { id }, date } of dueBetween(bills.filter(b => b.autoLog), addDays(today, -30), addDays(today, 1))) {
     const bill = await ownRecurring(user, id); // the payment before this one changed it
     if (!bill.active || toYmd(bill.nextDue) > date) continue; // they were faster
-    const amount = toPay(bill);
-    if (!(await payCardBill(user, bill, { date, due: date }))) {
-      await createEntry(user, {
-        type: bill.type, amount, currency: bill.currency, merchant: bill.merchant,
-        category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date,
-      }, { source: 'recurring', today, bill, due: date });
-    }
-    await queueNotice(user, {
-      kind: 'bill', dedupeKey: `logged:${bill.id}:${date}`, expiresAt: fromYmd(addDays(today, 7)),
-      body: `🔁 Logged ${bill.merchant}: ${formatMoney(amount, bill.currency)}`,
+    // Once for each date: who deletes such a payment does not want it back the next day.
+    await once(`bill:${bill.id}:${date}:logged`, async () => {
+      const amount = toPay(bill);
+      if (!(await payCardBill(user, bill, { date, due: date }))) {
+        await createEntry(user, {
+          type: bill.type, amount, currency: bill.currency, merchant: bill.merchant,
+          category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date,
+        }, { source: 'recurring', today, bill, due: date });
+      }
+      await queueNotice(user, {
+        kind: 'bill', dedupeKey: `logged:${bill.id}:${date}`, expiresAt: fromYmd(addDays(today, 7)),
+        body: `🔁 Logged ${bill.merchant}: ${formatMoney(amount, bill.currency)}`,
+      });
     });
   }
 

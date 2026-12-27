@@ -5,6 +5,7 @@ import { categoryLabel } from '../config/categories.js';
 import { normalizeMerchant } from '../config/merchants.js';
 import { formatMoney } from '../utils/money.js';
 import { listOf } from '../utils/text.js';
+import { accountKind } from '../services/accounts.js';
 import { KEPT_DAYS, listRemoved } from '../services/removed.js';
 import { extractAmount } from './quickAdd.js';
 import { entryLine } from './messages.js';
@@ -16,12 +17,14 @@ const IT = '(?:it|that|this|them|those|these|all of (?:it|them)|the last(?: one)
 const DELETE = '(?:delete|deleting|deletion|remove|removing|removal|undo|undoing)';
 
 /** What one removal took away, by name, to find it and to show it. */
-const namesIn = ({ entries, bills, goal, category, trip }) => [...[...entries, ...bills].map(e => e.merchant), goal?.name, category && categoryLabel(category.name), trip?.destination].filter(Boolean);
+const namesIn = ({ entries, bills, goal, category, trip, account }) => [
+  ...[...entries, ...bills].map(e => e.merchant), goal?.name, category && categoryLabel(category.name), trip?.destination, account?.name,
+].filter(Boolean);
 
 /** @returns {Promise<boolean>} false when nothing that was removed is called that */
 async function bringNamed(ctx, said) {
   const money = extractAmount(said);
-  const key = normalizeMerchant((money ? money.rest : said).replace(/^(?:(?:the|my|that)\s+)+|\s+(?:please|again|one|expense|goal|category)$/gi, ''));
+  const key = normalizeMerchant((money ? money.rest : said).replace(/^(?:(?:the|my|that)\s+)+|\s+(?:please|again|one|expense|goal|category|account)$/gi, ''));
   if (!key && !money) return false;
   const found = (await listRemoved(ctx.user)).find(r => (!key || namesIn(r).some(name => normalizeMerchant(name).includes(key)))
     && (!money || r.entries.some(e => e.total === money.amount)));
@@ -33,7 +36,8 @@ async function bringNamed(ctx, said) {
 async function showRemoved(ctx) {
   const removed = await listRemoved(ctx.user, { take: SHOWN });
   if (!removed.length) return ctx.reply(`🗑️ You removed nothing in the last ${KEPT_DAYS} days.`);
-  const line = ({ entries, moved, bills, goal, category, trip }) => {
+  const line = ({ entries, moved, bills, goal, category, trip, account }) => {
+    if (account) return `${accountKind(account.kind).emoji} The account ${account.name}`;
     if (goal) return `🐖 The goal ${goal.name}`;
     if (category) return `🏷️ The category ${categoryLabel(category.name)}`;
     if (trip) return `🚗 The trip${trip.destination ? ` to ${trip.destination}` : ''}, ${trip.km} km`;

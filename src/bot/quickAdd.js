@@ -14,6 +14,7 @@ import { categoryLabel, isIncomeCategory, matchCategory } from '../config/catego
 import { spellOut } from './emoji.js';
 import { itemsOf } from './headings.js';
 import { takeNumbers } from './longNumbers.js';
+import { onStoreAccount } from './owed.js';
 import { isCategoryName, nameOfPlace, readPlace } from './places.js';
 
 export const PAYMENT_METHODS = ['Cash', 'Card', 'Online', 'EFT'];
@@ -204,6 +205,9 @@ const FREQUENCY_RULES = [
   // "By month end" is a deadline for one payment, which dates.js reads.
   [/(?<!\b(?:by|before|until|till)\s+(?:the\s+)?)(?:\b(?:(?:on|at)\s+)?(?:the\s+)?(?:last\s+day|end)\s+of\s+(?:the\s+|every\s+|each\s+)?month\b|\b(?:(?:at|on)\s+)?month[- ]?end\b(?!\s+(?:(?:food|grocery)\s+)?(?:shop(?:ping)?|groceries)\b))/i, () => ({ frequency: 'monthly', day: 31 })],
   [new RegExp(`\\b(?:every|each)\\s+${COUNT}\\s+${WEEKDAY}\\b`, 'i'), m => every('weekly', count(m[1]), { weekday: m[2].toLowerCase() })],
+  // "Every 2 weeks on fridays", "fortnightly on friday"
+  [new RegExp(`\\b(?:every|each)\\s+${COUNT}\\s+weeks?\\s+(?:on\\s+)?(?:a\\s+)?${WEEKDAY}s?\\b`, 'i'), m => every('weekly', count(m[1]), { weekday: m[2].toLowerCase() })],
+  [new RegExp(`\\b(?:fortnightly|bi-?weekly|every\\s+fortnight)\\s+(?:on\\s+)?(?:a\\s+)?${WEEKDAY}s?\\b`, 'i'), m => every('weekly', 2, { weekday: m[1].toLowerCase() })],
   [new RegExp(`\\b(?:every|each)\\s+${COUNT}\\s+(week|month|year)s?\\b`, 'i'), m => every(BASE[m[2].toLowerCase()], count(m[1]))],
   // "weekly on fridays", "every week on friday" and just "on fridays"
   [new RegExp(`\\b(?:(?:weekly|(?:every|each|once\\s+a)\\s+week)\\s+(?:on\\s+)?(?:a\\s+)?${WEEKDAY}s?|on\\s+${WEEKDAY}s)\\b`, 'i'), m => ({ frequency: 'weekly', weekday: (m[1] || m[2]).toLowerCase() })],
@@ -712,7 +716,7 @@ const BANK_NAME = /^(?:fnb|absa|capitec|nedbank|tyme\w*|investec|discovery|stand
  * @param {Object[]} [accounts]
  * @returns {{ accountId?: string, rest: string }}
  */
-const BOUGHT_THERE = /(?<!\p{L})(?!(?:i|we|have|just|also|re-?paid|paid|payment|r|rands?|zar|today|yesterday)(?!\p{L}))\p{L}/iu;
+const BOUGHT_THERE = /(?<!\p{L})(?!(?:i|we|have|just|also|re-?paid|paid|pay|payment|instal+ments?|minimum|monthly|this|month|for|on|to|towards|off|of|my|the|r|rands?|zar|today|yesterday)(?!\p{L}))\p{L}/iu;
 export function takeAccount(text, accounts = []) {
   const bank = a => normalizeMerchant(a.name).match(BANK_NAME)?.[0];
   const names = accounts
@@ -927,6 +931,11 @@ const FROM_ELSEWHERE = /\s(?:paid\s+)?(?:(?:from|out\s+of|uit)\s+(?:my\s+|the\s+
  */
 export function takeSource(text, accounts = []) {
   const kept = takeAccount(text, accounts);
+  // "Shoes 450 on my Truworths account" is as good as "on account at Truworths".
+  const store = kept.accountId ? null : onStoreAccount(text);
+  if (store && BOUGHT_THERE.test(`${store.before} ${store.after}`)) {
+    return { paymentMethod: 'Store account', ...(store.shop && { unkept: 'store' }), rest: `${store.before}${store.shop ? ` at ${store.shop}` : ''}${store.after}` };
+  }
   const m = kept.accountId ? null : text.match(FROM_ELSEWHERE);
   if (!m) return kept;
   const rest = `${text.slice(0, m.index)} ${text.slice(m.index + m[0].length)}`;

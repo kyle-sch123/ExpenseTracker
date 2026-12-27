@@ -11,7 +11,8 @@ import { addDays, addMonths, fromYmd, isYmd, nearestMonthDay, toYmd, todayIn } f
 import { forget, inTurn, remember } from '../utils/turns.js';
 import { oneLine } from '../utils/text.js';
 import { normalizeMerchant } from '../config/merchants.js';
-import { checkOpen, isBillFor, matchPayments, ownRecurring, toPay, undoPayments } from './recurring.js';
+import { checkOpen, isBillFor, matchPayments, ownRecurring, toPay, withoutPayments } from './recurring.js';
+import { keepAccount } from './removed.js';
 import { checkRoom } from './room.js';
 
 // `owed`: a balance below zero is normal, so "3500" means 3500 to pay back.
@@ -257,10 +258,12 @@ const keepUnique = (user, { id, isMain, payments }) => [
 
 const said = (user, balance) => ({ balance, balanceAt: new Date(), balanceDay: fromYmd(todayIn(user.timezone)) });
 
+const checkPlace = accounts => { if (accounts.length >= MAX_ACCOUNTS) throw new UserError(`You can keep up to ${MAX_ACCOUNTS} accounts.`); };
+
 /** @param {{ name?, kind?, balance?, payments?, isMain?, interest?, monthly?, creditLimit?, statementDay?, dueDay? }} input */
 export const createAccount = inTurn(async (user, input) => {
   const accounts = await ownAccounts(user);
-  if (accounts.length >= MAX_ACCOUNTS) throw new UserError(`You can keep up to ${MAX_ACCOUNTS} accounts.`);
+  checkPlace(accounts);
   const data = await readAccount(user, input, accounts, null);
   const main = accounts.find(a => a.isMain);
   // The bank comes before cash, unless they chose the other one themselves.
@@ -308,20 +311,42 @@ export const restoreBalance = inTurn(async (user, { id, balance, balanceAt, bala
   return (await listAccounts(user)).find(a => a.id === id);
 });
 
-/** Entries stay; they just no longer belong to an account. */
+/**
+ * Entries stay; they just no longer belong to an account.
+ * @returns {Promise<Object>} the account, and in `kept` what brings it back
+ */
 export const deleteAccount = inTurn(async (user, id) => {
   const accounts = await ownAccounts(user);
   const account = accounts.find(a => a.id === String(id));
   if (!account) throw notFound();
   const heir = account.isMain && EVERYDAY.map(kind => accounts.find(a => a.kind === kind && a.id !== account.id)).find(Boolean);
+  const kept = await keepAccount(user, account);
   await prisma.$transaction([
+    ...(kept ? [kept.save] : []),
     prisma.account.delete({ where: { id: account.id } }),
     prisma.transfer.deleteMany({ where: { userId: user.id, fromId: null, toId: null } }),
     ...(heir ? [prisma.account.update({ where: { id: heir.id }, data: { isMain: true } })] : []),
   ]);
   forget();
-  return account;
+  return { ...account, kept: kept?.id };
 });
+
+/**
+ * One that was removed comes back (restore.js).
+ * @returns {Promise<{ row: Object, updates: Promise[] }>} the account without what another one is for by now, and what changes at the others
+ */
+export async function accountBack(user, account) {
+  const accounts = await ownAccounts(user);
+  checkPlace(accounts);
+  if (accounts.some(a => a.name.toLowerCase() === account.name.toLowerCase())) {
+    throw new UserError(`You have another account called ${account.name} by now. Give that one a different name first.`, { status: 409 });
+  }
+  const taken = accounts.flatMap(a => a.payments);
+  return {
+    row: { ...account, payments: account.payments.filter(p => !taken.includes(p)) },
+    updates: account.isMain ? [prisma.account.updateMany({ where: { userId: user.id, NOT: { id: account.id } }, data: { isMain: false } })] : [],
+  };
+}
 
 // ── Transfers ────────────────────────────────────────────────────────────────
 
@@ -395,7 +420,7 @@ export const listTransfers = (user, { take = 50 } = {}) => prisma.transfer.findM
 export const deleteTransfer = inTurn(async (user, id) => {
   const transfer = await prisma.transfer.findFirst({ where: { id: String(id), userId: user.id }, include: { from: true, to: true } });
   if (!transfer) throw new UserError('That transfer was not found.', { status: 404, code: 'NOT_FOUND' });
-  await prisma.$transaction([...await undoPayments([transfer]), prisma.transfer.delete({ where: { id: transfer.id } })]);
+  await prisma.$transaction([...(await withoutPayments(user, [transfer])).updates, prisma.transfer.delete({ where: { id: transfer.id } })]);
   return transfer;
 });
 

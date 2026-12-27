@@ -10,16 +10,17 @@ import { cut, listOf } from '../utils/text.js';
 import { setSession } from '../services/conversationState.js';
 import { accountKind } from '../services/accounts.js';
 import {
-  dueBetween, findRecurring, isBillFor, isOnce, listRecurring, monthlyCost, rhythm, skipRecurring, toPay, updateRecurring,
+  dueBetween, findRecurring, isBillFor, isOnce, listRecurring, monthlyCost, paymentsSince, rhythm, skipRecurring, toPay, updateRecurring,
 } from '../services/recurring.js';
 import { MOST_IN_BUTTON, billLine, cardsToPay, reminded } from '../services/reminders.js';
 import { PAYDAY } from './aboutMe.js';
 import { PAY_OFF_COMMANDS, paysCard } from './accounts.js';
 import { EACH_MONTH, PAID_IT, onADay, paidOn } from './answers.js';
-import { billName, dueNote, knownBill, knownNote, saveBill, saveEntries } from './entries.js';
+import { billName, dueNote, findNamed, knownBill, knownNote, saveBill, saveEntries } from './entries.js';
 import { cardLines, clean, money, plural } from './messages.js';
 import { paysBack } from './people.js';
 import { extractAmount, extractFrequency, extractPayment, looksLikeQuestion, parseQuickAdd, readBillDay, takeSource } from './quickAdd.js';
+import { askToDelete } from './undo.js';
 
 const EXAMPLE = '*remind me to pay the plumber 850 on friday*';
 
@@ -289,12 +290,34 @@ const dueNow = (ctx, bills) => dueBetween(bills.filter(b => b.type === 'expense'
   .filter((d, i, list) => list.findIndex(o => o.bill.id === d.bill.id) === i);
 
 /** "Not yet", about a bill: nothing changes, and they hear how to say it later. */
-async function notYet(ctx) {
+async function notYet(ctx, isPayment) {
   const { due: told } = await reminded(ctx.user, ctx.today);
   const due = told.length ? told : dueNow(ctx, await listRecurring(ctx.user));
-  if (!due.length) return ctx.last?.kind === 'asked' ? ctx.reply('👍 OK, I left it as it is.') : false;
+  if (!due.length && ctx.last?.kind === 'asked') return ctx.reply('👍 OK, I left it as it is.');
+  if (!due.length) return isPayment ? wasNotPaid(ctx, '') : false;
   const names = due.map(d => d.bill.merchant);
   return ctx.reply(`👍 OK, ${names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)} stay` : `${names[0]} stays`} on your list. Send *paid ${names[0].toLowerCase()}* when it is done.`);
+}
+
+const HEARD_OF_IT = 10; // days in which they notice that a debit order did not go off
+
+/**
+ * "Rent is not paid yet", "the gym debit order bounced": what was logged for it can go again. Otherwise it is still on the list.
+ * @param {string} said - which one. Without a name: the payment that was logged last
+ * @param {{ byBank?: boolean }} [how] - byBank: the bank did not pay it, which can happen to any expense
+ */
+async function wasNotPaid(ctx, said, { byBank = false } = {}) {
+  const name = clean(said).replace(/^(?:the|my|our)\s+/i, '').replace(/(?:^|\s+)(?:it|that|this|(?:debit\s*order|debietorder|bill|payment)s?)$/i, '');
+  const bill = name && await billCalled(ctx.user, name).catch(() => null);
+  if (name && !bill && !byBank) return false;
+  const since = addDays(ctx.today, -HEARD_OF_IT);
+  const logged = name && !bill ? [(await findNamed(ctx, { name, date: null, amount: null }, { days: HEARD_OF_IT }))?.entry].filter(Boolean) : await paymentsSince(ctx.user, since, bill?.id);
+  if (!name && logged.length > 1 && toYmd(logged[0].date) === toYmd(logged[1].date)) {
+    const [one, two] = logged;
+    return ctx.reply(`Which one was not paid? Send its name, like *${one.merchant.toLowerCase()} bounced* or *${two.merchant.toLowerCase()} bounced*.`);
+  }
+  if (logged.length) return askToDelete(ctx, logged[0], 'Remove', logged[0].recurringId ? '\n\n_Then it is still to be paid._' : '');
+  return bill ? billStatus(ctx, bill.merchant) : false;
 }
 
 // ── Money coming in ──────────────────────────────────────────────────────────
@@ -390,8 +413,8 @@ async function billStatus(ctx, name) {
 
 /** "Move gym to the 15th": another day for a bill on the list. False when it is no bill, or no day. */
 async function movedBill(ctx, name, when) {
-  if (extractAmount(when) && !readBillDay(when)) return false;
-  if (!isWhen(when, ctx.today)) return false;
+  const isDay = readBillDay(when) || !extractDate(when, ctx.today, { future: true }).rest.trim(); // "28 january", and not "650 from january"
+  if ((extractAmount(when) && !isDay) || !isWhen(when, ctx.today)) return false;
   const bill = await billCalled(ctx.user, clean(name).replace(/^(?:the|my|our)\s+|\s+(?:bill|due\s+date|date|day)$/gi, '')).catch(() => null);
   return bill ? moveBill(ctx, bill, when) : false;
 }
@@ -412,10 +435,23 @@ export async function changeBill(ctx, name, text, { exact = false } = {}) {
   return true;
 }
 
-/** The next time it is that day, and which day of the month that is for a bill that comes back then. */
-function dayOf(text, today) {
+const WEEKDAY = /^(?:(?:on|to|every|each)\s+)*(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?s?$/i;
+
+/**
+ * When a bill is due that moves to another day, and which day of the month that is when it comes back then.
+ * "The 28th" is the one nearest to when it is due now: what was paid already is not asked for again.
+ */
+function dayOf(text, today, bill) {
   const day = readBillDay(text);
-  return { day, nextDue: day ? nearestMonthDay(day, today, true) : extractDate(text, today, { future: true }).date };
+  const next = day ? nearestMonthDay(day, today, true) : extractDate(text, today, { future: true }).date;
+  if (!next || isOnce(bill) || !(day || (bill.frequency === 'weekly' && WEEKDAY.test(text)))) return { day, nextDue: next };
+  const due = toYmd(bill.nextDue);
+  // The car licence of June stays in June.
+  const inItsMonth = day && nearestMonthDay(day, `${due.slice(0, 7)}-01`, true);
+  if (inItsMonth >= next && (bill.frequency === 'yearly' || bill.interval > 1)) return { day, nextDue: inItsMonth };
+  const around = [-1, 0, 1].map(n => (day ? nearestMonthDay(day, addMonths(`${due.slice(0, 7)}-01`, n), true) : addDays(next, 7 * (Math.round(diffDays(due, next) / 7) + n))));
+  const far = ymd => (ymd < due ? diffDays(due, ymd) - 1 : diffDays(ymd, due)); // about as far: the earlier one
+  return { day, nextDue: [next, ...around.filter(ymd => ymd > next)].reduce((best, ymd) => (far(ymd) < far(best) ? ymd : best)) };
 }
 
 /**
@@ -424,7 +460,7 @@ function dayOf(text, today) {
  */
 export async function moveBill(ctx, before, text) {
   const { user, today } = ctx;
-  const { nextDue, day } = dayOf(text, today);
+  const { nextDue, day } = dayOf(text, today, before);
   if (!nextDue) return false;
   const bill = await updateRecurring(user, before.id, { nextDue, ...(day && { anchorDay: day }) });
   await ctx.done('bills', { bills: [{ id: bill.id, before }] });
@@ -443,14 +479,16 @@ export async function dueThen(ctx, note, text) {
   const ids = note.kind === 'bills' ? note.bills.map(b => b.id) : note.kind === 'several' && !note.ids?.length ? note.list.filter(one => one.kind === 'bills').flatMap(one => one.bills.map(b => b.id)) : [];
   const when = text.replace(DUE_THEN, '');
   if (!ids.length || extractAmount(when)?.rest === '' || !isWhen(when, ctx.today)) return false;
-  const { nextDue, day } = dayOf(when, ctx.today);
-  if (!nextDue || nextDue < ctx.today) return false;
   const bills = (await listRecurring(ctx.user)).filter(b => ids.includes(b.id));
   if (!bills.length) return false; // deleted since
+  const days = bills.map(bill => dayOf(when, ctx.today, bill));
+  if (days.some(({ nextDue }) => !nextDue || nextDue < ctx.today)) return false;
   const moved = [];
-  for (const { id } of bills) moved.push(await updateRecurring(ctx.user, id, { nextDue, ...(day && { anchorDay: day }) }));
+  for (const [i, { nextDue, day }] of days.entries()) moved.push(await updateRecurring(ctx.user, bills[i].id, { nextDue, ...(day && { anchorDay: day }) }));
   await ctx.done('bills', { bills: bills.map(before => ({ id: before.id, before })) });
-  await ctx.reply(`📅 ${moved.map(bill => `*${bill.merchant}*: ${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)}`).join('\n📅 ')}\n${dueNote(ctx, moved[0])}`);
+  const areTogether = days.every(({ nextDue }) => nextDue === days[0].nextDue);
+  const line = bill => `📅 *${bill.merchant}*: ${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)}${areTogether ? '' : `, due ${relativeDay(bill.nextDue, ctx.today, { inline: true })}`}`;
+  await ctx.reply([...moved.map(line), areTogether && dueNote(ctx, moved[0])].filter(Boolean).join('\n'));
   return true;
 }
 
@@ -602,6 +640,13 @@ async function askedToRemind(ctx, text) {
 
 // ── The list ─────────────────────────────────────────────────────────────────
 
+const A_BILL = "(?:no[,.!]?\\s+)?(?:the\\s+|my\\s+|our\\s+)?([\\p{L} '&-]{2,40}?)";
+const NOT = "(?:\\s+(?:still\\s+)?(?:not|never)|n['’]?t)";
+const SO_REMOVE_IT = "(?:[\\s,.;:-]+(?:(?:so|please|and|then)\\s+)*(?:delete|remove|undo|scrap|cancel|reverse|take)(?:\\s+[\\p{L}'&-]+){0,4})?[.!]*$";
+const NOT_PAID = new RegExp(`^${A_BILL}\\s+(?:is|are|was|were|has|have)${NOT}(?:\\s+(?:yet|been|actually))*\\s+(?:paid|debited|(?:gone|come|taken)\\s+(?:off|out|through))(?:\\s+(?:yet|this\\s+month))*${SO_REMOVE_IT}`, 'iu');
+const DID_NOT_PAY = new RegExp(`^(?:no[,.!]?\\s+)?(?:(?:i|we)\\s+)?(?:have|did)${NOT}(?:\\s+(?:yet|even|actually))*\\s+pa(?:y|id)\\s+(?:for\\s+)?(?:the\\s+|my\\s+|our\\s+)?([\\p{L} '&-]{2,40}?)(?:\\s+(?:yet|this\\s+month|today))*${SO_REMOVE_IT}`, 'iu');
+const BOUNCED = new RegExp(`^${A_BILL}\\s+(?:did${NOT}\\s+(?:go|come)\\s+(?:off|out|through)|(?:(?:has|was|got|is|just)\\s+)*(?:bounced|failed|reversed|returned\\s+unpaid))(?:\\s+(?:yet|again|today|yesterday|this\\s+month|by\\s+the\\s+bank))*${SO_REMOVE_IT}`, 'iu');
+
 export const BILL_COMMANDS = [
   [/^bills:\s+(.*\d.*)$/i, (ctx, m) => paidOrMonthly(ctx, m[1])],
   [/^(?:what(?:'?s|\s+is|\s+are)?|which(?:\s+\p{L}+){0,2}|how\s+much)\b[^\d?]{0,30}?\b(?:com(?:es?|ing)|go(?:es|ing)?)\s+(?:off|out)(?:\s+(?:of\s+)?my\s+(?:account|bank))?(?:\s+(.+?))?\??$/iu, (ctx, m) => comingOff(ctx, m[1])],
@@ -635,7 +680,10 @@ export const BILL_COMMANDS = [
   // "Another 2000 for the rent"
   [/^(?:and\s+)?another\s+(\S*\d.*)$/i, (ctx, m) => paid(ctx, `${m[1].replace(/^(\S+)\s+/, '$1 more ')}`)],
   [/^(?:(?:yes|yep|yeah|ja|ok|okay)[,.!]?\s+)?(?:(?:it'?s|it\s+is|that'?s|all)\s+)?(?:done|sorted)(?:\s+(?:already|now|thanks|thank\s+you))?$/i, async ctx => (await paidReminded(ctx, { isLoose: true })) ?? false],
-  [/^(?:no[,.!]?\s+)?(?:not\s+(?:yet|paid(?:\s+yet)?)|(?:i\s+)?(?:have\s?n'?t|did\s?n'?t)\s+pa(?:y|id)(?:\s+(?:it|that))?(?:\s+yet)?|still\s+(?:have\s+|need\s+)?to\s+pay(?:\s+(?:it|that))?)$/i, notYet],
+  [/^(?:no[,.!]?\s+)?(?:not\s+(?:yet|paid(?:\s+yet)?)|(?:i\s+)?(?:have\s?n'?t|did\s?n'?t)\s+pa(?:y|id)(?:\s+(?:it|that))?(?:\s+yet)?|still\s+(?:have\s+|need\s+)?to\s+pay(?:\s+(?:it|that))?)$/i, (ctx, m) => notYet(ctx, /pa(?:y|id)/i.test(m[0]))],
+  [NOT_PAID, (ctx, m) => wasNotPaid(ctx, m[1])],
+  [DID_NOT_PAY, (ctx, m) => wasNotPaid(ctx, m[1])],
+  [BOUNCED, (ctx, m) => wasNotPaid(ctx, m[1], { byBank: true })],
   // "Rent part payment 4500", "part payment of the rent 4500", "half the rent 4500"
   [/^(.{2,40}?)\s+(?:part(?:ial)?|half)[ -]?payment\s+(?:of\s+)?(\S*\d.*)$/i, (ctx, m) => paid(ctx, `${m[1]} ${m[2]}`)],
   [/^(?:part(?:ial)?|half)[ -]?payment\s+(.*\d.*)$/i, (ctx, m) => paid(ctx, m[1])],

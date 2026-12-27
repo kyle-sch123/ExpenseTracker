@@ -21,6 +21,28 @@ export function storeOf(name) {
   return shop && SELLS.has(findMerchant(shop, { isName: true })?.category) ? shop : null;
 }
 
+const ACCOUNT_WORD = /\s(?:(?:store|shop|clothing|clothes|furniture|retail)\s+)?(?:account|acc|card)(?=[\s,.;!]|$)/i;
+const LEADS_THERE = /(?:\s+(?:on|onto|with|using|by|off|from|to|at))?(?:\s+(?:my|our|the))?\s*$/i;
+const NO_CREDIT = /\b(?:gift|loyalty|rewards?|savings?|shopper|club|points)$/i;
+// The card of a supermarket or a pharmacy gathers points, and the money still leaves the bank. Woolworths has a card to buy on.
+const GIVES_POINTS = shop => ['groceries', 'pharmacy'].includes(findMerchant(shop, { isName: true })?.category) && !/^wool(?:worths|ies)/i.test(shop);
+/**
+ * "Shoes 450 on my Truworths account": the shop, and the words around it.
+ * @returns {{ shop: string|null, before: string, after: string }|null} null when it names no shop where they buy on account; `shop` null: "my clothing account"
+ */
+export function onStoreAccount(text) {
+  const kind = text.match(ACCOUNT_WORD);
+  if (!kind) return null;
+  const words = text.slice(0, kind.index).split(/(?<=\s)(?=\S)/);
+  const without = n => ({ before: words.slice(0, words.length - n).join('').trimEnd().replace(LEADS_THERE, ''), after: text.slice(kind.index + kind[0].length) });
+  for (let n = 1; n <= 4 && n < words.length; n++) { // "Mr Price", "Cape Union Mart"
+    const shop = words.slice(-n).join('').trim();
+    if (/\d/.test(shop) || NO_CREDIT.test(shop) || storeOf(`${shop} account`) !== shop) continue;
+    return /card$/i.test(kind[0]) && GIVES_POINTS(shop) ? null : { shop, ...without(n) };
+  }
+  return ANY_STORE.test(kind[0].trim()) ? { shop: null, ...without(0) } : null;
+}
+
 /** One of their debts: "Truworths", "2400" */
 export function owed(who, sum) {
   const name = who.trim().replace(/^(?:my|our|the)\s+/i, '');

@@ -219,7 +219,8 @@ function rules() {
 // ── Recently deleted ─────────────────────────────────────────────────────────
 
 /** @returns {[string, string, string]} an emoji, what it was, and more about it */
-function describeDeleted({ entries, count, total, moved, bills, goal, category: label, trip }) {
+function describeDeleted({ entries, count, total, moved, bills, goal, category: label, trip, account }) {
+  if (account) return [{ cash: '💵', savings: '🐷', card: '💳', loan: '📄' }[account.kind] || '🏦', account.name, 'Account. What was logged on it belongs to it again.'];
   if (goal) return ['🐖', goal, 'Savings goal'];
   if (label) return ['🏷️', label, 'Category. What was filed under it goes back to it.'];
   if (trip) return ['🚗', trip.destination ? `Trip to ${trip.destination}` : 'Trip', `${trip.km.toLocaleString('en-US')} km on ${formatDay(trip.date, { today: app.today })}`];

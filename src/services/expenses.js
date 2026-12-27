@@ -17,7 +17,7 @@ import { findRule, findRules, learnRule } from './rules.js';
 import { getRate, recentRate } from './fx.js';
 import { chooseAccount, followPayment, loanFor, ownAccounts } from './accounts.js';
 import { checkRoom } from './room.js';
-import { activeBills, checkOpen, isLatestPayment, matchBill, ownRecurring, planPayment, restoreBill, takeBack, undoPayments } from './recurring.js';
+import { activeBills, changedPayment, checkOpen, isLatestPayment, matchBill, ownRecurring, planPayment, restoreBill, withoutPayments } from './recurring.js';
 import { NO_RATE, countShares, readClaim, rescaleDebts, sharesOf } from './debts.js';
 import { budgetAlerts, ownBudgets } from './budgets.js';
 import { dropSlips, eraseRemoved, keepEntries } from './removed.js';
@@ -370,9 +370,9 @@ async function changeOtherParts(user, before, data) {
 /**
  * Work out what a change of the entry means for the bill it pays. Now that its
  * name or amount is right it may turn out to pay one, or another one.
- * @returns {{ id: string|null, record: Object, bill: Object|null, updates: Promise[] }|null}
+ * @returns {Promise<{ id: string|null, record: Object, bill: Object|null, updates: Promise[] }|null>}
  */
-function changePayment(bills, before, data) {
+async function changePayment(user, bills, before, data) {
   const after = { ...before, ...data };
   const { type, merchant, note, category, currency } = after;
   const total = wholeSlip(after);
@@ -380,19 +380,16 @@ function changePayment(bills, before, data) {
   const isAlike = merchant === before.merchant && type === before.type;
   if (isAlike && total === wholeSlip(before) && currency === before.currency && +after.date === +before.date) return null;
 
-  const known = before.recurring;
-  const undone = known ? takeBack(known, before.billChange) : null;
-  const update = (bill, changes) => prisma.recurring.update({ where: { id: bill.id }, data: changes });
+  const known = before.billChange && before.recurring;
   const other = known && isAlike ? null : matchBill(bills, payment);
-  if (other && other.id !== known?.id) {
+  if (other && other.id !== before.recurring?.id) {
     const plan = planPayment(other, payment);
-    return { id: other.id, record: plan.record, bill: plan.bill, updates: [...(known ? [update(known, undone)] : []), update(other, plan.data)] };
+    const left = known ? (await withoutPayments(user, [before])).updates : [];
+    return { id: other.id, record: plan.record, bill: plan.bill, updates: [...left, prisma.recurring.update({ where: { id: other.id }, data: plan.data })] };
   }
   if (!known) return null;
-  if (known.type !== type) return { id: null, record: Prisma.DbNull, bill: null, updates: [update(known, undone)] };
-  if (!isLatestPayment(known, before.billChange)) return null;
-  const plan = planPayment({ ...known, ...undone }, payment);
-  return { id: known.id, record: plan.record, bill: plan.bill, updates: [update(known, { ...undone, ...plan.data })] };
+  if (known.type !== type) return { id: null, record: Prisma.DbNull, bill: null, updates: (await withoutPayments(user, [before])).updates };
+  return { id: known.id, ...await changedPayment(user, known, before.id, payment) };
 }
 
 /** What a shop or a thing is filed under, as they taught it or as it is known. */
@@ -482,7 +479,7 @@ export const updateEntry = inTurn(async (user, id, patch, { learn = true, today 
   const changes = [{ before, data }, ...others];
   // A bill is paid by the slip as a whole; one part keeps the record of it.
   const payer = changes.find(c => c.before.billChange) || changes.find(c => c.before.id === (before.slipId || before.id));
-  const payment = payer && changePayment(bills, payer.before, payer.data);
+  const payment = payer && await changePayment(user, bills, payer.before, payer.data);
   if (payment) {
     for (const change of changes) change.data.recurringId = payment.id;
     payer.data.billChange = payment.record;
@@ -519,13 +516,9 @@ export const payInFull = inTurn(async (user, id) => {
   const entry = await ownEntry(user, id);
   const { recurring: bill, billChange, currency, date } = entry;
   if (!bill?.paidSoFar || !isLatestPayment(bill, billChange)) return null;
-  const undone = takeBack(bill, billChange);
-  const plan = planPayment({ ...bill, ...undone }, { total: wholeSlip(entry), currency, ymd: toYmd(date) }, { isPart: false });
-  await prisma.$transaction([
-    prisma.receipt.update({ where: { id }, data: { billChange: plan.record } }),
-    prisma.recurring.update({ where: { id: bill.id }, data: { ...undone, ...plan.data } }),
-  ]);
-  return plan.bill;
+  const paid = await changedPayment(user, bill, id, { total: wholeSlip(entry), currency, ymd: toYmd(date), isPart: false });
+  await prisma.$transaction([prisma.receipt.update({ where: { id }, data: { billChange: paid.record } }), ...paid.updates]);
+  return paid.bill;
 });
 
 /** Settle a flagged entry: "ok" and "keep" clear the flag, "delete" removes it. */
@@ -550,24 +543,24 @@ async function removeAll(user, entries, transfers = [], bills = []) {
   // Nobody owes a share of something that did not happen.
   const shares = { receiptId: { in: ids }, settledAt: null };
   const [hasShares, payments, known] = await Promise.all([
-    prisma.debt.count({ where: shares }), undoPayments([...entries, ...transfers]),
+    prisma.debt.count({ where: shares }), withoutPayments(user, [...entries, ...transfers].filter(e => !bills.some(b => b.id === e.recurringId))),
     bills.length ? prisma.recurring.findMany({ where: { userId: user.id, id: { in: bills.map(b => b.id) } } }) : [],
   ]);
   const earlier = new Map(bills.filter(b => b.before).map(b => [b.id, b.before]));
   const [changed, gone] = [known.filter(b => earlier.has(b.id)), known.filter(b => !earlier.has(b.id))];
-  const kept = await keepEntries(user, entries, transfers, { gone, changed });
-  const done = await prisma.$transaction([
-    ...payments,
+  const restored = changed.map(b => restoreBill(b, earlier.get(b.id)));
+  const kept = await keepEntries(user, entries, transfers, { gone, changed: [...payments.kept, ...restored.map(r => r.kept)] });
+  await prisma.$transaction([
+    ...payments.updates,
     ...(kept ? [kept.save] : []),
     ...(hasShares ? [prisma.debt.deleteMany({ where: shares })] : []),
     prisma.receipt.deleteMany({ where: { id: { in: ids } } }),
     ...(transfers.length ? [prisma.transfer.deleteMany({ where: { id: { in: transfers.map(t => t.id) } } })] : []),
     ...(gone.length ? [prisma.recurring.deleteMany({ where: { id: { in: gone.map(b => b.id) } } })] : []),
-    ...changed.map(b => restoreBill(user, earlier.get(b.id))),
+    ...restored.map(r => r.update),
   ]);
   if (!kept) await dropSlips(entries);
-  const open = done.slice(0, payments.length).filter(bill => bill.active && !known.some(b => b.id === bill.id));
-  return { entries, moved: transfers.length, bills: { gone, changed, open }, kept: kept?.id };
+  return { entries, moved: transfers.length, bills: { gone, changed, open: payments.open.filter(b => b.active) }, kept: kept?.id };
 }
 
 /**

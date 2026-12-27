@@ -17,7 +17,7 @@ import { entryLine } from './messages.js';
 import { RELATIVE, canBeName, canPayForMe, inSentence } from './names.js';
 import { nameOfPlace, readPlace } from './places.js';
 import { findAmount, isSentence, parseQuickAdd } from './quickAdd.js';
-import { reverse } from './undo.js';
+import { makeWay } from './undo.js';
 
 // ── Which expense ────────────────────────────────────────────────────────────
 
@@ -179,7 +179,7 @@ export async function sameWithPerson(ctx, note, text) {
   const { right, wrong } = parseFollowUp(text) || {};
   if (!right || ctx.replyTo || !note.said || !note.person || (wrong && !isSame(wrong, note.person)) || !(await isPerson(ctx, right))) return null;
   const again = withName(note.said, note.person, inSentence(right));
-  return again && await reverse(ctx, note, { quiet: true }) ? again : null;
+  return again && await makeWay(ctx, note) ? again : null;
 }
 
 const PEOPLE = {
