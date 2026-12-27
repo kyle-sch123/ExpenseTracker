@@ -453,6 +453,7 @@ const NO_NAME = /^(?:i|we|you|he|she|they|it|there|these|those|some(?:one|body|t
 
 const CHANGE_TO = new RegExp(`^(change|edit|fix|correct|update|set|rename)\\s+(.+?)\\s+(?:from\\s+(${NUMBER})\\s+)?to\\s+(.+)$`, 'i');
 const MOVE_TO = /^(?:move|put|file)\s+(\D{2,60}?)\s+(?:to|in|into|under|as)\s+(\D+)$/i;
+const MOVE_SUM = /^(?:move|put|file)\s+((?:the|that|my|this)\s+(?:r\s?)?\d[\d.,]*(?:\s+\D{2,40}?)?)\s+(?:to|in|into|under|as)\s+(\D+)$/i; // and "move 500 to savings" is about money
 const SHOULD_BE = /^(.+?)\s+(?:should(?:\s+(?:be|have\s+been)|'ve\s+been)|must\s+be|needs?\s+to\s+be)\s+(?:actually\s+)?(.+)$/i;
 const NOT_THAT = new RegExp(`^(.+?)\\s+(?:(?:was|is|cost)\\s+)?(${NUMBER})\\s*,?\\s+not\\s+(${NUMBER})$`, 'i');
 const WAS = /^(.+?)\s+(?:was|were|is|are|has|had|costs?|came\s+to|comes\s+to)\s+(actually\s+)?(.+)$/i;
@@ -542,8 +543,9 @@ export function parseNamedChange(input, { today, custom = [] }) {
   if ((m = text.match(CLAIM_IT))) return about(m[2], `claim ${m[1] || ''} from ${m[3]}`.replace(/\s+/g, ' '), 'sure');
   if ((m = text.match(SPLIT_IT)) && !/^r?\s?\d/i.test(m[2])) return about(m[2], `${m[1]} ${m[3]}`, /^split$/i.test(m[1]) ? 'sure' : 'likely'); // "split 600 with Sam" is new
   if ((m = text.match(PAYS_FOR)) && !NO_NAME.test(m[1])) return about(m[2], `claim from ${m[1]}`, 'likely');
-  if ((m = text.match(MOVE_TO))) {
+  if ((m = text.match(MOVE_TO) || text.match(MOVE_SUM))) {
     const place = readPlace(m[2], custom);
+    if (place?.category === 'savings' && /\d/.test(m[1])) return null;
     const read = place && about(m[1], place.isBusiness ? 'for work' : `category ${nameOfPlace(m[2])}`, 'sure');
     return read && { ...read, place };
   }

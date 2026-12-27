@@ -567,9 +567,8 @@ test('a payment settles a debt only in the right direction, and not for somethin
 
 test('someone who paid, without a debt, gets a second opinion', async () => {
   app.state.aiAnswers.push(heard({ intent: 'other' }));
-  assert.match(await say('Thabo paid 500'), /didn't get that/);
+  await app.talk(user, [['Thabo paid 500', 'Thabo paid *R 500.00*. Did you get that money, or was it for something of yours?'], ['i got it', '💰 *Thabo*: *R 500.00*']]);
   assert.equal(app.state.aiRequests.length, 1);
-  assert.equal((await entries()).length, 0);
 });
 
 test('a split by head count saves the expense and asks for the names', async () => {

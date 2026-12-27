@@ -198,7 +198,7 @@ There is more in the menu, by topic.`;
 
 // [topic, what else people call it, title in the menu (up to 24 characters), what is in it (up to 72), the text]
 const HELP_TOPICS = [
-  ['money', /^(?:money|spending|summary|reports?|questions?|search)$/, '📊 See your money', 'Summary, search, compare, prices', `📊 *See your money*
+  ['money', /^(?:money|spending|summar(?:y|ies)|reports?|questions?|search|find|compare|prices?)$/, '📊 See your money', 'Summary, search, compare, prices', `📊 *See your money*
 
 *summary* or *last week*: what you spent, by category
 *left*: what you can still spend this month
@@ -206,7 +206,7 @@ const HELP_TOPICS = [
 *recent*, *search spar*, *search 215*: find an expense
 *price milk*: what you paid for it each time
 *how much on groceries in november?*: ask it in your own words`],
-  ['bills', /^(?:bills?|reminders?|subscriptions?|instal+ments?|debit orders?)$/, '🔁 Bills and reminders', 'Rent, subscriptions, instalments', `🔁 *Bills and reminders*
+  ['bills', /^(?:bills?|remind(?:ers?)?|subscriptions?|recurring|rent|instal+ments?|debit orders?)$/, '🔁 Bills and reminders', 'Rent, subscriptions, instalments', `🔁 *Bills and reminders*
 
 *bill netflix 199 monthly on the 5th*: I remind you the day before
 *remind me to pay the plumber 850 on friday*: something to pay once
@@ -215,7 +215,7 @@ const HELP_TOPICS = [
 *paid 3000 of the rent*: a part of it, and I know what is left
 *netflix is now 229*: another price
 *bills*: what is due and when`],
-  ['plan', /^(?:plan(?:ning)?|budgets?|goals?|savings?|limits?)$/, '🎯 Budgets and goals', 'Limits, and saving for something', `🎯 *Budgets and goals*
+  ['plan', /^(?:plan(?:ning)?|budget(?:s|ing)?|goals?|savings?|save|limits?)$/, '🎯 Budgets and goals', 'Limits, and saving for something', `🎯 *Budgets and goals*
 
 *budget groceries 3000*: I warn you when you get close
 *budget total 15000*: for everything together
@@ -223,7 +223,7 @@ const HELP_TOPICS = [
 *goal holiday 10000 by december*: and I work out how much a month
 *save 500 holiday*: add to it
 *my income is 25000*: then *left* knows what you can spend`],
-  ['fix', /^(?:fix(?:ing)?|corrections?|changes?|mistakes?|undo|edit(?:ing)?)$/, '✏️ Fix something', 'Undo, change, divide a slip', `✏️ *Fix something*
+  ['fix', /^(?:fix(?:ing)?|correct(?:ions?)?|changes?|mistakes?|undo|edit(?:ing)?|delete|remove|wrong|categor(?:y|ies))$/, '✏️ Fix something', 'Undo, change, divide a slip', `✏️ *Fix something*
 
 *undo*: takes back the last thing
 *bring it back*: what you deleted in the last 7 days. *deleted* shows the list
@@ -234,7 +234,7 @@ const HELP_TOPICS = [
 *uber is always transport*: and I remember it
 
 For an older expense, reply to my message about it, or say its name: *change coffee to 50*, *the spar one was yesterday*.`],
-  ['accounts', /^(?:accounts?|balances?|bank|(?:credit )?cards?|cash|loans?)$/, '🏦 Accounts and cards', 'Balances, transfers, credit card', `🏦 *Accounts and cards*
+  ['accounts', /^(?:accounts?|balances?|bank|(?:credit )?cards?|cash|loans?|transfers?)$/, '🏦 Accounts and cards', 'Balances, transfers, credit card', `🏦 *Accounts and cards*
 
 *balance 12000*: what is in your bank, and I keep count from there
 *balance savings 5000*, *balance cash 350*: others too
@@ -243,7 +243,7 @@ For an older expense, reply to my message about it, or say its name: *change cof
 *balance credit card 3500*: what you owe on it
 *credit card limit 20000*, *credit card due on the 10th*
 *accounts*: all of them together`],
-  ['others', /^(?:others?|people|split(?:ting)?|claims?|household|family|debts?|owed|sharing)$/, '🤝 With other people', 'Split, lend, claim back, household', `🤝 *With other people*
+  ['others', /^(?:others?|people|split(?:ting)?|claims?|household|family|debts?|owe[ds]?|shar(?:e|ed|ing)|len[dt]|borrow(?:ed)?|friends?|partner|wife|husband|housemates?|invite)$/, '🤝 With other people', 'Split, lend, claim back, household', `🤝 *With other people*
 
 *split with Sam*: straight after an expense
 *lent Sam 200*, *I owe Kim 100*, *Sam paid me back*
@@ -253,7 +253,7 @@ For an older expense, reply to my message about it, or say its name: *change cof
 *claims*: what is still to come
 *household*: share expenses and budgets at home
 *gift 350 private*: the others at home don't see it`],
-  ['tax', /^(?:tax(?:es)?|work|business|exports?|trips?|travel|vat)$/, '🧾 Work and tax', 'Business, km, Excel and PDF', `🧾 *Work and tax*
+  ['tax', /^(?:tax(?:es)?|work|business|exports?|trips?|travel|vat|sars|kms?|mileage|logbook|excel|pdf|csv|import|(?:bank )?statements?|download)$/, '🧾 Work and tax', 'Business, km, Excel and PDF', `🧾 *Work and tax*
 
 *lunch 340 for work*: a business expense
 *trip 45km to client*: your logbook. *private trip 20km* stays out of the claim
@@ -266,6 +266,13 @@ Send me the CSV or PDF of a bank statement, and I log what is on it.`],
 
 /** @returns {string|null} the help about one topic, by any name for it */
 export const helpAbout = topic => HELP_TOPICS.find(([key, names]) => key === topic.toLowerCase() || names.test(topic.toLowerCase()))?.[4] || null;
+
+/** @returns {string|null} the help about the first thing that a question mentions: "split a bill" is about splitting */
+export function helpIn(question) {
+  const found = HELP_TOPICS.map(([key, names, , , text]) => ({ key, text, at: question.search(new RegExp(names.source.replace('^', '\\b').replace('$', '\\b'), 'i')) })).filter(t => t.at >= 0);
+  const things = found.filter(t => t.key !== 'fix'); // "how do i change a budget" is about budgets
+  return (things.length ? things : found).sort((a, b) => a.at - b.at)[0]?.text || null;
+}
 
 export const HELP_TOPIC_MENU = [
   ...HELP_TOPICS.map(([key, , title, description]) => ({ id: `cmd:help ${key}`, title, description })),

@@ -216,11 +216,14 @@ async function sameWithAmount(ctx, note, text) {
 }
 
 /** The answer to a question that came with buttons, when it is typed. A string is what to read in its place. */
-async function answerTyped(ctx, { kind, buttons, messageId, last }, text) {
+async function answerTyped(ctx, { kind, buttons, messageId, last, replyTo }, text) {
   if (!buttons || (ctx.replyTo && ctx.replyTo !== messageId)) return false;
   const isWaiting = ['failed', 'asked'].includes(kind);
   const button = chosenButton(buttons, text, { isWaiting });
-  if (button?.id.startsWith('say:')) return button.id.slice(4);
+  if (button?.id.startsWith('say:')) {
+    if (replyTo) ctx.replyTo = replyTo;
+    return button.id.slice(4);
+  }
   if (button) return handleAction(ctx, button.id);
   // "Not yet" is what they say about a bill (bills.js).
   if (!isWaiting || !(CLOSES.test(text) || (IS_NO.test(text) && !/^not yet/i.test(text)) || (kind === 'asked' && isUndo(text)))) return false;

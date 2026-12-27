@@ -8,7 +8,8 @@ import { decodeText } from '../utils/csv.js';
 import { UserError } from '../utils/errors.js';
 import { wordsToDigits } from '../utils/numberWords.js';
 import { answering, hasChanged } from '../utils/turns.js';
-import { cut } from '../utils/text.js';
+import { formatMoney } from '../utils/money.js';
+import { cut, listOf } from '../utils/text.js';
 import { interpretText, interpretVoice } from '../services/gemini.js';
 import { previewCsv } from '../services/importer.js';
 import { answerQuestion, parseQuestion, queryFromAi } from '../services/questions.js';
@@ -21,14 +22,16 @@ import { IS_NO, IS_YES } from './answers.js';
 import { runCommand } from './commands.js';
 import { createContext } from './context.js';
 import { isAboutLast } from './corrections.js';
-import { askWhatFor, replyWithSlip, saveEntries, tryCorrection } from './entries.js';
+import { askWhatFor, repliedEntries, replyWithSlip, saveEntries, tryCorrection } from './entries.js';
 import { continueFlow, handleAction, offerImport } from './flows.js';
 import { tryCashBack, tryDiscount, tryFollowUp, tryReturned } from './followUps.js';
 import { takeNumbers } from './longNumbers.js';
 import { changeByName } from './named.js';
-import { answerQuestionAtHome, askAboutPerson } from './people.js';
+import { answerQuestionAtHome, askAboutPerson, askWhoGotIt } from './people.js';
+import { inPlainWords } from './plainWords.js';
 import { severalThings } from './several.js';
 import { findAmount, looksLikeQuestion, looksPrivate, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
+import { isPhrase, isWhatTheySaid, needsYes } from './theirWords.js';
 
 // Longer than any amount, so without one there is nothing to save.
 const ONLY_A_NUMBER = '🔢 I see a phone or account number there, but no amount. With one I can save it, like *airtime 50 for 082 555 0100*.';
@@ -75,8 +78,12 @@ async function respond(ctx, message) {
     case 'interactive': {
       const choice = message.interactive?.button_reply || message.interactive?.list_reply;
       if (choice?.id.startsWith('say:')) { // a whole sentence, as if they had typed it
-        await ctx.takeOpen();
-        return readText(ctx, choice.id.slice(4));
+        const open = await ctx.takeOpen();
+        if (open?.step === 'done') ctx.last = open.data;
+        // It is about what the question was about, which is not always the last expense.
+        if (open?.data?.buttons?.some(b => b.id === choice.id)) ctx.replyTo = open.data.replyTo || null;
+        else if (!(await repliedEntries(ctx))) ctx.replyTo = null;
+        return readText(ctx, choice.id.slice(4), { mayAsk: false });
       }
       if (choice && !(await handleAction(ctx, choice.id))) await ctx.reply(HINT);
       return;
@@ -98,63 +105,91 @@ async function handleText(ctx, input, heard) {
   const typed = String(input || '').replace(/[^\S\n]+/g, ' ').replace(/ ?\n\s*/g, '\n').trim();
   if (!typed) return;
   if (typed.length > MAX_TEXT && !heard) { await ctx.reply(TOO_LONG); return; }
-  const text = wordsToDigits(typed);
+  const text = inPlainWords(wordsToDigits(typed));
   const answer = await continueFlow(ctx, text);
-  if (answer !== true) await readText(ctx, answer || text, heard); // `answer`: what to read in its place
+  if (answer !== true) await readText(ctx, answer || text, { heard }); // `answer`: what to read in its place
 }
 
-/** What somebody says, when it answers no question. */
-async function readText(ctx, input, heard) {
+/**
+ * What our own rules make of it.
+ * @param {{ source?: string, heard?: Object, isSaid?: boolean }} [how] - heard: what Gemini made of a voice note.
+ *   isSaid: Gemini put it in these words, so what does not fit is left alone
+ * @returns {Promise<null | { text: string, entries: Object[]|null, hasNumber: boolean, save: Function }>} null when it was answered
+ */
+async function followRules(ctx, input, how = {}) {
+  const { source = 'text', heard, isSaid } = how;
   const { user } = ctx;
   // "Paid Sam 200 on 0821234567": the number is a note for an expense, and in the way of anything else.
   const numbers = takeNumbers(input);
   const text = numbers && findAmount(numbers.rest) ? numbers.rest : input;
   ctx.said = text;
-  if ((IS_YES.test(text) || IS_NO.test(text)) && !IS_THANKS.test(text) && await answerQuestionAtHome(ctx, IS_YES.test(text))) return;
-  if (!heard && isAdmin(user) && await runAdminCommand(ctx, input)) return;
-  if (/\bcash[\s-]?back\b/i.test(text) && await tryCashBack(ctx, text)) return;
-  if (/\d.*\b(?:off|cheaper|discount|voucher|coupon)\b/i.test(text) && !ctx.replyTo && await tryDiscount(ctx, text)) return;
+  if ((IS_YES.test(text) || IS_NO.test(text)) && !IS_THANKS.test(text) && await answerQuestionAtHome(ctx, IS_YES.test(text))) return null;
+  if (!heard && !isSaid && isAdmin(user) && await runAdminCommand(ctx, input)) return null;
+  if (/\bcash[\s-]?back\b/i.test(text) && await tryCashBack(ctx, text)) return null;
+  if (/\d.*\b(?:off|cheaper|discount|voucher|coupon)\b/i.test(text) && !ctx.replyTo && await tryDiscount(ctx, text)) return null;
   const same = await tryAllOfThem(ctx, text);
-  if (same) return same === true ? undefined : readText(ctx, same, heard);
-  if (await severalThings(ctx, text, { source: heard ? 'voice' : 'text' })) return;
+  if (same) return same === true ? null : followRules(ctx, same, how);
+  if (await severalThings(ctx, text, { source })) return null;
   // Someone who replies to a message, or says "undo", means an earlier expense.
   const followed = ctx.replyTo ? await tryFollowUp(ctx, text) : null;
-  if (followed === true) return;
-  if (!followed && (ctx.replyTo || isAboutLast(text)) && await tryCorrection(ctx, text)) return;
-  if (!followed && (await tryReturned(ctx, text) || await runCommand(ctx, text))) return;
+  if (followed === true) return null;
+  if (!followed && (ctx.replyTo || isAboutLast(text)) && await tryCorrection(ctx, text)) return null;
+  if (!followed && (await tryReturned(ctx, text) || await runCommand(ctx, text))) return null;
   // These two can say what to read in its place.
   const instead = followed || (followed === null && await tryFollowUp(ctx, text)) || await tryCorrection(ctx, text) || await changeByName(ctx, text);
-  if (instead) return instead === true ? undefined : readText(ctx, instead, heard);
+  if (instead) return instead === true ? null : followRules(ctx, instead, how);
 
   const entries = parseQuickAdd(input, ctx);
   // A transcript is read by Gemini, except bills: those need dates our own parser knows best.
-  if (heard && !entries?.some(e => e.recurring) && await useInterpretation(ctx, heard, 'voice')) return;
+  if (heard && !entries?.some(e => e.recurring) && await useInterpretation(ctx, heard, source)) return null;
   const save = async () => {
     if (entries.length === 1 && !entries[0].merchant) await askWhatFor(ctx, entries[0]);
     else if (entries.length === 1 && !heard && await askAboutPerson(ctx, text, entries[0])) return;
     // "Coffee -45" is how some write what they spent, and others what they got back.
-    else await saveEntries(ctx, entries, { source: heard ? 'voice' : 'text', ...(entries.length === 1 && entries[0].isMinus && { note: '_Did you get this money back? Reply *refund*._' }) });
+    else await saveEntries(ctx, entries, { source, ...(entries.length === 1 && entries[0].isMinus && { note: '_Did you get this money back? Reply *refund*._' }) });
   };
-  if (entries && (heard || !entries.some(e => e.unsure))) return save();
+  if (entries && !entries.some(e => e.isOdd || (e.unsure && !heard))) { await save(); return null; }
   const query = entries ? null : parseQuestion(text, ctx);
-  if (query) { await ctx.reply(await answerQuestion(user, query, ctx)); return; }
+  if (query) { await ctx.reply(await answerQuestion(user, query, ctx)); return null; }
+  return { text, entries, hasNumber: Boolean(numbers) && text === input, save };
+}
 
+/**
+ * What somebody says, when it answers no question.
+ * @param {{ heard?: Object, mayAsk?: boolean }} [how] - mayAsk: whether Gemini may have a look when we do not understand it
+ */
+async function readText(ctx, input, { heard, mayAsk = !heard } = {}) {
+  const left = await followRules(ctx, input, { heard, source: heard ? 'voice' : 'text' });
+  if (!left) return;
+  const { text, entries, hasNumber, save } = left;
+  // Our own reading is better than none, unless it is a sentence that we took for a name.
+  const useOurs = async () => await askWhoGotIt(ctx, text) || (entries.some(e => e.isOdd) ? askIfSpent(ctx, text, entries) : save());
   // PINs, codes and long numbers stay here.
-  const hasNumber = numbers && text === input;
-  const worthAsking = !looksPrivate(text) && !hasNumber && (/\d/.test(text) || looksLikeQuestion(text) || NUMBER_WORDS.test(text) || text.split(/\s+/).length >= 5);
-  if (!heard && worthAsking) {
+  if (mayAsk && !looksPrivate(text) && !hasNumber && /\d|\S\s+\S/.test(text)) {
     try {
       const read = await askGemini(ctx, text);
       if (read && await useInterpretation(ctx, read, 'text')) return;
-      if (!read && entries) return save();
+      if (!read && entries) { await useOurs(); return; }
     } catch (err) {
-      if (!entries) throw err; // our own reading is better than none
-      return save();
+      if (entries) { await useOurs(); return; }
+      if (/\d/.test(text) || looksLikeQuestion(text) || NUMBER_WORDS.test(text) || text.split(/\s+/).length >= 5) throw err; // else the hint says more
     }
   }
+  if (entries?.some(e => e.merchant) && !hasNumber && !looksPrivate(text)) { await askWhoGotIt(ctx, text) || await askIfSpent(ctx, text, entries); return; }
   if (hasNumber) { await ctx.reply(ONLY_A_NUMBER); return; }
   if (looksPrivate(text)) { ctx.said = 'the message with a code'; await ctx.refuse(HAS_A_SECRET); return; } // none of its words are kept
   await (findAmount(text) ? ctx.refuse(HINT) : ctx.reply(HINT));
+}
+
+/** An amount in a sentence that nobody understands: they say whether they spent it. */
+async function askIfSpent(ctx, text, entries) {
+  const sums = listOf(entries.map(e => `*${formatMoney(Math.abs(e.amount), e.currency || ctx.user.currency)}*`));
+  const did = entries.every(e => e.type === 'income') ? 'get' : 'spend';
+  const again = text.length <= 250 ? text : entries.map(e => `${e.merchant} ${e.amount}${e.currency ? ` ${e.currency}` : ''}`).join('\n');
+  if (again.length > 250) return ctx.refuse(HINT);
+  return ctx.refuse(`🤔 I'm not sure what you mean, so I saved nothing. Did you ${did} ${sums}?`, [
+    { id: `log:${again}`, title: '✅ Yes, save it', also: `i ${did === 'get' ? 'got' : 'spent'} it`, isYes: true }, { id: 'never-mind', title: 'No', isNo: true },
+  ]);
 }
 
 /** Null when someone used up their AI calls for the day. */
@@ -165,8 +200,33 @@ async function askGemini(ctx, text) {
   return interpretText(text, { today: ctx.today, currency: ctx.user.currency, custom: ctx.custom });
 }
 
+/**
+ * Gemini put it in the words of the bot: "split with Sam". Our own rules carry that out, or ask first when it holds
+ * something that they did not say.
+ * @returns {Promise<boolean>} whether that was understood
+ */
+async function doAsSaid(ctx, lines, source) {
+  const [text, typed, prefix] = [lines.join('\n'), ctx.said, ctx.prefix];
+  const isTheirs = isWhatTheySaid(text, typed, ctx.custom);
+  if (needsYes(text) || !isTheirs) {
+    if (text.length > 250 || (!isTheirs && !needsYes(text) && !lines.every(isPhrase))) return false;
+    const [id, about] = await Promise.all([
+      ctx.ask(`🤔 Do you mean this?\n${lines.map(line => `*${line}*`).join('\n')}`, [{ id: `say:${text}`, title: '✅ Yes', isYes: true }, { id: 'never-mind', title: 'No', isNo: true }], { replyTo: ctx.replyTo }),
+      repliedEntries(ctx),
+    ]);
+    if (about) await ctx.remember(id, about);
+    return true;
+  }
+  // They see how it was read, unless the answer says it all: "bills".
+  if (/\d|\S\s+\S/.test(text)) ctx.prefix = [prefix, `💬 _${lines.join('_\n💬 _')}_`].filter(Boolean).join('\n');
+  if (!(await followRules(ctx, text, { source, isSaid: true }))) return true;
+  Object.assign(ctx, { said: typed, prefix });
+  return false;
+}
+
 /** Act on what Gemini understood. Returns false when that was nothing. */
 async function useInterpretation(ctx, read, source) {
+  if (read.say.length) return doAsSaid(ctx, read.say, source);
   const entries = read.entries.filter(e => Number.isFinite(Number(e.amount)) && Number(e.amount) !== 0);
   if (entries.length) {
     const { isPrivate } = takePrivate(ctx.said);
@@ -220,7 +280,7 @@ async function handleVoice(ctx, audio) {
   const heard = await withMedia(audio.id, ({ buffer, mimeType }) => interpretVoice({
     base64: buffer.toString('base64'), mimeType, today: ctx.today, currency: ctx.user.currency, custom: ctx.custom,
   }));
-  if (!heard.transcript && !heard.entries.length && !heard.query) {
+  if (!heard.transcript && !heard.entries.length && !heard.query && !heard.say.length) {
     await ctx.reply("🎙️ I couldn't make out what you said. Please try again, a bit closer to the phone.");
     return;
   }

@@ -1,6 +1,8 @@
 // Amounts that are said or typed in words: "lent Sam two hundred", "lunch one fifty",
 // "couch 2 grand". Every rule after this reads digits only.
 
+import { parseNumber } from './money.js';
+
 const UNITS = new Map([
   'one|een', 'two|twee', 'three|drie', 'four|vier', 'five|vyf', 'six|ses', 'seven|sewe', 'eight|agt', 'nine|nege', 'ten|tien', 'eleven|elf', 'twelve|twaalf',
   'thirteen|dertien', 'fourteen|veertien', 'fifteen|vyftien', 'sixteen|sestien', 'seventeen|sewentien', 'eighteen|agtien', 'nineteen|negentien',
@@ -20,6 +22,9 @@ const MONEY = /^\s*(?:rands?|bucks|zar|dollars?|euros?|pounds?|cents?|km|kms|kil
 const VAGUE = /\b(?:few|half|halwe|couple(?:\s+of)?|paar|several|some|many|and\s+a\s+quarter)\s*$/i; // "a few hundred", "eight and a half thousand"
 // What can come behind an amount. Behind the name of a place or a thing there is another word: "Fifty Shades 200".
 const GOES_ON = /^\s*(?:$|[,.;!?\n)]|(?:for|on|to|from|at|with|and|en|vir|van|by|in|each|cash|card|back|yesterday|today|vandag|gister|more|less|extra|tip|off|split)\b)/i;
+
+// "Two tickets for the rugby at 350 each": how many, in front of the price of one.
+const PER_PIECE = /^\s+\p{L}[^,;\n\d]*\s(?:r\s?)?\d[\d.,]*\s*(?:rands?\s+)?(?:each|apiece|a\s+piece|elk)\b/iu;
 
 /** What the words of one run come to, or null when they are no single number: "two three". */
 function valueOf(words) {
@@ -42,6 +47,12 @@ function valueOf(words) {
   return total + part;
 }
 
+/** Every number in a text, in digits or in words: 60 and 45 in "it was sixty, not 45". */
+export const numbersIn = text => [
+  ...(text.match(/\d[\d.,]*(?:\s\d{3}(?!\d))*(?:\s?k\b)?/gi) || []).map(n => parseNumber(n.replace(/[.,]+$/, ''))),
+  ...(text.match(RUN) || []).map(run => valueOf(run.toLowerCase().split(/[\s-]+/))),
+].filter(n => n !== null);
+
 /**
  * The amounts in words as digits. A number that is more likely a part of a name stays: "Three Ships 200".
  * @param {string} text
@@ -55,7 +66,7 @@ export function wordsToDigits(text) {
     const isBig = words.some(word => HUNDRED.test(word) || THOUSAND.test(word) || MILLION.test(word));
     // "Thousand Hills 300", "the Grand Hotel 900": there is no number in front of these.
     const isName = isBig && !words.some(word => /^\d/.test(word) || UNITS.has(word) || TENS.has(word)) && (words.at(-1) === 'grand' ? words.length < 2 : !GOES_ON.test(after));
-    if (MONEY.test(after) || (isBig && !isName)) return `${value}`;
+    if (MONEY.test(after) || (isBig && !isName) || (value <= 12 && PER_PIECE.test(after))) return `${value}`;
     // "Coffee forty five", "lunch fifteen": the only amount there is. "Dinner for two" has none.
     const isOnly = !/\d/.test(text) && value >= 10;
     return isOnly && GOES_ON.test(after) ? `${value}` : run;

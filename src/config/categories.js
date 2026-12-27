@@ -19,7 +19,7 @@ export const EXPENSE_CATEGORIES = [
     latte, tea, pizza, burger, sushi, snack, snacks, drinks, beer, beers, wine, pub, bar, cafe, food, meal, ice cream, bottle store, liquor, gatsby, bunny chow, koffie,
     muffin, pie, kota, magwinya, amagwinya, vetkoek, pap, shisanyama, skhaftin, dop, drank, sweets, chips, cooldrink, chocolate, fish and chips, sandwich, toastie, smoothie,
     milkshake, hot chocolate, cider, gin, whisky, whiskey, brandy, vodka, rum, bier, wyn, cool drink, energy drink, wings, ribs, hot dog, boerie roll, doughnuts, donuts,
-    cake, pastries, dessert, buffet, cocktails, happy hour, middagete, aandete, ontbyt, lager, six pack, tuck shop, padkos, shisa nyama`) },
+    cake, pastries, dessert, buffet, cocktails, happy hour, middagete, aandete, ontbyt, lager, six pack, tuck shop, padkos, shisa nyama, fries, quick bite, bite to eat`) },
   { key: 'gas',           label: 'Fuel',           emoji: '⛽', color: '#38bdf8', words: list(`
     fuel, petrol, diesel, garage, filling station, gas, tank, unleaded`) },
   { key: 'transport',     label: 'Transport',      emoji: '🚕', color: '#22d3ee', words: list(`
@@ -90,7 +90,7 @@ export const EXPENSE_CATEGORIES = [
 
 export const INCOME_CATEGORIES = [
   { key: 'salary',       label: 'Salary',       emoji: '💼', color: '#34d399', words: list(`
-    wage, wages, pay, paycheck, payslip, salaris, bonus, 13th cheque, overtime, payday, pay day`) },
+    wage, wages, pay, paycheck, payslip, salaris, bonus, 13th cheque, overtime, payday, pay day, boss, employer`) },
   { key: 'freelance',    label: 'Freelance',    emoji: '🧑‍💻', color: '#2dd4bf', words: list(`
     invoice, side hustle, consulting, commission`) },
   { key: 'other-income', label: 'Other income', emoji: '💰', color: '#a3e635', words: list(`
@@ -127,6 +127,8 @@ export function categoryEmoji(key, custom = []) {
 // ── Which category do words mean? ────────────────────────────────────────────
 
 const singular = w => w.replace(/(?:es|s)$/, '');
+// "Taxi to the doctor", "bus home": the ride, and not where it goes.
+const RIDE = /^((?:taxi|cab|bus|train|uber|bolt|lift|shuttle|gautrain|minibus)(?:\s+(?:fare|ticket|trip|ride))?)\s+(?:to|from|home|back)\b.*$/;
 const asWord = (key, text, weight) => {
   const w = normalizeMerchant(text);
   return w ? [{ key, w, weight }] : [];
@@ -144,7 +146,7 @@ const INCOME_WORDS = wordsOf(INCOME_CATEGORIES);
  * @param {{ exact?: boolean, income?: boolean }} options
  */
 export function matchCategory(text, custom = [], { exact = false, income = false } = {}) {
-  const haystack = normalizeMerchant(text);
+  const haystack = normalizeMerchant(text).replace(RIDE, '$1');
   if (!haystack) return null;
   const padded = ` ${haystack} `;
   const own = custom.flatMap(c => asWord(c.name, c.name.replace(/-/g, ' '), 3));

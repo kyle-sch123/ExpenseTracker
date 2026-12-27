@@ -124,7 +124,7 @@ export async function changeByName(ctx, text) {
     if (!isNamed && await changePlan(ctx, name, said)) return true;
   }
   if (found && await applyChange(ctx, found.entry, change, said)) return true;
-  if (named.place) await ctx.refuse(notOnSlip({ item: name, ...named.place }));
+  if (named.place && name) await ctx.refuse(notOnSlip({ item: name, ...named.place }));
   else await notThere(ctx, named, change);
   return true;
 }

@@ -1031,6 +1031,9 @@ function parseSegment(input, context) {
   }
   description = cleanName(!income && INVOICE_IN.test(tidy) ? description.replace(/\binvoice\b/i, ' ') : description);
 
+  const online = description.match(/^(.*\p{L}.*)\s+online$/iu); // "ordered a phone case online for 199"
+  if (online && !entry.paymentMethod) [description, entry.paymentMethod] = [online[1], 'Online'];
+
   const isWage = WAGES_PAID.test(tidy);
   const described = matchCategory(isWage ? description.replace(/\s+(?:wages?|salary|pay|bonus)\b/i, '') : description, custom, { income });
   entry.category =
@@ -1045,6 +1048,8 @@ function parseSegment(input, context) {
     entry.category = known.category;
     entry.categoryIsExplicit = false;
   }
+  // "Uber to the gym" is about the ride, and not about the gym.
+  if (known?.category === 'transport' && !place && /(?:^|\s)(?:to|from|home|back)(?=\s|$)/i.test(tidy)) Object.assign(entry, { category: known.category, categoryIsExplicit: false });
   // "sassa grant 2180", "tips 320": what the category says about the direction.
   if (taxBack) entry.category = 'other-income';
   if (isIncomeCategory(entry.category)) {
@@ -1063,9 +1068,16 @@ function parseSegment(input, context) {
   // "Tell me about the 7 dwarfs" has a number too. Worth a second opinion.
   const words = description.split(' ').length;
   const vague = words > 6 || (!money.marked && !entry.category && !entry.recurring && words > 4);
-  if (money.unsure || someone || vague || year?.isOdd || wordsLeft > 12 || UNSURE_CUES.some(cue => cue.test(said.replace(WORKED_OUT, ' ')))) entry.unsure = true;
+  if (!merchant && !entry.recurring && isSentence(description)) entry.isOdd = true;
+  if (money.unsure || someone || vague || entry.isOdd || year?.isOdd || wordsLeft > 12 || UNSURE_CUES.some(cue => cue.test(said.replace(WORKED_OUT, ' ')))) entry.unsure = true;
   return entry;
 }
+
+// "Overcharged", "it was", "they said". "IT support" and "Will" are names.
+const IS_SENTENCE = /(?:^|\s)(?:i|i'm|i've|we|he|she|they|them|him|was|were|is|are|am|had|has|have|did|does|went|came|gave|paid|bought|spent|cost|(?:over)?charged|took|needed|wanted|thought|think|know|knew|said|told|asked|forgot|should|would|could|must|because|when|if|until|still|already|very|which|never|brought|owes?|while|cashed)(?=\s|$)|\s(?:it|us|will|can|you|so|not)(?=\s|$)/i;
+
+/** More than what something is called: "the plumber overcharged". */
+export const isSentence = name => IS_SENTENCE.test(name);
 
 // "The bill was 210", "price 210": what it was for is still to be said.
 const NO_NAME = /^(?:price|cost|bill|damage|amount|slip)$/i;
@@ -1082,9 +1094,18 @@ function removeAlias(text, alias) {
 
 // "Oh, coffee 50", "ja lunch 80": said before what it is about.
 const INTERJECTION = /^(?:(?:oh|ja|yes|yeah|yep|yup|so|hey|plus|ok(?:ay)?|hold\s+on|hang\s+on)\b[\s,!.]*)+(?=\S)/i;
+// "Quickly bought airtime", "treated myself to a massage", "went for sushi": how they got it is no part of its name.
+const HOW = new RegExp(`^(?:(?:i|we|i've|ive)\\s+)?(?:(?:just|also|then|quickly|finally|ended\\s+up|had\\s+to|needed\\s+to|decided\\s+to|managed\\s+to|went\\s+and)\\s+)*(?:${[
+  'bought|buy|buying|purchased|got|get|getting|had|paid|pay|paying|grab(?:bed)?|pick(?:ed)?\\s+up|order(?:ed)?|fetch(?:ed)?|renew(?:ed)?|ate(?:\\s+at)?|drank|been\\s+to|donated(?:\\s+to)?',
+  '(?:splurged|splashed\\s+out|blew)(?:\\s+on)?|(?:forked|shelled)\\s+out(?:\\s+for)?|coughed\\s+up(?:\\s+for)?|treated\\s+(?:myself|ourselves|us|(?:the|my)\\s+[^\\s\\d]+)(?:\\s+to)?',
+  'went\\s+(?:to|for|out\\s+for)|popped\\s+(?:into|in\\s+(?:at|to)|out\\s+for|by)|stopped\\s+(?:at|by|for)|loaded(?=\\s+(?:some\\s+)?(?:electricity|airtime|data|prepaid))',
+].join('|')})(?:\\s+|$)`, 'i');
+// "Bread on the way home", "domestic for this week", "tickets for everyone"
+const TAIL = /\s+(?:on\s+(?:the|my)\s+way\s+(?:home|back|to\s+work)|for\s+(?:this\s+week|today|every(?:one|body)|all\s+of\s+us|us|me|myself))$/i;
 /** Drop filler words from both ends, keep the ones in the middle. */
 function cleanName(text) {
-  const words = squeeze(text.replace(ASIDE, ' ')).replace(INTERJECTION, '').replace(/^((?:i|we)\s+)?(?:just\s+)?(?:re)?pa(?:id|y)\s+off\s+/i, '').split(' ').filter(Boolean);
+  const words = squeeze(text.replace(ASIDE, ' ')).replace(INTERJECTION, '').replace(/^((?:i|we)\s+)?(?:just\s+)?(?:re)?pa(?:id|y)\s+off\s+/i, '')
+    .replace(HOW, '').replace(TAIL, '').split(' ').filter(Boolean);
   while (words.length && FILLER.has(words[0].toLowerCase())) words.shift();
   while (words.length && FILLER.has(words[words.length - 1].toLowerCase())) words.pop();
   return cut(words.join(' ').replace(/^[^\p{L}\d\ue000-\ue009]+|[^\p{L}\d)!'+\ue000-\ue009]+$/gu, ''), 80);

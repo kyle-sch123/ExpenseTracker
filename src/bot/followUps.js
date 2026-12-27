@@ -15,7 +15,7 @@ import { applyChange, applyPatch, askWhatFor, askWhichOf, findNamed, justNow, sa
 import { CASH_BACK, KIND, SUM, TOOK, VOUCHER, howCash, parseFollowUp, parseNamedFollowUp, readSum } from './followUpWords.js';
 import { entryLine } from './messages.js';
 import { RELATIVE, canBeName, canPayForMe, inSentence } from './names.js';
-import { findAmount, parseQuickAdd } from './quickAdd.js';
+import { findAmount, isSentence, parseQuickAdd } from './quickAdd.js';
 import { reverse } from './undo.js';
 
 // ── Which expense ────────────────────────────────────────────────────────────
@@ -248,7 +248,7 @@ async function followNamed(ctx, text, isWanted = () => true) {
   if (!first || ctx.replyTo) return false;
   const { name, said, link } = first;
   if (said.kind === 'back' && said.amount && /^(?:for|on|off)$/i.test(link || '')) return `refund ${typed(ctx, said)} ${name}`; // "Zara gave me 100 back" says it all
-  if (!['less', 'more'].includes(said.kind)) return false;
+  if (!['less', 'more'].includes(said.kind) || isSentence(name)) return false;
   await ctx.refuse(`🤔 I can't find *${cut(name, 40)}* in your last expenses, so I changed nothing. Reply to the message about it, or send what you paid in the end, like *${cut(name.toLowerCase(), 40)} 800*.`);
   return true;
 }
@@ -271,6 +271,9 @@ export async function tryFollowUp(ctx, text) {
   if (!said) return followNamed(ctx, text);
   const all = await meantBy(ctx);
   if (said.kind in PEOPLE) return follow(ctx, all.at(-1), said);
+  // "The 120 was for dinner", with an expense of exactly R 120: that one, and no part of the last (see named.js).
+  if (said.kind === 'part' && said.amount && /^the\s/i.test(text) && !all.some(entry => sumOf(entry) === said.amount)
+    && await findNamed(ctx, { name: '', date: null, amount: said.amount }, { days: 14 })) return false;
   const fitting = all.filter(entry => fits(ctx, entry, said));
   if (fitting.length === 1) return follow(ctx, fitting[0], said);
   return answered(await (fitting.length ? askWhichOf(ctx, fitting, said.text, { act: 'on' }) : aboutNothing(ctx, said, all)));

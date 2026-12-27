@@ -68,7 +68,7 @@ test('a total behind a list is a check, and a shop with its list is one visit', 
   );
   assert.deepEqual(await entries(), [['Airtime', 50], ['Checkers', 103], ['Coffee', 45], ['Lunch', 85], ['Muffin', 30], ['Petrol', 600], ['Pizza', 85], ['Spar', 103], ['Taxi', 600]]);
   // A total that is not the sum is not saved on a guess.
-  await talk(['petrol 600, lunch 85, total 700', "I didn't get that"]);
+  await talk(['petrol 600, lunch 85, total 700', 'I saved nothing. Did you spend *R 600.00* and *R 85.00*?']);
   assert.equal((await entries()).length, 9);
 });
 

@@ -510,7 +510,7 @@ export const BILL_COMMANDS = [
   [/^(?:(?:i|we)\s+)?(?:still\s+)?(?:must|(?:have|need)\s+to|should)\s+(?:still\s+)?pay\s+(?:for\s+)?(?:the\s+|my\s+)?(.+?)[.!]*$/i, (ctx, m) => newBill(ctx, m[1], { once: true })],
   [/^(?:the\s+|my\s+)?(.+?)\s+(?:(?:is|are|comes|falls)\s+)?due(?:\s+(?:(?:on|by)\s+)?(.+?))?[.!]*$/i, (ctx, m) => stillDue(ctx, m[1], m[2] || '')],
   // "remind me to pay …", "don't forget the …", "reminder: …"
-  [/^(?:please\s+|can\s+you\s+|could\s+you\s+)*(?:(?:remind|herinner)\s+(?:me|us|my|ons)|don'?t\s+(?:let\s+me\s+)?forget|remember(?=\s+to\s)|(?:(?:set|add|create|make|new)\s+)?(?:me\s+)?(?:an?\s+|new\s+)?reminder)\b[\s:,-]*(.*?)[.!]*$/i, (ctx, m) => askedToRemind(ctx, m[1])],
+  [/^(?:please\s+|can\s+you\s+|could\s+you\s+)*(?:(?:remind|herinner)\s+(?:me|us|my|ons)|don'?t\s+(?:let\s+me\s+)?forget|remember(?=\s+to\s)|(?:(?:set|add|create|make|new)\s+)?(?:me\s+)?(?:an?\s+|new\s+)?reminder)\b(?!.*\b(?:pays?|gives?|owes?|sends?)\s+(?:me|us)\b)[\s:,-]*(.*?)[.!]*$/i, (ctx, m) => askedToRemind(ctx, m[1])],
   ...PAY_OFF_COMMANDS,
   [GOT_PAID, (ctx, m) => gotPaid(ctx, m[1] || '')],
   [/^(?:i\s+)?(?:(?:have|just)\s+)*paid\s+(?:for\s+)?(?:all|everything|every\s+one)(?:\s+(?:of\s+)?(?:the|my|our))?(?:\s+bills)?$/i, paidAll],

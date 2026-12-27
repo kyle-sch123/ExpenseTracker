@@ -141,11 +141,11 @@ async function claims(ctx) {
 const standing = (ctx, person, amount) => (amount > 0 ? `${person} owes you *${money(ctx, amount)}*` : amount < 0 ? `You owe ${person} *${money(ctx, -amount)}*` : `You and ${person} are even`);
 
 /**
- * @param {{ sign: number, moves?: boolean, isTotal?: boolean }} how - sign 1: they owe me. moves: the money changed hands just now.
- *   isTotal: "Sam still owes me 200" is what it comes to, and not another 200.
+ * @param {{ sign: number, moves?: boolean, isTotal?: boolean, tip?: string }} how - sign 1: they owe me. moves: the money changed hands just now.
+ *   isTotal: "Sam still owes me 200" is what it comes to, and not another 200. tip: what else to say.
  * @returns {Promise<*>|false} false when it has no amount, or is about nobody
  */
-async function debt(ctx, person, words, { sign, moves = false, isTotal = false }) {
+async function debt(ctx, person, words, { sign, moves = false, isTotal = false, tip }) {
   const said = readSum(ctx, words);
   if (!said.amount || !canBeName(person)) return false;
   const { note, how } = said;
@@ -163,7 +163,7 @@ async function debt(ctx, person, words, { sign, moves = false, isTotal = false }
   return ctx.reply(paragraphs(
     `🤝 Noted${note ? `: ${note}` : ''}. ${standing(ctx, created.person, total)}${known > 0 ? `, ${money(ctx, amount)} more than before` : ''}.${rate ? `\n${rate}` : ''}`,
     mate && `_${created.person} does not see this. To have it on their own list, they can send *${(ctx.user.name || 'Sam').trim().split(/\s+/)[0]} owes me ${amount}${note ? ` for ${note}` : ''}*._`,
-    await accountNote(ctx.user, [transfer?.fromId, transfer?.toId]),
+    await accountNote(ctx.user, [transfer?.fromId, transfer?.toId]), tip,
   ));
 }
 
@@ -180,6 +180,18 @@ async function askWhatIsPaid(ctx, { person, sign, known, stated, note }) {
     { id: `cmd:${sign > 0 ? theirs : own}`, title: '✅ Yes, that is paid', isYes: true },
     { id: `cmd:${sign > 0 ? `${person} owes me` : `I owe ${person}`} another ${stated}${about}`, title: '➕ No, it is on top', isNo: true },
   ]);
+}
+
+/** "Sam will pay me 300 on friday", "remind me that Sam must pay me 300 for the tickets": there is nothing paid yet. */
+async function willPay(ctx, person, words, { isReminder = false } = {}) {
+  if (!canPayForMe(person, ctx.today)) return false; // a client who will pay is income
+  const said = readSum(ctx, findDate(words, ctx.today, { future: true }).rest);
+  if (!said.amount) return false;
+  const open = await openWith(ctx.user, person);
+  const { amount } = await inOwnMoney(ctx, said);
+  const tip = isReminder && '_I send no reminder about money that comes in. *owed* shows who still has to pay._';
+  if (open?.amount >= amount) return ctx.reply(paragraphs(`👍 ${standing(ctx, open.person, open.amount)}. Send *${open.person} paid me ${typed(ctx, said)}* once it is in.`, tip));
+  return debt(ctx, person, `${typed(ctx, said)}${said.note ? ` for ${said.note}` : ''}`, { sign: 1, isTotal: true, tip });
 }
 
 /** "Sam owes me", "Sam owes me half", "Sam owes me nothing": without an amount. */
@@ -521,8 +533,9 @@ async function settleAll(ctx, direction) {
 // ── Letting it go ────────────────────────────────────────────────────────────
 
 /** "Forget about Sam's 200", "write off Sam": nobody pays it, so it comes off the list while no money moves. */
-async function writeOff(ctx, person, words = '') {
+async function writeOff(ctx, person, words = '', { isClear = false } = {}) {
   const open = await openWithAny(ctx.user, person);
+  if (!open.length && isClear && canBeName(person)) return ctx.reply(`👍 Nothing is open with ${inSentence(person)}, so there is nothing to write off.`);
   if (open.length !== 1) return open.length ? askWho(ctx, person, open) : false;
   const said = readSum(ctx, words);
   const share = said.amount ? null : sharePaid(said.note, open[0]);
@@ -564,12 +577,27 @@ function paidBy(ctx, person, text) {
   const [first, ...more] = parseQuickAdd(words, ctx) || [];
   if (!first || [first, ...more].some(e => e.type !== 'expense' || e.currency !== first.currency)) return null;
   const { rest, date, found = '' } = findDate(words, ctx.today);
-  const what = more.length ? listOf([first, ...more].map(e => e.merchant.toLowerCase())) : thingIn(clean(readMoney(rest)?.rest || '').replace(/^(?:for\s+)?(?:(?:me|us)\s+)?(?:for\s+)?/i, ''));
+  const what = more.length ? listOf([first, ...more].map(e => e.merchant.toLowerCase())) : thingIn(clean(readMoney(rest)?.rest || '').replace(/^(?:for\s+)?(?:(?:me|us)\s+)?(?:for\s+)?/i, '').replace(/\s+(?:for|at|from|vir)$/i, ''));
   return {
     name: inSentence(person), what: cut(what, 100).trim() || 'shared expense', isOne: !more.length, isNamed: Boolean(what),
     when: date && !more.length ? ` ${found.trim()}` : '',
     currency: first.currency, amount: round2(more.reduce((n, e) => n + e.amount, first.amount)),
   };
+}
+
+const PAID_SUM = new RegExp(`^${THEY}paid\\s+${SUM}$`, 'iu');
+/** "Acme paid 500", with nothing open: to them, or for them? False when it says something else. */
+export async function askWhoGotIt(ctx, text) {
+  const [, person, words] = text.match(PAID_SUM) || [];
+  const said = person && readMoney(words);
+  if (!said || clean(said.rest) || !canBeName(person) || findMerchant(person, { isName: true }) || matchCategory(person, ctx.custom)) return false;
+  const [name, sum] = [inSentence(person), typed(ctx, said)];
+  await ctx.refuse(`🤔 ${inSentence(person).replace(/^./, c => c.toUpperCase())} paid *${formatMoney(said.amount, said.currency || ctx.user.currency)}*. Did you get that money, or was it for something of yours?`, [
+    { id: cut(`say:got ${sum} from ${name}`, 256), title: '💰 I got it', also: '(?:it was |they paid )?(?:to )?me|i got (?:it|that|the money)' },
+    ...(canPayForMe(person, ctx.today) ? [{ id: cut(`cmd:I owe ${name} ${sum}`, 256), title: '🤝 I owe it back', also: '(?:it was )?for me|for something of mine' }] : []),
+    { id: 'never-mind', title: '🎁 Nothing to log', also: 'neither|nothing|no' },
+  ]);
+  return true;
 }
 
 /** "Sam paid for lunch 150" could be read two ways, so it asks. */
@@ -673,6 +701,8 @@ const DECLINED = '(?:declined|rejected|refused|denied|turned\\s+down)';
 const DROP = 'forget(?:\\s+about)?|cancel|scrap|drop|clear|delete|remove|wipe';
 const IOU = "(?:debts?|loans?|ious?|money|balance|share|part|skuld)";
 const STILL = '((?:(?:still|now|also|only|just|actually|nou|nog|steeds)\\s+)*)';
+const REMIND = "(?:please\\s+)?(?:remind\\s+(?:me|us)|do\\s*n'?t\\s+(?:let\\s+me\\s+)?forget)\\s+(?:that\\s+)?";
+const WILL_PAY = '(?:(?:still|also|only)\\s+)?(?:will|must|should|has\\s+to|have\\s+to|needs?\\s+to|(?:is|are)\\s+(?:going|supposed)\\s+to|promised\\s+to|(?:said|says)\\s+(?:he|she|they)(?:\'ll|\\s+will|\\s+would))\\s+(?:still\\s+)?(?:pay|give|send|transfer|eft|return)\\s+(?:me|us)\\s+(?:back\\s+)?(?:the\\s+)?';
 const isTotal = words => /\b(?:still|now|in total|altogether|all together|nou|nog|steeds)\b/i.test(words);
 const TAIL = '(?:\\s+(.+))?';
 const EACH_OF_US = '(?:(?:have|both|each|just)\\s+)*';
@@ -707,6 +737,9 @@ export const PEOPLE_COMMANDS = [
   people(`${PERSON}\\s+(?:does\\s+not|doesn'?t|no\\s+longer)\\s+owes?\\s+(?:me|us)(?:\\s+(?:anything|a\\s+thing|a\\s+cent|money|it|that|any|more|anymore|now))*`, (ctx, m) => owesNothing(ctx, m[1], 1)),
   people(`(?:i|we)\\s+(?:do\\s+not|don'?t|no\\s+longer)\\s+owe\\s+${PERSON}(?:\\s+(?:anything|a\\s+thing|a\\s+cent|money|it|that|any|more|anymore|now))*`, (ctx, m) => owesNothing(ctx, m[1], -1)),
 
+  people(`${REMIND}${PERSON}\\s+(?:${WILL_PAY}|${STILL}owes?\\s+(?:me|us)\\s+)(.*\\d.*)`, (ctx, m) => willPay(ctx, m[1], m[3], { isReminder: true })),
+  people(`${PERSON}\\s+${WILL_PAY}(\\S*\\d\\S*\\s+(?!back$)\\D.*)`, (ctx, m) => willPay(ctx, m[1], m[2])),
+
   // Settled, or let go.
   people(`(?:settle|settled|clear)\\s+(?:up\\s+)?(?:with\\s+)?(?:all|every(?:one|body|thing)|it\\s+all)(?:\\s+(?:the\\s+)?(?:debts?|of\\s+them|up))?`, ctx => settleAll(ctx, 0)),
   people('(?:every(?:one|body)|they\\s+all|all\\s+of\\s+them|almal)\\s+(?:(?:has|have|just|already|finally|now|het)\\s+)*(?:paid|settled|betaal)(?:\\s+(?:me|us|up|back|already|now|everything|in\\s+full|their\\s+\\S+))*', ctx => settleAll(ctx, 1)),
@@ -714,7 +747,7 @@ export const PEOPLE_COMMANDS = [
   people(`${PERSON}\\s+(?:and|&)\\s+(?:i|me)\\s+are\\s+(?:all\\s+|now\\s+)*(?:even|square|quits|settled(?:\\s+up)?)`, (ctx, m) => settle(ctx, m[1])),
   people(`${PERSON}\\s+is\\s+(?:all\\s+|now\\s+)*(?:settled(?:\\s+up)?|square|paid\\s+up)`, (ctx, m) => settle(ctx, m[1])),
   people(`(?:${LET_GO})\\s+(?:(?:the|all|what)\\s+)*(?:rest|remaining(?:\\s+\\S+)?|it|that|debt)|(?:${DROP})\\s+(?:about\\s+)?the\\s+rest`, writeOffRest),
-  people(`(?:${LET_GO})\\s+(?:the\\s+)?${PERSON}(?:'s|s'?)?(?:\\s+${IOU})?(?:\\s+(?:of\\s+)?${SUM})?`, (ctx, m) => writeOff(ctx, m[1], m[2])),
+  people(`(?:${LET_GO})\\s+(?:the\\s+)?${PERSON}(?:'s|s'?)?(?:\\s+${IOU})?(?:\\s+(?:of\\s+)?${SUM})?`, (ctx, m) => writeOff(ctx, m[1], m[2], { isClear: true })),
   people(`(?:${LET_GO}|${DROP})\\s+(?:the\\s+)?${PERSON}\\s+(?:${IOU}(?:\\s+(?:of\\s+)?${SUM})?|${SUM})`, (ctx, m) => writeOff(ctx, m[1], m[2] || m[3])),
   people(`(?:${LET_GO}|${DROP})\\s+(?:the\\s+)?(?:(?:money|rest|what|everything|${SUM})\\s+)(?:that\\s+)?${PERSON}\\s+(?:still\\s+)?owes?(?:\\s+(?:me|us))?`, (ctx, m) => writeOff(ctx, m[2], m[1])),
   people(`(?:${LET_GO}|forget\\s+about|let)\\s+${PERSON}`, (ctx, m) => (/^let\b/i.test(m[0]) ? false : writeOff(ctx, m[1]))),

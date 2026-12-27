@@ -41,7 +41,7 @@ import { BILL_COMMANDS, stopBill } from './bills.js';
 import { BACK_COMMANDS } from './bringBack.js';
 import { CARD_COMMANDS } from './cards.js';
 import { findNamed, notTheirsNote, showReview } from './entries.js';
-import { HELP, HELP_MENU, HELP_TOPIC_MENU, accountLine, clean, entryLine, helpAbout, money, plural } from './messages.js';
+import { HELP, HELP_MENU, HELP_TOPIC_MENU, accountLine, clean, entryLine, helpAbout, helpIn, money, plural } from './messages.js';
 import { EVERYONE, FULL_NAME, PARTNER } from './names.js';
 import { PEOPLE_COMMANDS } from './people.js';
 import { SHARE_OF_LAST_COMMANDS, SHARING_COMMANDS } from './sharing.js';
@@ -817,6 +817,7 @@ async function setSetting(ctx, data) {
 
 /** @param {{ only?: boolean }} [options] - only: nothing else may be said, as in "I earn 25000 a month" */
 async function setIncome(ctx, text, { only = false } = {}) {
+  if (/\b(?:came|come|coming|arrived|landed|received|deposited|cleared|got|went|(?:is|was|been)\s+(?:in|paid)|today|yesterday|this\s+morning|het\s+ingekom)\b/i.test(text)) return false; // it is there: an income to log
   const every = PER_MONTH.find(([pattern]) => pattern.test(text));
   const said = extractAmount(text.replace(every?.[0] || '', ' '));
   if (!said || (only && clean(said.rest).replace(/\b(?:after tax|before tax|net|gross|now)\b/gi, '').trim())) return false;
@@ -868,6 +869,21 @@ async function topShops(ctx, count = 10) {
 /** "stop reminders", "turn off reminders", "no more reminders", "reminders off". Group 1 or 2 is there when it goes off. */
 const onOrOff = what => new RegExp(`^(?:(stop|no(?:\\s+more)?|(?:turn|switch)\\s+off)|start|resume|(?:turn|switch)\\s+on)\\s+(?:the\\s+|my\\s+|all\\s+)?${what}$|^(?:(?:turn|switch)\\s+)?(?:the\\s+|my\\s+)?${what}\\s+(?:(off)|on)$`, 'i');
 
+/** "How do I split a bill?": the help about the first word in it that has any. */
+function howTo(ctx, words) {
+  if (/\b(?:delete|remove|erase|close|wipe)\b.*\b(?:data|account|everything|profile)\b/i.test(words)) {
+    return ctx.reply('🗑️ Send *delete my data*. I ask once more before anything is erased. Want a copy first? Send *my data*.');
+  }
+  if (/\b(?:stop|mute|silence|pause|(?:turn|switch)(?:ing)?\s+(?:off|on)|start)\b.*\b(?:reminders?|messages?|summar(?:y|ies)|notifications?)\b/i.test(words)) {
+    return ctx.reply('🔔 *stop reminders* and *stop summaries* turn them off, and *start reminders* turns them on again. *settings* shows what is on.');
+  }
+  if (/\b(?:currency|settings?|language|time\s?zone)\b/i.test(words)) return settingsText(ctx);
+  const isLogging = /^(?:add|log|record|enter|note|capture|save|track|register|put\s+in|send|tell)\b/i.test(words);
+  const about = isLogging && /\b(?:expenses?|purchases?|slips?|receipts?|spending|costs?|income|salary|something|things?|photos?|invoices?|it|this)\b/i.test(words) ? null : helpIn(words);
+  if (about) return ctx.reply(about);
+  return isLogging ? ctx.list(HELP, 'More', HELP_TOPIC_MENU) : false;
+}
+
 const CHANGE = '(?:change|update|set|edit|fix|make|raise|increase|lower|reduce|decrease)';
 
 const COMMANDS = [
@@ -875,6 +891,11 @@ const COMMANDS = [
   [/^(?:help|commands|\?|hulp)$/i, ctx => ctx.list(HELP, 'More', HELP_TOPIC_MENU)],
   [/^(?:help|hulp)\s+(?:me\s+)?(?:(?:with|about|on|for|met)\s+)?(?:my\s+|the\s+)?([\p{L} ]{3,30})$/iu, (ctx, m) => { const text = helpAbout(m[1].trim()); return text ? ctx.reply(text) : false; }],
   [/^(?:thanks|thank you|thx|ta|dankie|ok|okay|cool|nice|great|perfect|👍|🙏)$/i, () => true], // no reply needed
+  [/^(?:(?:good\s?)?(?:night|nite)(?:\s+(?:night|all|everyone|bot))?|sleep\s+(?:well|tight)|goeie\s?nag|slaap\s+lekker)$/i, ctx => ctx.reply('🌙 Good night!')],
+  [/^(?:(?:good\s?)?bye+(?:[\s-]bye)?|see\s+(?:you|ya)(?:\s+(?:later|tomorrow|soon|around))?|totsiens|hamba\s+kahle|sala\s+kahle|take\s+care|have\s+an?\s+(?:good|great|nice|lovely|wonderful)\s+(?:day|evening|night|weekend|week|one|holiday|time|trip))$/i, ctx => ctx.reply('👋 Bye! Send me what you spend, whenever it suits you.')],
+  [/^(?:(?:merry|happy|blessed|geseënde)\s+(?:christmas|xmas|x-mas|new\s+year(?:'?s)?|holidays?|festive\s+season|easter|diwali|eid|hanukkah|birthday|kersfees|nuwe\s*jaar)(?:\s+(?:and|en)\s+.{3,30})?|season'?s\s+greetings|compliments\s+of\s+the\s+(?:new\s+)?season)$/i, ctx => ctx.reply('🎉 Thank you, the same to you!')],
+  [/^(?:(?:who|what)\s+are\s+(?:you|u)|what(?:'?s|\s+is)\s+this(?:\s+(?:bot|app|number|service))?|what\s+(?:can|do|could|else\s+can)\s+(?:you|u|i|it)\s+do(?:\s+(?:here|for\s+me|with\s+(?:this|you|it)))*|what\s+(?:do|can)\s+i\s+(?:say|send|type|ask)(?:\s+(?:here|you))?|how\s+(?:does|do)\s+(?:this|it|you|things)(?:\s+(?:bot|app|thing|all))*\s+work|how\s+(?:do|can|should)\s+i\s+(?:use|start|begin)(?:\s+(?:with|using|this|it|you|the|bot|app))*|(?:get|getting)\s+started|where\s+do\s+i\s+start)\??$/i, ctx => ctx.list(HELP, 'More', HELP_TOPIC_MENU)],
+  [/^(?:how\s+(?:do|can|could|would|should|must)\s+(?:i|we|you|one)|how\s+to|(?:can|could)\s+(?:i|we)|is\s+it\s+possible\s+to|explain(?:\s+to\s+me)?(?:\s+how)?(?:\s+to|\s+i)?)\s+([^\d?]{3,80})\??$/i, (ctx, m) => howTo(ctx, m[1])],
 
   [/^(?:(my)\s+)?(?:summary|overview|totals?|opsomming)(?:\s+(?:for\s+|of\s+)?(.+))?$/i, (ctx, m) => {
     const period = periodOf(ctx, m[2]);
