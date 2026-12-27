@@ -64,7 +64,7 @@ createdb -O tracker tracker_test && createdb -O tracker tracker_demo_test
 
 npm install && npx prisma generate
 npm run demo     # the whole app with sample data; open the address it prints
-npm test         # about 1,000 tests, about 30 seconds
+npm test         # about 1,100 tests, about 30 seconds
 ```
 
 To run it for real, copy `.env.example` to `.env`, fill it in, then `npm run build && npm start`.

@@ -6,7 +6,7 @@ import { matchCategory } from '../config/categories.js';
 import { findMerchant, merchantKey } from '../config/merchants.js';
 import { inOwnMoney, typed } from './amounts.js';
 import { readPeople } from './corrections.js';
-import { extractAmount, parseQuickAdd } from './quickAdd.js';
+import { extractAmount, parseQuickAdd, paymentMethod } from './quickAdd.js';
 import { formatDay } from '../utils/dates.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import { cut, listOf } from '../utils/text.js';
@@ -19,7 +19,7 @@ import { clean, money, plural } from './messages.js';
 // One or two names, or "my brother", "the bank", "my mom's friend".
 export const NAME = "[\\p{L}][\\p{L}'-]*";
 const PERSON = `((?:my|the|our)\\s+${NAME}(?:\\s${NAME})?|${NAME}(?:\\s${NAME})?)`;
-const NOT_A_PERSON = /^(?:me|us|i|we|you|a|an|it|him|her|them|some|money|rent|cash|for|back|just|also|already|then|now|today|yesterday|still|finally|only|and|so|ok|okay|have|had)\b|^(?:my|the|our)(?:\s+(?:money|rent|cash|bill|rest|car))?$/i;
+const NOT_A_PERSON = /^(?:me|us|i|we|you|a|an|it|him|her|them|some|money|rent|cash|for|back|just|also|already|then|now|today|yesterday|still|finally|only|and|so|ok|okay|have|had|who|what|which|when|where|why|how|did|does|is|are|if)\b|^(?:my|the|our)(?:\s+(?:money|rent|cash|bill|rest|car))?$/i;
 const SUM = '(\\S*\\d\\S*(?:\\s\\d{3})*)';
 const I = '(?:(?:i|we)\\s+)?(?:(?:have|had|just|also|already|then|still)\\s+)*';
 
@@ -183,16 +183,39 @@ async function paidBack(ctx, person, text) {
   return saveEntries(ctx, [entry], { note: `I had nothing open with ${entry.merchant}, so it counts as money received.` });
 }
 
+/** What "Sam paid 150 for lunch" is about, if a person paid. A shop or a bank card pays for nobody. */
+function paidBy(ctx, person, text) {
+  if (NOT_A_PERSON.test(person) || findMerchant(person, { isName: true }) || paymentMethod(person)) return null;
+  const [first, ...more] = parseQuickAdd(text, ctx) || [];
+  if (!first || [first, ...more].some(e => e.type !== 'expense' || e.currency !== first.currency)) return null;
+  const what = more.length ? listOf([first, ...more].map(e => e.merchant.toLowerCase())) : thingIn(clean(extractAmount(text)?.rest || '').replace(/^for\s+/i, ''));
+  return {
+    name: /^(?:my|the|our)\s/i.test(person) ? person.toLowerCase() : person.charAt(0).toUpperCase() + person.slice(1), what: cut(what, 100).trim() || 'shared expense', isOne: !more.length,
+    currency: first.currency, amount: round2(more.reduce((n, e) => n + e.amount, first.amount)),
+  };
+}
+
 /** "Sam paid for lunch 150" could be read two ways, so it asks. */
 function paidForMe(ctx, person, text) {
-  if (NOT_A_PERSON.test(person)) return false;
-  const amount = extractAmount(text);
-  const what = cut(thingIn(clean(amount ? amount.rest : text)), 100).trim() || 'lunch';
-  const sum = amount ? typed(ctx, amount) : '150';
-  const name = person.charAt(0).toUpperCase() + person.slice(1);
-  const [owed, own] = [`I owe ${name} ${sum} for ${what}`, `${what} ${sum}`];
-  return ctx.refuse(`🤝 If ${name} paid for you, send *${owed}*.\nIf it was your own money, just send *${own}*.`, amount
-    ? [{ id: `cmd:${owed}`, title: '🤝 I owe it back' }, { id: `log:${own}`, title: '💸 My own money' }] : undefined);
+  const paid = paidBy(ctx, person, text);
+  if (!paid) return false;
+  const [owed, own] = [`I owe ${paid.name} ${typed(ctx, paid)} for ${paid.what}`, paid.isOne ? `${paid.what} ${typed(ctx, paid)}` : cut(text, 250)];
+  return ctx.refuse(`🤝 If ${paid.name} paid for you, send *${owed}*.\nIf it was your own money, just send *${own}*.`, [
+    { id: `cmd:${owed}`, title: '🤝 I owe it back' }, { id: `log:${own}`, title: '💸 My own money' },
+  ]);
+}
+
+/** "Sam and I paid 300 for dinner": who put the money down decides who owes what. */
+function paidTogether(ctx, person, text) {
+  const paid = paidBy(ctx, person, text);
+  if (!paid?.isOne) return false;
+  const { name, what } = paid;
+  const half = typed(ctx, { ...paid, amount: round2(paid.amount / 2) });
+  return ctx.refuse(`🤝 ${formatMoney(paid.amount, paid.currency || ctx.user.currency)} for ${what}: did you each pay half, or did you or ${name} pay all of it?`, [
+    { id: `log:${what} ${half}`, title: '💸 Half each' },
+    { id: `cmd:${what} ${typed(ctx, paid)} split with ${name}`, title: '🤝 I paid it all' },
+    { id: `cmd:I owe ${name} ${half} for ${what}`, title: '🤝 They paid it all' },
+  ]);
 }
 
 // ── Splitting a new expense ──────────────────────────────────────────────────
@@ -248,11 +271,13 @@ export const PEOPLE_COMMANDS = [
   people(`(?:i|we)\\s+(?:(?:still|also)\\s+)?owe\\s+${SUM}\\s+to\\s+${PERSON}(?:\\s+(for\\s.+))?`, (ctx, m) => debt(ctx, m[2], `${m[1]} ${m[3] || ''}`, { sign: -1 })),
   people(`(?:i|we)\\s+(?:(?:still|also)\\s+)?owe\\s+${PERSON}\\s+(.+)`, (ctx, m) => debt(ctx, m[1], m[2], { sign: -1 })),
   people(`(?:settle|settled)(?:\\s+(?:up\\s+)?(?:with\\s+)?)${PERSON}(?:\\s+(.*\\d.*))?`, async (ctx, m) => (await settle(ctx, m[1], m[2])) || ctx.reply(`There is nothing open with ${m[1]}. Send *owed* to see the list.`)),
+  people(`${PERSON}\\s+(?:and|&)\\s+(?:i|me)\\s+paid\\s+(.*\\d.*)`, (ctx, m) => paidTogether(ctx, m[1], m[2])),
+  people(`(?:i|me)\\s+(?:and|&)\\s+${PERSON}\\s+paid\\s+(.*\\d.*)`, (ctx, m) => paidTogether(ctx, m[1], m[2])),
   people(`${PERSON}\\s+paid\\s+for\\s+(.*\\d.*)`, (ctx, m) => paidForMe(ctx, m[1], m[2])),
   people(`${PERSON}\\s+(?:has\\s+)?(?:paid|repaid|returned|gave|sent|refunded|reimbursed)(?:\\s+(?:me|it|this))?(?:\\s+back)?(?:\\s+the)?(?:\\s+(.*\\d.*?))?(?:\\s+back)?`,
     // "Sam paid 300 for the fridge" may have been in a shop, also when R 300 is what Sam owes.
     (ctx, m) => settle(ctx, m[1], m[2], 1, /\s(?:me|back)\b/i.test(m[0]))),
-  people(`${PERSON}\\s+paid\\s+${SUM}\\s+for\\s+(.+)`, (ctx, m) => paidForMe(ctx, m[1], `${m[2]} ${m[3]}`)),
+  people(`${PERSON}\\s+paid\\s+${SUM}\\s+for\\s+(.+)`, (ctx, m) => paidForMe(ctx, m[1], `${m[2]} for ${m[3]}`)),
   people(`${PERSON}\\s+(?:has\\s+)?(?:(?:repaid|reimbursed)(?:\\s+me)?|paid(?:\\s+me)?\\s+back|paid(?=.*\\sback$))\\s+(.*\\d.*?)(?:\\s+back)?`, (ctx, m) => paidBack(ctx, m[1], m[2])),
   people(`${I}got\\s+(?:my\\s+|the\\s+)?(.*\\d.*?)\\s+back\\s+from\\s+${PERSON}`, (ctx, m) => settle(ctx, m[2], m[1], 1)),
   people(`${I}(?:paid|repaid|gave|sent|returned)(?:\\s+back)?\\s+${PERSON}(?:\\s+back)?(?:\\s+(?:his|her|their|the))?(?:\\s+(.*\\d.*))?`, (ctx, m) => settle(ctx, m[1].replace(/\s+back$/i, ''), m[2], -1)),

@@ -105,17 +105,16 @@ test('a caption keeps a slip from the household, also when it cannot be read yet
   assert.deepEqual((await entries()).map(e => [e.householdId, e.note, e.isBusiness]), [[null, null, false], [null, 'gift for Thandi', false], [null, null, true]]);
 });
 
-test('storage that gives no answer holds nobody up for long', async t => {
+test('storage that gives no answer holds nobody up for long', async () => {
   await app.photo(user, slip({ date: day(0) }));
   const { id } = await only();
-  const { deletes = 0 } = app.state;
   let answer;
   app.state.storageWaits = new Promise(resolve => { answer = resolve; });
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const deleted = app.api(user, 'DELETE', `/receipts/${id}`);
-  while ((app.state.deletes || 0) === deletes) await new Promise(resolve => setImmediate(resolve));
-  t.mock.timers.tick(3000);
-  assert.equal((await deleted).status, 200);
+  // In real time: with a stopped clock Node cannot clear the timers of its open connections,
+  // and one of those then breaks a request of a later test.
+  const start = performance.now();
+  assert.equal((await app.api(user, 'DELETE', `/receipts/${id}`)).status, 200);
+  assert.ok(performance.now() - start < 15_000, 'it waits three seconds, and not the thirty that a request may take');
   assert.equal((await entries()).length, 0);
   answer();
 });

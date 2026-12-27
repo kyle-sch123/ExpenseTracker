@@ -517,13 +517,33 @@ test('who paid for it: they ask when it was somebody else, and "just" is nobody'
   })) { await say(text); assert.equal((await amounts()).at(-1), saved, text); }
   const before = (await amounts()).length;
   const [asked] = await app.say(user, 'my brother paid 500 for the fridge');
-  assert.match(asked.text, /\*I owe My brother 500 for fridge\*[\s\S]*\*fridge 500\*/);
+  assert.match(asked.text, /\*I owe my brother 500 for fridge\*[\s\S]*\*fridge 500\*/);
   assert.equal((await amounts()).length, before);
   const tap = title => app.tap(user, asked.buttons.find(b => b.title.includes(title)).id);
   assert.match((await tap('I owe'))[0].text, /You owe My brother \*R 500\.00\*/);
   assert.match((await tap('My own'))[0].text, /\*Fridge\*: \*R 500\.00\*/);
   for (const text of ['just lent Sam 200', 'I have lent 50 to Sam', 'we also owe Kim 90']) assert.match(await say(text), /Noted/, text);
   assert.match(await say('already paid kim 90'), /All settled with Kim/);
+});
+
+test('who paid for it: a shop or a card is no person, and two things are owed together', async () => {
+  await app.talk(user, [
+    ['Spar paid 200 for milk', '*Spar*: *R 200.00*'], ['credit card paid 90 for petrol', '*Petrol*: *R 90.00*', 'Credit card'],
+    ['Sam paid 90 for petrol and 40 for parking', '*I owe Sam 130 for petrol and parking*', '*90 for petrol and 40 for parking*'], ['[My own money]', '2 saved: R 130.00'],
+    ['Sam paid $20 for the taxi yesterday', '*I owe Sam 20 USD for taxi yesterday*'], ['[My own money]', '*Taxi*: *$20.00 (about R 360.00)*', 'Yesterday'],
+  ]);
+  assert.equal((await entries()).length, 5);
+});
+
+test('paid together: half each, or one of them owes the other half', async () => {
+  const ask = 'did you each pay half, or did you or Sam pay all of it?';
+  await app.talk(user, [
+    ['Sam and I paid 300 for dinner', 'R 300.00 for dinner', ask], ['[Half each]', '*Dinner*: *R 150.00*'], ['owed', 'Nobody owes anybody'],
+    ['me and Sam paid R85.55 for the taxi', 'R 85.55 for taxi', ask], ['[I paid it all]', '*Taxi*: *R 85.55*', 'Sam owes you *R 42.7'],
+    ['settle Sam', 'All settled'], ['Sam and I paid for lunch 200', ask], ['[They paid it all]', 'You owe Sam *R 100.00*'],
+    ['Sam and I paid 80', 'R 80.00 for shared expense'],
+  ]);
+  assert.deepEqual(await amounts(), ['Dinner150', 'Taxi85.55']);
 });
 
 test('a payment settles a debt only in the right direction, and not for something else', async () => {

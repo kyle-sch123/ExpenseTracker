@@ -92,7 +92,6 @@ export async function startFakes() {
         return json({ message: 'ok', name: 'receipts' });
       }
       if (req.method === 'DELETE') {
-        state.deletes = (state.deletes || 0) + 1;
         await state.storageWaits;
         const { prefixes } = JSON.parse(body);
         for (const path of prefixes) state.files.delete(path);
