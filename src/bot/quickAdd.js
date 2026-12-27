@@ -115,7 +115,7 @@ const GOT_MONEY = /^(?:(?:i|we)\s+)?(?:just\s+)?(?:got\s+(?:back\s+)?(?:r\s?)?\d
 // "300 from mom", "got money from dad 500": from a person, and nothing that was bought.
 const ONLY_MONEY = /^(?:(?:some|my|the|an?)\s+)?(?:(?:[\p{L}'-]+\s+)?money|cash|e-?wallet|rent|maintenance|allowance|payment|transfer|deposit|eft|papgeld|(?:(?:salary|pay|wage|cash)\s+)?advance|(?:gift\s+)?(?:voucher|card))?$/iu;
 // "Got 200": money, and nothing that was bought. "Lunch", when I ask where it came from, is what they bought after all.
-const ONLY_GOT = /^(?:(?:i|we)\s+)?(?:(?:just|also)\s+)*got\b/i;
+const ONLY_GOT = /^(?:(?:i|we)\s+)?(?:(?:just|also)\s+)*got\b(?!\s+(?:it|this|that|them|these|those)\s+for\b)/i; // "got it for 40" was paid
 // "Sales today 900", "takings 520". An apple turnover is baked.
 const SALES = /^(?:(?:my|our|the|shop|cash|card|total|daily|today|yesterday)(?:['’]?s)?\s+)*(?:sales|turnover|takings)(?:\s+(?:(?:for|from|at|of)\s.*|today))?$/i;
 const AT_WORK = /^(?:(?:my|the)\s+)?(?:work|job|boss|employer|company)$/i;
@@ -421,7 +421,7 @@ function setNumbersAside(typed) {
 
 const SMALL_WORDS = new Set(['a', 'an', 'and', 'at', 'by', 'for', 'from', 'in', 'my', 'of', 'on', 'or', 'the', 'to', 'with']);
 
-function titleCase(s) {
+export function titleCase(s) {
   let first = true;
   return s.replace(/\S+/g, w => {
     const keep = /[A-Z]/.test(w.slice(1)) || (!first && SMALL_WORDS.has(w));
@@ -926,8 +926,11 @@ function takeClaim(text) {
   return null;
 }
 
+// "Uber 312 claim blue whale"
+const CLAIM_NAME = /(?<=\d)[\s,;:-]+()(?:(?:must|will|can|to)\s+)?claim\s+(?!(?:it|this|that|them|back|from|later|soon|tomorrow|today|now|this|next|number|no|nr|ref|form|slip|against|on|for|via|through|in|at|by|and|or|the\s+slip|half|part|all|some)\b)(?:my\s+|the\s+)?(\p{L}[\p{L}\p{M}&'.-]*(?:\s+[\p{L}\p{M}&'.-]+){0,2}?)\s*[.!]*\s*$/iu;
+
 function claimAtEnd(text) {
-  const asked = text.match(CLAIM);
+  const asked = text.match(CLAIM) || text.match(CLAIM_NAME);
   const told = asked ? null : text.match(PAYS_BACK);
   const m = asked || told;
   if (!m || (told && NOT_A_PAYER.test(told[1]))) return null;
@@ -1038,8 +1041,11 @@ function parseSegment(input, context) {
   if (SOME_DAY.test(text)) [text, entry.isSomeDay] = [text.replace(SOME_DAY, ' '), true];
   text = text.replace(/(?<=\s)some\s?time\s+(?=(?:last|this)\s)|(?<=\s(?:last|this)\s+(?:week|month))\s+some\s?time(?=\s)/i, '');
 
-  const business = /\b(?:for (?:work|business|the business)|work expense|business expense)\b|\bbusiness\s*$/i;
-  entry.isBusiness = business.test(text) || entry.tags.some(t => t === 'business' || t === 'work');
+  // "Lunch 120 work", and "dinner 285 work trip", which also says what it was for
+  const business = /\b(?:for (?:work|business|the business)|work expense|business expense)\b|\bbusiness\s*$|(?<=\d\s+)work\s*$/i;
+  const occasion = asBill ? null : text.match(/(?<=\d)\s+((?:work|business)\s+(?:trip|travel|conference|event|function|meeting))\s*$/i);
+  if (occasion) { text = text.slice(0, occasion.index); entry.note ||= occasion[1]; }
+  entry.isBusiness = Boolean(occasion) || business.test(text) || /^(?:work|business)\s+(?:trip|travel|conference)\b/i.test(text) || entry.tags.some(t => t === 'business' || t === 'work');
   // "petrol 600 at 45210km", "at 23.45/l": worth keeping, but no shop. "Checkers 450 with a 100 voucher" is 450 at Checkers.
   for (const aside of [AT_READING, WITH_VOUCHER]) text = text.replace(aside, (_, words) => { entry.note ??= words.trim(); return ' '; });
   text = asDebitOrder(text.replace(business, ' ').replace(TIME, ' ').replace(FROM_WALLET, ' cash ').replace(AT_PERCENT, ' '));

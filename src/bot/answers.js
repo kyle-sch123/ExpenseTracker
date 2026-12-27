@@ -1,12 +1,13 @@
 // Answers that are typed where a button could be tapped: "yes please", "half each",
 // "my own money". Pure functions.
 
-const POLITE = '(?:please|pls|plz|thanks|thank\\s+you|asb|dankie|sure)';
+const THANKS = '(?:please|pls|plz|thanks|thank\\s+you|asb|dankie)';
+const POLITE = `(?:${THANKS}|sure)`;
 const FIRST = '(?:(?:oh|oops|sorry|actually|hmm+|um+|well)[\\s,]+)*';
 const YES = '(?:yes|yep|yeah|yup|yip|ya|ja|yebo|sure|ok(?:ay)?|k|correct|of\\s+course|please\\s+do|go\\s+ahead|do\\s+(?:it|so|that)|i\\s+did|(?:i\\s+)?got\\s+(?:it|that)|(?:it\\s+is|that\\s+is|it\'?s|that\'?s)\\s+(?:right|correct|true)|👍|✅)';
-const NO = "(?:no|nope|nah|nee|not\\s+(?:yet|really|now)|i\\s+(?:did\\s*n'?t|did\\s+not)|do\\s*n'?t|do\\s+not|never\\s?mind|cancel|(?:leave|keep)\\s+(?:it|that|them)|wait|hold\\s+on|👎|❌)";
-export const IS_YES = new RegExp(`^${FIRST}${YES}(?:[\\s,]+(?:${YES}|${POLITE}))*[.!]*$`, 'iu');
-export const IS_NO = new RegExp(`^${FIRST}${NO}(?:[\\s,]+(?:${NO}|${POLITE}))*[.!]*$`, 'iu');
+const NO = "(?:no|nope|nah|nee|not\\s+(?:yet|really|now)|i\\s+(?:did\\s*n'?t|did\\s+not)|do\\s*n'?t|do\\s+not|never\\s?mind|cancel|(?:leave|keep)\\s+(?:it|that|them)|(?:neither|none)(?:\\s+of\\s+(?:them|these|those|the\\s+(?:two|above)))?|wait|hold\\s+on|👎|❌)";
+export const IS_YES = new RegExp(`^${FIRST}${YES}(?:[\\s,]+(?:${YES}|${THANKS})){0,9}[.!]*$`, 'iu');
+export const IS_NO = new RegExp(`^${FIRST}${NO}(?:[\\s,]+(?:${NO}|${POLITE})){0,9}[.!]*$`, 'iu');
 
 // Also said to say that something was read.
 export const IS_OK = /^(?:ok(?:ay)?|k|sure|👍)/iu;

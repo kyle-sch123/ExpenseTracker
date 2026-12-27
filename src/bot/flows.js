@@ -21,7 +21,7 @@ import { deleteTrip } from '../services/trips.js';
 import { deleteUser } from '../services/userService.js';
 import { handleAccountAction } from './accounts.js';
 import { handleAdminAction } from './admin.js';
-import { dueThen, isWhen, moveBill, newBill, payBills, skipOne } from './bills.js';
+import { dueThen, isWhen, moveBill, newBill, payBills, skipOne, workThen } from './bills.js';
 import { redo } from './bringBack.js';
 import { PAID_CARD, answerCard } from './cards.js';
 import { IS_NO, IS_OK, IS_YES, chosenButton, sumSaid, withoutDoubt } from './answers.js';
@@ -36,7 +36,7 @@ import { readInvited } from './invited.js';
 import { changeByName } from './named.js';
 import { plural } from './messages.js';
 import { RELATIVE, canBeName } from './names.js';
-import { eachMonth, payingOff } from './owed.js';
+import { eachTime, payingOff } from './owed.js';
 import { paydayAfter } from './payday.js';
 import { answerLender, gotBack, gotShare, notGotBack, paidByOther, shareSaid } from './people.js';
 import { answerTripPurpose, isRoute } from './trips.js';
@@ -51,7 +51,8 @@ const IS_COMMAND = /^(?:(?:please\s+)?remind\s+(?:me|us)|don'?t\s+forget|reminde
 const CLOSES = new RegExp("^(?:(?:ok|oh|ag|eish|sorry|haha)[\\s,]+)*(?:cancel|no|nope|no thanks|never ?mind|nvm|nothing|stop|skip|(?:leave|skip|forget|ignore|drop) (?:it|that|this|about it)(?: (?:for now|then|please|pls))?"
   + "|(?:i )?(?:don'?t|do not|can'?t|can ?not) (?:know|remember|recall)|i(?:'ve| have)? forgot(?: what(?: it was)?(?: for)?)?|dunno|idk|no (?:idea|clue)|not (?:sure|now)|(?:it )?(?:doesn'?t|does not) matter|whatever"
   + "|(?:maybe )?later|i(?:'?ll| will) (?:(?:tell|let|send) (?:you|u)(?: know)?|check|look|do it) ?(?:later|tomorrow|soon|now)?|nee|los dit|los maar|ek weet nie|ek onthou nie|vergeet dit)[.!]*$", 'i');
-const CLOSED = { default: '👍 OK, nothing saved.', asked: '👍 OK, I left it as it is.', import: null, wipe: '👍 Nothing was erased.', edit: '👍 OK, I left it as it is.', parts: '👍 OK, I left it as it is.', slip: '👍 OK, I left it as it is.', split: '👍 OK, not split.', claim: '👍 OK, no claim.', lender: '👍 OK, I left it.', sum: '👍 OK, I left it.', which: '👍 OK, I left it as it is.', 'bill-day': '👍 OK, the date stays as it is.', bill: '👍 OK, I left it.', card: '👍 OK, I left it.' };
+const LEFT_AS_IT_IS = '👍 OK, I left it as it is.';
+const CLOSED = { default: '👍 OK, nothing saved.', asked: LEFT_AS_IT_IS, import: null, wipe: '👍 Nothing was erased.', edit: LEFT_AS_IT_IS, parts: LEFT_AS_IT_IS, slip: LEFT_AS_IT_IS, split: '👍 OK, not split.', claim: '👍 OK, no claim.', lender: '👍 OK, I left it.', sum: '👍 OK, I left it.', which: LEFT_AS_IT_IS, 'bill-day': '👍 OK, the date stays as it is.', bill: '👍 OK, I left it.', card: '👍 OK, I left it.' };
 
 /** "60", "R60" or "it was 60": an amount and nothing else. */
 function onlyAmount(ctx, text) {
@@ -297,19 +298,22 @@ async function sameWithAmount(ctx, note, text) {
   return `${old.before}${money.amount}${currency && currency !== ctx.user.currency ? ` ${currency}` : ''}${old.after}`;
 }
 
-/** "I pay him 350 a month", "I pay 4200 a month on it": right after they said what they owe. Gives what to read in its place. */
-async function payItMonthly(ctx, note, text) {
-  const { paid, day } = (['balance', 'debt'].includes(note.kind) && eachMonth(text)) || {};
-  if (!paid) return null;
+const REMIND_ME = /^(?:(?:please|and|can\s+you)\s+)*remind\s+me(?:\s+to\s+(?:re)?pay(?:\s+(?:him|her|them|it|that|back))*)?\s+(\S.*)$/i;
+/** "I pay him 350 a month", "I pay 4200 a month on it", "remind me on friday": right after they said what they owe. Gives what to read in its place. */
+async function payItBack(ctx, note, text) {
+  const { paid, when } = (['balance', 'debt'].includes(note.kind) && eachTime(text)) || {};
+  const day = note.kind === 'debt' && text.match(REMIND_ME)?.[1];
+  if (!paid && !(day && isWhen(day, ctx.today))) return null;
   if (note.kind === 'balance') {
     const account = (await listAccounts(ctx.user)).find(a => a.id === note.id);
-    return account?.kind === 'loan' ? `bill ${account.name} ${paid} monthly${day}` : null;
+    return account?.kind === 'loan' ? `bill ${account.name} ${paid}${when}` : null;
   }
   const open = (await openDebts(ctx.user)).find(p => p.person === note.person);
   if (!(open?.amount < 0)) return null;
+  if (!paid) return `must pay ${open.person} ${day}`;
   // A store account is better kept like a loan: then what they pay off counts as spent, and what they buy on it adds to it.
-  const isNew = open.entries.length === 1 && payingOff(open.person, String(-open.amount), paid, day);
-  if (!isNew || !(await makeWay(ctx, note))) return `bill ${open.person} ${paid} monthly${day}`;
+  const isNew = open.entries.length === 1 && payingOff(open.person, String(-open.amount), paid, when);
+  if (!isNew || !(await makeWay(ctx, note))) return `bill ${open.person} ${paid}${when}`;
   return isNew.join('\n');
 }
 
@@ -347,7 +351,8 @@ async function answerTyped(ctx, { kind, buttons, messageId, last, replyTo, isLoo
     if (replyTo) ctx.replyTo = replyTo;
     return chosen.slice(4);
   }
-  if (chosen) return handleAction(ctx, chosen);
+  const isLeft = chosen === 'never-mind';
+  if (chosen && !isLeft) return handleAction(ctx, chosen);
   // "Did you pay it, or does it come back every month?" "Yes." Then it asks again.
   const choices = buttons.filter(b => b.title);
   if (IS_YES.test(text) && (isWaiting || !IS_OK.test(text)) && choices.length > 1 && !choices.some(b => b.isYes || b.isNo)) {
@@ -358,8 +363,8 @@ async function answerTyped(ctx, { kind, buttons, messageId, last, replyTo, isLoo
   }
   if (isLookUp && last && isUndo(text)) { await undoLast(ctx, last, text); return true; }
   // "Not yet" is what they say about a bill (bills.js).
-  if (!isWaiting || !(CLOSES.test(text) || (IS_NO.test(text) && !/^not yet/i.test(text)) || (kind === 'asked' && isUndo(text)))) return false;
-  await ctx.reply(CLOSED[kind] || CLOSED.default);
+  if (!isLeft && (!isWaiting || !(CLOSES.test(text) || (IS_NO.test(text) && !/^not yet/i.test(text)) || (kind === 'asked' && isUndo(text))))) return false;
+  await ctx.reply(isLeft ? LEFT_AS_IT_IS : CLOSED[kind] || CLOSED.default);
   if (last) await setSession(ctx.user.phone, 'done', last);
   return true;
 }
@@ -401,7 +406,9 @@ export async function continueFlow(ctx, text) {
     const payday = 'monthlyIncome' in (session.data.before || {}) && !(ctx.replyTo && ctx.replyTo !== messageId) && paydayAfter(text);
     if (payday) return `payday is the ${nth(payday)}`;
     if (!(ctx.replyTo && ctx.replyTo !== messageId) && await dueThen(ctx, session.data, text)) return true;
-    const monthly = !(ctx.replyTo && ctx.replyTo !== messageId) && (await payItMonthly(ctx, session.data, text) || nextBalance(ctx, session.data, text));
+    const { patch = {} } = (!(ctx.replyTo && ctx.replyTo !== messageId) && parseCorrection(text, ctx)) || {};
+    if ('isBusiness' in patch && Object.keys(patch).length === 1 && await workThen(ctx, session.data, patch.isBusiness)) return true;
+    const monthly = !(ctx.replyTo && ctx.replyTo !== messageId) && (await payItBack(ctx, session.data, text) || nextBalance(ctx, session.data, text));
     if (monthly) return monthly;
     const bills = !(ctx.replyTo && ctx.replyTo !== messageId) && theseBills(session.data, text);
     if (bills) return bills;
@@ -620,7 +627,7 @@ export async function handleAction(ctx, id) {
         return true;
       }
       case 'leave': await leaveNow(ctx, action); return true;
-      case 'never-mind': await ctx.reply('👍 OK, I left it as it is.'); return true;
+      case 'never-mind': await ctx.reply(LEFT_AS_IT_IS); return true;
       case 'closed': await ctx.reply('That question is no longer open. Please send it again.'); return true;
       case 'trip': await replyRemoved(ctx, await deleteTrip(ctx.user, value), '↩️ Trip removed.'); return true;
       case 'wipe': {

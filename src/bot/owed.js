@@ -93,14 +93,14 @@ export const onAccount = text => owing(text).replace(ON_ACCOUNT, (found, sum, na
  * What they owe there, and what they pay off each month. Then it is kept like a loan, which gets smaller with every payment.
  * @returns {string[]|null} the lines for it. Null for a person
  */
-export function payingOff(who, owes, pays, day = '') {
+export function payingOff(who, owes, pays, when = ' monthly') {
   const [sum, paid] = [owes, pays].map(said => said.replace(/[.,]+$/, ''));
   const said = who.trim().replace(/^(?:my|our|the)\s+/i, '');
   if (/\bcredit\s?card$/i.test(said)) return [`balance ${said} ${sum}`]; // has a day of its own on which it must be paid
   const store = storeOf(said) || (sellsOnAccount(said) && said);
   const shop = store && (findMerchant(store, { isName: true })?.name || store.replace(/\s+(?:account|card)$/i, '')); // "Woolies" is Woolworths, for its bill as well
   const name = IS_ACCOUNT.test(said) ? said : store ? `${shop} account` : LENDS.test(said) ? `${said} loan` : null;
-  return name && [IS_ACCOUNT.test(said) || !store ? `balance ${name} ${sum}` : `i owe ${sum} on ${name}`, `bill ${name} ${paid} monthly${day}`];
+  return name && [IS_ACCOUNT.test(said) || !store ? `balance ${name} ${sum}` : `i owe ${sum} on ${name}`, `bill ${name} ${paid}${when}`];
 }
 
 const LOAN = '((?:[^\\d,;.\\n]{1,25}?\\s)?(?:loan|bond|mortgage|(?:car|vehicle)\\s+finance|credit\\s?card))';
@@ -108,13 +108,14 @@ const NAME = '([^\\d,;.\\n]{2,30}?)';
 const ABOUT = '(?:(?:about|around|roughly|now|still|only|at)\\s+)*';
 const REASON = '(?:\\s+(for\\s+[^\\d,;.\\n]{2,30}?))?';
 const IT = '(?:it|this|that|them|him|her)';
-const PAYS = `(?:(?:i|we)(?:['’]?m|['’]?re)?\\s+)?(?:am\\s+|are\\s+)?(?:pay|paying)\\s+(?:(?:off|back|${IT})\\s+)*${ABOUT}(${SUM})\\s+(?:(?:a|per|each|every)\\s+month|monthly|p\\.?m\\.?)(?:\\s+(?:on|for|off|towards)\\s+${IT})?(\\s+on\\s+the\\s+\\d{1,2}(?:st|nd|rd|th))?`;
+const PAYS = `(?:(?:i|we)(?:['’]?(?:m|re|ll))?\\s+)?(?:(?:am|are|will|must|have|need|to)\\s+)*(?:(?:re)?pay(?:ing)?|(?:re)?payments?(?:\\s+(?:of|are|is))?|instal+ments?(?:\\s+(?:of|are|is))?)\\s+(?:(?:off|back|${IT})\\s+)*${ABOUT}(${SUM})\\s+((?:a|per|each|every)\\s+(?:month|week)|monthly|weekly|p\\.?m\\.?)(?:\\s+(?:on|for|off|towards)\\s+${IT})?(\\s+on\\s+the\\s+\\d{1,2}(?:st|nd|rd|th))?`;
+const everyTime = (rhythm, day = '') => ` ${/week/i.test(rhythm) ? 'weekly' : 'monthly'}${day}`;
 const PAY_IT_OFF = `(?:\\s*[,.;\\n]\\s*|\\s+)(?:(?:and|but)\\s+)?${PAYS}`;
 const PAY_THAT = new RegExp(`^(?:and\\s+)?${PAYS}[.!]*$`, 'i');
-/** "I pay 4200 a month on it", "I pay him 350 a month on the 1st" @returns {{ paid: string, day: string }|null} */
-export function eachMonth(text) {
-  const [, paid, day = ''] = text.match(PAY_THAT) || [];
-  return paid ? { paid, day } : null;
+/** "I pay 4200 a month on it", "I pay him 350 a month on the 1st" @returns {{ paid: string, when: string }|null} when: " monthly on the 1st" */
+export function eachTime(text) {
+  const [, paid, rhythm, day] = text.match(PAY_THAT) || [];
+  return paid ? { paid, when: everyTime(rhythm, day) } : null;
 }
 
 const OWED_AND_PAID = [
@@ -126,9 +127,9 @@ const OWED_AND_PAID = [
 
 const toNumber = sum => parseNumber(sum.replace(/k$/i, '000').replace(/[^\d.,\s]/g, '').trim());
 /** "I owe 5400 on the fridge and pay 450 a month": twelve more times. */
-function inParts(what, sum, paid, day) {
+function inParts(what, sum, paid, when) {
   const times = toNumber(sum) / toNumber(paid);
-  return Number.isInteger(times) && times > 1 && times <= 120 ? [`bill ${what.trim().replace(/^(?:my|our|the)\s+/i, '')} ${paid} monthly${day} for ${times} months`] : null;
+  return Number.isInteger(times) && times > 1 && times <= 120 ? [`bill ${what.trim().replace(/^(?:my|our|the)\s+/i, '')} ${paid}${when} for ${times} ${/weekly/.test(when) ? 'weeks' : 'months'}`] : null;
 }
 
 /**
@@ -142,11 +143,12 @@ export function owedAndPaid(text, canBeName) {
   for (const [pattern, read] of OWED_AND_PAID) {
     const [found, ...said] = rest.match(pattern) || [];
     if (!found) continue;
-    const [day, paid] = [said.pop() || '', said.pop()];
+    const [day, rhythm, paid] = [said.pop(), said.pop(), said.pop()];
+    const when = everyTime(rhythm, day);
     const [who, sum, isTheirs, reason] = read(...said);
-    const both = payingOff(who, sum, paid, day) || (isTheirs
-      ? canBeName(who) && [`i owe ${who} ${[sum, reason].filter(Boolean).join(' ')}`, `bill ${who} ${paid} monthly${day}`]
-      : inParts(who, sum, paid, day));
+    const both = payingOff(who, sum, paid, when) || (isTheirs
+      ? canBeName(who) && [`i owe ${who} ${[sum, reason].filter(Boolean).join(' ')}`, `bill ${who} ${paid}${when}`]
+      : inParts(who, sum, paid, when));
     if (!both) continue;
     lines.push(...both);
     rest = rest.replace(found, '').replace(/([,;.])\s*(?:(?:and|but)\s+)?(?=[,;.])/gi, '').replace(/^[\s,;.]*(?:(?:and|but)\s+)?|[\s,;.]*(?:\b(?:and|but))?[\s,;.!]*$/gi, '');

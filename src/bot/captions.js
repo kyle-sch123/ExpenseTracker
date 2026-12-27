@@ -1,6 +1,7 @@
 // Reads the words that come with a photo of a slip: "for work", "lunch with a client, split with Sam", "with 50 tip".
 
 import { matchCategory } from '../config/categories.js';
+import { withoutRuns } from '../utils/text.js';
 import { parseCorrection, readDivision } from './corrections.js';
 import { parseFollowUp } from './followUpWords.js';
 import { takeNumbers } from './longNumbers.js';
@@ -80,7 +81,7 @@ function readAll(text, context) {
  * @returns {{ caption: string, leftOut: 'code'|'balance'|null }}
  */
 export function cleanCaption(typed) {
-  const caption = String(typed || '').trim();
+  const caption = withoutRuns(String(typed || '')).trim();
   if (hasSecret(caption)) return { caption: takePrivate(caption).isPrivate ? 'private' : '', leftOut: 'code' };
   const rest = withoutBalance(caption);
   return { caption: rest, leftOut: rest === caption ? null : 'balance' };

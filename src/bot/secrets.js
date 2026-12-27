@@ -14,7 +14,7 @@ const FEW_DIGITS = '\\d(?:[ -]?\\d){2,7}(?![ -]?\\d|[.,]\\d)'; // "4512", "482 9
 
 const HOLDS = [
   `(?<![\\p{L}\\d])(?:${ALWAYS}|${PIN})(?!\\p{L})[^\\d\\n]{0,25}${FEW_DIGITS}`,
-  `(?<![\\p{L}\\d])${CODE}(?:\\s+(?:is|are|was|for\\s+(?:\\p{L}+\\s){0,2}\\p{L}+))*\\s*[:=]?\\s*\\d{4,8}(?!\\d|[.,]\\d)`,
+  `(?<![\\p{L}\\d])${CODE}(?:\\s+(?:is|are|was|for\\s+(?:\\p{L}+\\s){0,4}\\p{L}+)){0,3}\\s*[:=]?\\s*\\d{4,8}(?!\\d|[.,]\\d)`,
   `(?<![\\p{L}\\d])${PASSWORD}(?!\\p{L})(?:[^\\d\\n]{0,25}?(?:\\s(?:is|are|was)\\s|\\s?[:=])\\s*\\S|\\s+\\S*\\d)`,
   // "48291 is the code to approve it", "use 482913 to log in"
   `(?<![\\d.,])\\d{3,8}\\s+(?:is|as|=)\\s+(?:[\\p{L}'-]+\\s+){0,4}${NAMES}(?!\\p{L})`,
@@ -43,5 +43,5 @@ export const looksPrivate = text => hasSecret(text) || SPEAKS_OF_ONE.test(text) 
 
 // "Paid from my FNB account, balance R 15 234.50", and not "deposit, balance 500 due on friday": that is about the price.
 const BALANCE_PART = new RegExp(
-  `[\\s,;.&–-]*(?<![\\p{L}\\d])(?:(?:and|with|my|the|new|current|now|en|my)\\s+)*(?:(?:${BALANCE})(?![\\p{L}\\d])\\s*){1,2}(?:(?:is|now|of|left)\\s+)*[:=]?\\s*(?:r|zar)?\\s?\\d(?:[\\d\\s.,]*\\d)?(?![\\s.,]*\\d)(?!\\s*(?:is\\s+)?(?:due|owing|outstanding|to\\s+pay|to\\s+be\\s+paid|on\\s+\\p{L}|when|by|before|later|next))`, 'iu');
+  `[\\s,;.&–-]*(?<![\\p{L}\\d])(?:(?:and|with|my|the|new|current|now|en)\\s+){0,5}(?:(?:${BALANCE})(?![\\p{L}\\d])\\s*){1,2}(?:(?:is|now|of|left)\\s+)*[:=]?\\s*(?:r|zar)?\\s?\\d(?:[\\d\\s.,]*\\d)?(?![\\s.,]*\\d)(?!\\s*(?:is\\s+)?(?:due|owing|outstanding|to\\s+pay|to\\s+be\\s+paid|on\\s+\\p{L}|when|by|before|later|next))`, 'iu');
 export const withoutBalance = text => text.replace(BALANCE_PART, '').trim();

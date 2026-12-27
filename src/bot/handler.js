@@ -12,7 +12,7 @@ import { UserError } from '../utils/errors.js';
 import { wordsToDigits } from '../utils/numberWords.js';
 import { answering, hasChanged } from '../utils/turns.js';
 import { formatMoney } from '../utils/money.js';
-import { cut, listOf } from '../utils/text.js';
+import { cut, listOf, withoutRuns } from '../utils/text.js';
 import { setSession } from '../services/conversationState.js';
 import { interpretText, interpretVoice } from '../services/gemini.js';
 import { previewCsv } from '../services/importer.js';
@@ -35,13 +35,14 @@ import { continueFlow, handleAction, offerImport } from './flows.js';
 import { tryCashBack, tryDiscount, tryFollowUp, tryReturned } from './followUps.js';
 import { takeNumbers } from './longNumbers.js';
 import { changeByName } from './named.js';
+import { PRONOUN } from './names.js';
 import { answerQuestionAtHome, askAboutPerson, askSum, askWhoGotIt } from './people.js';
 import { sumsIn } from './plainNumbers.js';
 import { inPlainWords } from './plainWords.js';
 import { tryPlan } from './plans.js';
 import { hasAccountNumber, hasBalance, hasSecret, looksPrivate } from './secrets.js';
 import { severalThings } from './several.js';
-import { amountsIn, findAmount, isSentence, looksLikeQuestion, parseQuickAdd, paymentMethod, saysDivision, takePrivate } from './quickAdd.js';
+import { amountsIn, findAmount, isSentence, looksLikeQuestion, parseQuickAdd, paymentMethod, saysDivision, takePrivate, titleCase } from './quickAdd.js';
 import { isPhrase, isWhatTheySaid, needsYes } from './theirWords.js';
 
 // Longer than any amount, so without one there is nothing to save.
@@ -127,10 +128,16 @@ async function leaveSecret(ctx) {
  * @param {Object} [heard] - what Gemini made of a voice note; its transcript is the text
  */
 async function handleText(ctx, input, heard) {
-  const typed = String(input || '').replace(/[^\S\n]+/g, ' ').replace(/ ?\n\s*/g, '\n').trim();
+  const typed = withoutRuns(String(input || '')).replace(/[^\S\n]+/g, ' ').replace(/ ?\n\s*/g, '\n').trim();
   if (!typed) return;
-  if (typed.length > MAX_TEXT && !heard) { await ctx.reply(TOO_LONG); return; }
+  const isTooLong = typed.length > MAX_TEXT;
+  if (isTooLong && !heard) { await ctx.reply(TOO_LONG); return; }
   if (hasSecret(typed)) { await leaveSecret(ctx); return; }
+  if (isTooLong) { // of a long voice note we take what Gemini made of it
+    ctx.said = typed;
+    if (!(await useInterpretation(ctx, heard, 'voice'))) await ctx.reply(TOO_LONG);
+    return;
+  }
   const instead = !heard && await tryBankMessage(ctx, typed);
   if (instead === true) return;
   const inDigits = wordsToDigits(typed);
@@ -208,6 +215,8 @@ async function followRules(ctx, input, how = {}) {
   const entries = parseQuickAdd(input, ctx);
   // A transcript is read by Gemini, except bills: those need dates our own parser knows best.
   if (heard && !entries?.some(e => e.recurring) && await useInterpretation(ctx, heard, source)) return null;
+  // "Gave her 100", "I pay him 350 a week", "paid him 500 for the garden"
+  for (const e of entries || []) if (PRONOUN.test(e.merchant || '') && (e.note || entries.length === 1)) Object.assign(e, { merchant: e.note && titleCase(e.note), note: null });
   // "Groceries 350 + 120" is 470, and says how.
   for (const e of entries || []) e.note ??= ctx.sums?.find(s => s.value === Math.abs(e.amount))?.how || null;
   const save = async () => {

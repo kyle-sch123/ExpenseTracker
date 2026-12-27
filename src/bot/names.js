@@ -19,12 +19,15 @@ const TITLE = 'mrs|mr|ms|miss|dr|prof|adv|rev|pastor|aunt(?:y|ie)?|uncle|tannie|
 export const FULL_NAME = `${NAME}(?:\\s(?!(?:${NO_SURNAME})(?![\\p{L}'-]))(?:(?:janse|van|von|den|der|de|du|le|la|di|da|(?:${TITLE})\\.?)\\s)*${NAME})?`;
 export const PERSON = `((?:my|the|our)\\s+${FULL_NAME}|${FULL_NAME})`;
 
+/** What they can answer to "who do you mean?": "Naledi", "it was Sam". @param {string} say - what that says, with "%s" for the name */
+export const whoItIs = say => [{ id: `say:${say}`, fill: `(?:(?:it\\s+(?:is|was)|with|from|for|to)\\s+)?(?!(?:undo|never|cancel|stop|skip|leave|wait|no|nee|nobody|nothing|help|menu|list|delete|remove)\\b)${PERSON}` }];
+
 const NO_PERSON = new RegExp(`^(?:${[
   'me|us|i|we|you|it|someone|somebody|everyone|everybody|nobody|who|what|which|when|where|why|how',
   'a|an|this|that|these|those|some|all|both|half|money|rent|cash|total|everything|nothing|anything|deposit|balance|split|sharing|tip|discount|refund|from|to|by|on|in|at|with|of|off|about',
   'today|tonight|tomorrow|yesterday|last|next|(?:mon|tues|wednes|thurs|fri|satur|sun)day|now|then|earlier|later|recently|again|once|twice|always|never',
   'too|enough|for|back|and|so|if|ok|okay|yes|no|not|just|also|already|still|finally|only|even|actually|accidentally|probably|maybe|please|plus|sorry|fully|partly',
-  'has|have|had|did|does|do|is|are|was|were|should|must|could|would|will(?=\\s)|can|got|get|bought|paid|spent|sold|ek|ons', // "lent Will 200" 
+  'has|have|had|did|does|do|is|are|was|were|should|must|could|would|will(?=\\s)|can|got|get|bought|paid|pay|paying|repay|repaying|spent|sold|ek|ons', // "lent Will 200" 
 ].join('|')})\\b|^(?:my|the|our)(?:\\s+(?:money|rent|cash|bill|rest|car))?$`, 'i');
 /** "He", "them": whoever has something open. */
 export const PRONOUN = /^(?:he|she|they|him|her|them|hy|sy|hulle|hom|haar)$/i;
@@ -54,7 +57,9 @@ export const inSentence = name => (/^(?:my|the|our)\s/i.test(name) ? name.toLowe
 /** A rule for the whole message, in which a name can have any letter. */
 export const people = (pattern, handler) => [new RegExp(`^${pattern}$`, 'iu'), handler];
 
-export const SUM = '(\\S*\\d\\S*(?:\\s\\d{3})*)';
+export const SUM = '([^\\s\\d]*\\d\\S*(?:\\s\\d{3})*(?:\\s(?:rands?|usd|eur|gbp|dollars?|euros?|pounds?))?)';
+/** For a list of words: a sum that is taken word by word. "1 500 500" can be cut up in one way only, so that a long row of them is not slow to read. */
+export const SUM_WORD = '(?:[^\\s\\d]*\\d\\S*|rands?|usd|eur|gbp|dollars?|euros?|pounds?)';
 export const I = '(?:(?:i|we)\\s+)?(?:(?:have|had|just|also|already|then|still|finally)\\s+)*';
 export const THEY = `${PERSON}\\s+(?:(?:has|have|still|also|just|already|finally|now|only|eventually)\\s+)*`;
 const EVERY_SO_OFTEN = '(?:(?:a|per|each|every)\\s+(?:day|week|month)|monthly|weekly|p\\.?\\s?m\\.?)';

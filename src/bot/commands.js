@@ -560,12 +560,15 @@ async function save(ctx, text, sign = 1, loose = false) {
   const goals = await listGoals(ctx.user, ctx.today);
   const target = name ? await findGoal(ctx.user, name) : (goals.filter(g => !g.completedAt).length === 1 ? goals[0] : null);
   if (!target) {
+    const sum = await inOwnMoney(ctx, amount);
     if (sign > 0 && name && await moved(ctx, `${typed(ctx, amount)} to ${name}`, { onlyKept: true })) return true; // "put 500 in savings"
     // "saved 200 on groceries" and "save 20% at Checkers" are about a bargain, not a goal.
     if (sign < 0 || /^(?:on|at|by|with|when|if|using|a|per|every|each)\b/i.test(said) || /%/.test(text)) return false;
     if (loose && !/^(?:in|into|towards|to|aside)\b/i.test(said)) return false;
     if (!name) return ctx.refuse(goals.length ? `Which goal? For example *save ${typed(ctx, amount)} ${goals[0].name.toLowerCase()}*.` : '🐖 You have no savings goal yet. Start one like this: *goal holiday 10000 by december*');
-    return ctx.refuse(`🐖 There is no goal called "${name}" yet. Start it with *goal ${name} 10000*, then *save ${typed(ctx, amount)} ${name}* adds to it.`);
+    return ctx.refuse(`🐖 You have no goal called "${name}" yet. Is *${money(ctx, sum.amount, 0)}* what you want to save up?\n_If you put that away just now, start the goal first with the whole sum, like *goal ${name} 10000*._`, [
+      { id: cut(`cmd:goal ${name} ${sum.amount}`, 256), title: '🎯 Yes, start it', isYes: true }, { id: 'never-mind', title: 'No', isNo: true },
+    ]);
   }
   const own = await inOwnMoney(ctx, amount);
   const updated = await contribute(ctx.user, target.id, sign * own.amount);
@@ -643,19 +646,24 @@ const ALL_TIME = { start: fromYmd('2000-01-01'), end: fromYmd('2100-01-01'), lab
 function exportOnly(ctx, text) {
   const tag = text.match(/(?:^|\s)#([\p{L}\d][\p{L}\d_-]*)/u);
   const words = clean(tag ? text.replace(tag[0], ' ') : text).replace(/^(?:(?:for|of|on|at|from|in)\s+)+/i, '');
-  const category = words && findCategories(words, ctx.custom);
+  const isForWork = /^(?:work|business)$/i.test(words);
+  const category = words && !isForWork && findCategories(words, ctx.custom);
   const shop = words && !category ? findMerchant(words, { isName: true }) : null;
-  if (words && !category && shop?.alias !== words.toLowerCase()) return null;
+  if (words && !isForWork && !category && shop?.alias !== words.toLowerCase()) return null;
   return {
-    filters: { ...(tag && { tag: tag[1].toLowerCase() }), ...(category && { category }), ...(shop && { merchant: shop.name }) },
-    label: [category && [category].flat().map(categoryLabel).join(' and '), shop?.name, tag && `#${tag[1].toLowerCase()}`].filter(Boolean).join(', '),
+    filters: { ...(isForWork && { business: true }), ...(tag && { tag: tag[1].toLowerCase() }), ...(category && { category }), ...(shop && { merchant: shop.name }) },
+    label: [isForWork && 'for work', category && [category].flat().map(categoryLabel).join(' and '), shop?.name, tag && `#${tag[1].toLowerCase()}`].filter(Boolean).join(', '),
   };
 }
 
+const FOR_THE_BOOKS = /\b(?:for|to)\s+(?:(?:my|our|the)\s+)?(?:accountants?|book\s?keepers?|auditors?|tax\s+(?:guy|lady|man|woman|person|consultant|practitioner|advisor|adviser))\b/i;
 async function sendExport(ctx, format, text = '') {
   let rest = text;
   if (/^(?:all\s+)?my\s+data$/i.test(clean(rest))) return false; // everything they stored, further down
   if (/\bpdf\b/i.test(rest)) { format = 'pdf'; rest = rest.replace(/\bpdf\b/i, ' '); }
+  // "Export for my accountant" says who gets it, and they work with the whole year.
+  const isForBooks = FOR_THE_BOOKS.test(rest);
+  rest = rest.replace(FOR_THE_BOOKS, ' ').replace(/\bfor\s+(?:my|our|the)\s+(?:own\s+)?(?:records?|files?|admin|archives?|use)\b/i, ' ');
   const claim = rest.match(/\bclaims?\b(.*)$/i);
   if (claim) return sendClaim(ctx, format, claim[1]);
   // The photos are too many files for a chat: the dashboard packs them in one.
@@ -680,7 +688,7 @@ async function sendExport(ctx, format, text = '') {
   const only = exportOnly(ctx, named ? named.rest : words);
   if (!only) return false;
   // A tag is for a trip or a party, which does not end with the month.
-  const period = named || (everything || only.filters.tag ? ALL_TIME : currentMonth(ctx.today));
+  const period = named || (everything || only.filters.tag ? ALL_TIME : isForBooks ? { ...currentTaxYear(ctx.user), label: `${taxYearOf(ctx.today)} tax year` } : currentMonth(ctx.today));
   const when = period.label === 'this month' ? formatDay(period.start).split(' ').slice(1).join(' ') : period.label;
   const label = [only.label, when].filter(Boolean).join(', ');
   const file = await buildExport(ctx.user, format, { ...period, label }, only.filters);

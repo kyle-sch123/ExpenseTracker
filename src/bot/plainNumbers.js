@@ -28,7 +28,7 @@ const THEM = '(?:people|persons?|pax|of\\s+us|adults|kids|guests|friends|nights?
 const LONG = '(days?|hours?|hrs?)';
 const PER_ONE = '(?:(?:a|per|each|every)\\s+(day)|(?:an|per|each|every)\\s+(hour|hr)|/\\s?(day|hour|hr))';
 const isOneOf = (unit, ...said) => said.find(Boolean)?.[0].toLowerCase() === unit[0].toLowerCase();
-const WHEN = `(?:on\\s+)?(?:(?:last|this)\\s+)?(?:yesterday|today|(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:${MONTHS})[a-z]*(?:\\s+20\\d{2})?)${END}`;
+const WHEN = `(?:(?:on\\s+)?(?:(?:last|this)\\s+)?(?:yesterday|today|(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:${MONTHS})[a-z]*(?:\\s+20\\d{2})?)|(?:this|last)\\s+(?:morning|afternoon|evening|night)|tonight|(?:just\\s+)?now)${END}`;
 const IS_WHEN = new RegExp(`(?:^|\\s)${WHEN}$`, 'iu');
 const PAID_FOR_LONG = '(?:payments?|re-?payments?|instal+ments?|loan|finance|lease|contract|rent|policy|insurance|subscription|membership|bond|levy)';
 
@@ -73,6 +73,8 @@ const RULES = [
   rule(`(?<![\\p{L}\\d.,])(\\d+(?:[.,]\\d+)?)\\s?${KM}\\s+(?:there|going|one\\s+way|(to\\s+[^\\d,;()]{2,25}?))${AND}(\\d+(?:[.,]\\d+)?)(?:\\s?${KM})?\\s+(?:(?:coming|going)\\s+)?${BACK}${END}`,
     (found, there, where, back) => `${bothWays(there, back)}km${where ? ` ${where}` : ' there'} and back`),
   rule(`(?<![\\p{L}\\d.,])(\\d+(?:[.,]\\d+)?)\\s?${KM}\\s+(?:each|either|one)\\s+way${END}`, (found, km) => (/one\s+way$/i.test(found) ? found : `${bothWays(km, km)}km there and back`)),
+  // "Savings 5000, balance 8000": both say what is in it.
+  rule(`^(?:my\\s+|our\\s+)?savings?\\s+(${N})(?=[\\s,;]+(?:and\\s+)?(?:(?:my|the|our)\\s+)?(?:bank\\s+)?balance\\s+${N}${END})`, 'balance savings $1'),
   // "Pub 480, we were 4 so I paid 120": what they paid is their part.
   rule(`^(\\D*\\p{L}\\D*?\\s)(${N})[\\s,;.]+(?:(?:and|we|there)\\s+)*(?:were|was|for|between|split(?:\\s+(?:it|between))?|shared(?:\\s+(?:it|between))?)\\s+(\\d{1,2})(?:\\s+(?:of\\s+us|people|friends|ways))?[\\s,;.]+(?:(?:so|and|then)\\s+)*(?:i\\s+(?:(?:only|just)\\s+)?(?:paid|pay)|my\\s+(?:share|part|bit)\\s+(?:is|was|came\\s+to))\\s+(${N})$`,
     (found, what, sum, count, part) => (Math.abs(valueOf(sum) / Number(count) - valueOf(part)) < 1 ? `${what}${part}` : found)),
@@ -192,6 +194,9 @@ const RULES = [
   rule(`(${START})(?:i|we)\\s+(?:always\\s+|usually\\s+)?get\\s+paid\\s+(${N})\\s+(every\\s+(?:(?:second|other|2nd)\\s+)?(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|two\\s+weeks|2\\s+weeks|fortnight))${STOPS}`, '$1salary $2 $3'),
   // "I make 6000 to 8000 a month": at least the lower one
   rule(`((?:i|we)\\s+(?:earn|make|get|take\\s+home)\\s+)(?:(?:between|from|about|around)\\s+)?(${N})\\s*(?:to|-|–|and|or)\\s*${N}(?=\\s+(?:(?:a|per|each|every)\\s+(?:month|week|day)|monthly|weekly|p\\.?m\\.?)${END})`, '$1$2'),
+  // "Paid the remaining balance 4500 to the photographer", "paid the photographer the outstanding balance of 4500"
+  rule(`(\\b(?:paid|settled))\\s+(?:off\\s+)?(?:the\\s+|my\\s+)?(?:(?:remaining|outstanding|rest\\s+of\\s+the|full|final|last)\\s+)*(?:balance|remainder|rest|remaining|outstanding\\s+amount)\\s+(?:(?:of|is|was)\\s+)?(${N})\\s+(?=(?:to|for|on|of|at)\\s+\\p{L})`, '$1 $2 '),
+  rule(`(\\b(?:paid|settled)\\s+(?:the\\s+|my\\s+)?\\p{L}[^\\d,;]{1,30}?)\\s+the\\s+(?:(?:remaining|outstanding|rest\\s+of\\s+the|full|final|last)\\s+)*(?:balance|remainder|rest|outstanding\\s+amount)\\s+(?:(?:of|is|was)\\s+)?(?=${N}${END})`, '$1 '),
   // "I have a balance of 3200 in my account", "I have 3200 left till payday", "my credit card is maxed out at 15000"
   rule(`((?:i|we)\\s+have\\s+)a\\s+balance\\s+of\\s+(?=${N})`, '$1'),
   rule(`((?:i|we)\\s+(?:only\\s+)?have\\s+(?:only\\s+)?${N}(?:\\s+left)?)\\s+(?:to\\s+last\\s+(?:me\\s+)?)?(?:till?|until)\\s+(?:the\\s+(?:\\d{1,2}(?:st|nd|rd|th)|end\\s+of\\s+(?:the\\s+)?month)|\\d{1,2}(?:st|nd|rd|th)|(?:next\\s+)?pay\\s?day|month[\\s-]?end|(?:next\\s+)?(?:week|month|(?:mon|tues|wednes|thurs|fri|satur|sun)day))${STOPS}`, '$1'),
@@ -307,7 +312,7 @@ const PER_DAY = [[`${N}\\s+${WHEN}`, `(${N})\\s+(${WHEN})`, 1, 2], [`${WHEN}\\s+
 function perDay(line) {
   for (const [pattern, one, sum, when] of PER_DAY) {
     const m = line.match(pattern);
-    if (m && !IS_WHEN.test(m[1])) return [...m[2].matchAll(one)].map(day => `${m[1]} ${day[sum]} ${day[when]}`).join('\n');
+    if (m && !IS_WHEN.test(m[1])) return [...m[2].matchAll(one)].map(day => `${m[1]} ${day[sum]} ${/^(?:just\s+)?now$/i.test(day[when]) ? 'today' : day[when]}`).join('\n');
   }
   return line;
 }

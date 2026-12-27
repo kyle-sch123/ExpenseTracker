@@ -235,6 +235,7 @@ test('splitting while logging: names, a day, a shop and what it was for', async 
   for (const text of ['dinner 600 split 3 ways', 'dinner 600 split between 3 people', 'split 600 with 2 friends', 'split 600 between 3']) {
     assert.match(await say(text), /Split 3 ways, so R 200\.00 each\. Who with\?/, text);
     await say('no');
+    await app.prisma.receipt.deleteMany(); // the same dinner once more is about the one of just now
   }
   const before = await app.prisma.receipt.count();
   app.state.answerAi = () => heard({ intent: 'other' });

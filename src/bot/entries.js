@@ -140,7 +140,7 @@ export async function saveEntries(ctx, entries, { source = 'text', share = null,
   }
 
   const batchId = nanoid(12);
-  const { results, alerts } = await createEntries(user, single.map(({ bill, isPart, repeats, ...input }) => ({ input, bill, isPart })), { source, batchId, today, findDuplicates: mayBeThere || 'home' });
+  const { results, alerts } = await createEntries(user, single.map(({ bill, isPart, repeats, ...input }) => ({ input, bill, isPart })), { source, batchId, today, findDuplicates: mayBeThere || 'typed' });
   const saved = results.map(r => r.entry);
   const claimed = saved.flatMap((entry, i) => (single[i].claimFrom && entry.type === 'expense'
     ? [claimNote({ person: single[i].claimFrom, amount: entry.paidBack, left: share ? undefined : round2(entry.homeTotal - entry.paidBack) }, entry, user, { isOneOfMany: saved.length > 1 })] : []));
@@ -244,7 +244,7 @@ export async function saveBill(ctx, entry) {
   const single = recurring.remaining === 1;
   const bill = await createRecurring(user, {
     type: entry.type || 'expense', merchant: billName(entry), amount: Math.abs(entry.amount), currency: entry.currency || user.currency,
-    ...(entry.category && { category: entry.category }), paymentMethod: entry.paymentMethod,
+    ...(entry.category && { category: entry.category }), paymentMethod: entry.paymentMethod, ...(entry.isBusiness && { isBusiness: true }),
     frequency: recurring.frequency, interval: recurring.interval || 1, remaining: recurring.remaining ?? null, until: recurring.until, total: recurring.total,
     ...(nextDue && { nextDue }), ...(recurring.day && { anchorDay: recurring.day }),
   }, { isNew: single });
@@ -253,7 +253,7 @@ export async function saveBill(ctx, entry) {
   // "Couch 6000 over 3 months" twice may be one couch or two.
   const plan = bill.earlier?.active && bill.earlier.remaining > 1 && bill.remaining > 1 ? bill.earlier : null;
   const note = [
-    `${single ? '🔔' : '🔁'} *${bill.merchant}*: ${price(bill)}${was}`,
+    `${single ? '🔔' : '🔁'} *${bill.merchant}*: ${price(bill)}${was}${bill.isBusiness ? ' · 💼 Business' : ''}`,
     dueNote(ctx, bill),
     endNote(bill, recurring, today),
     plan && `\nIt takes the place of the plan you had for it: ${price(plan)}, ${plan.remaining} payments left. _Is this another one? Send *undo*, and give it its own name, like *second ${bill.merchant.toLowerCase()}*._`,
@@ -1144,7 +1144,7 @@ async function billFrom(ctx, entry, recurring) {
   const said = firstDueDate(recurring, ctx.today);
   const bill = await createRecurring(ctx.user, {
     type: entry.type, merchant: billName(entry), amount: Math.abs(entry.total), currency: entry.currency,
-    category: entry.category, paymentMethod: entry.paymentMethod, ...spec,
+    category: entry.category, paymentMethod: entry.paymentMethod, isBusiness: entry.isBusiness, ...spec,
     // "For 12 months": this was the first of them.
     remaining: recurring.remaining > 1 ? recurring.remaining - 1 : null, until: recurring.until,
     // The 1st that comes in a few days was paid with this; the next one is a month on.

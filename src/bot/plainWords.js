@@ -77,7 +77,7 @@ const STORIES = [
   // "Went to spar and got bread 20", "stopped at the garage and got snacks for 60"
   [`${WENT}[\\s,]+(?:and|where)\\s+${I}${GOT}\\s+(?=\\D*\\p{L}{2})([^,]*\\d[^,]*)$`, m => `${m[2]} at ${m[1]}`],
   // "We went to the movies and it cost 320 including popcorn", "popped into spar, spent 85 on snacks"
-  [`${WENT}(?:[\\s,]+(?:and|which|it|that)|,)+\\s+(?:(?:i|we|it|that)\\s+)?(?:spent|paid|cost|was|came\\s+to|had\\s+to\\s+pay|set\\s+(?:me|us)\\s+back)${FOR_IT}\\s+${N}${FOR_WHAT}${EXTRA}$`,
+  [`${WENT}(?:(?:[\\s,]+(?:and|which|it|that))+,?|,)\\s+(?:(?:i|we|it|that)\\s+)?(?:spent|paid|cost|was|came\\s+to|had\\s+to\\s+pay|set\\s+(?:me|us)\\s+back)${FOR_IT}\\s+${N}${FOR_WHAT}${EXTRA}$`,
     m => (m[3] && !isIt(m[3]) ? `${m[3]} ${m[2]} at ${m[1]}` : `${m[1]} ${m[2]}${note(m[4])}`)],
   // "We had pizza and it was 180"
   [`^${I}(?:${GOT}|tried|saw|watched)\\s+${THE}([^\\d,]{2,50}?)[\\s,]+(?:and\\s+)?(?:it|that|which|they)\\s+(?:cost|was|were|came\\s+to|set\\s+(?:me|us)\\s+back)${FOR_IT}\\s+${N}${EXTRA}$`, m => `${m[1]} ${m[2]}${note(m[3])}`],
@@ -129,6 +129,17 @@ const THINGS = [
   [/^((?:i|we)\s+(?:still\s+)?(?:must|(?:need|have)\s+to|should)\s+(?:still\s+)?)(?:give|send|transfer)\s+(?=\p{L}.*\d)/iu, '$1pay '],
   // "Bongani took a loan of 200 from me"
   [/\b(?:took|got|had)\s+(?:out\s+)?a\s+(?:small\s+)?loan\s+of\s+(?=\S*\d\S*\s+from\s+(?:me|us)\b)/giu, 'borrowed '],
+  // "Got a personal loan at Capitec for 5000", "took a 5000 car loan with Capitec": "got a personal loan of 5000 from Capitec"
+  [/^((?:(?:i|we)\s+)?(?:(?:just|also)\s+)*(?:took|got|have\s+taken)\s+(?:out\s+)?an?\s+(?:\p{L}+\s+)?loan)\s+(?:from|at|with)\s+([^\d,]{2,30}?)\s+(?:of|for)\s+((?:r\s?)?\d[\d.,]*k?(?:\s\d{3}(?!\d))*)/iu, '$1 of $3 from $2'],
+  [/^((?:(?:i|we)\s+)?(?:(?:just|also)\s+)*(?:took|got|have\s+taken)\s+(?:out\s+)?an?)\s+((?:r\s?)?\d[\d.,]*k?(?:\s\d{3}(?!\d))*)\s+((?:\p{L}+\s+)?loan)\s+(?:from|at|with)\s+/iu, '$1 $3 of $2 from '],
+  [/^((?:(?:i|we)\s+)?(?:(?:just|also)\s+)*(?:took|got|have\s+taken)\s+(?:out\s+)?an?\s+(?:\p{L}+\s+)?loan)\s+(?:(?:of|for)\s+)?((?:r\s?)?\d[\d.,]*k?(?:\s\d{3}(?!\d))*)\s+(?:at|with)\s+/iu, '$1 of $2 from '],
+  // "Got them for 300 at Spar", "paid 40 for these"
+  [/^((?:(?:i|we)\s+)?(?:(?:just|also|only|then)\s+)*(?:bought|got|ordered)\s+)(?:them|these|those)(?=\s+for\s+(?:(?:only|just|about)\s+)?(?:r\s?)?\d)/iu, '$1it'],
+  [/^((?:(?:i|we)\s+)?(?:(?:just|also|only|then)\s+)*(?:paid|spent)\s+(?:r\s?)?\d[\d.,]*k?(?:\s\d{3})?\s+(?:for|on)\s+)(?:them|these|those)$/iu, '$1it'],
+  // As it is typed in a hurry
+  [/\bev(?:ry|rey|erey|eyr|ery\s?1)\s+(?=(?:month|week|day|year|second|other|two|three|\d))/giu, 'every '],
+  [/\b(?:montly|monthy|mothly|monhtly|montlhy|mnthly|monthley)\b/giu, 'monthly'], [/\b(?:weekley|weeky|wekly|wkly)\b/giu, 'weekly'],
+  [/^(?:let'?s|let\s+us)\s+(?=budget\s)/iu, ''],
   [/\bordered\s+in(?=\s+(?:r?\s?\d|for\b)|\s*$)/giu, 'takeaways'],
 ];
 

@@ -98,6 +98,7 @@ async function clean(user, input, before = {}) {
   }
   if (has('paymentMethod')) data.paymentMethod = oneLine(input.paymentMethod, 40) || null;
   if (has('autoLog')) data.autoLog = Boolean(input.autoLog);
+  if (has('isBusiness')) data.isBusiness = Boolean(input.isBusiness);
   if (has('active')) data.active = Boolean(input.active);
   if (has('remaining')) {
     data.remaining = input.remaining === null || input.remaining === '' ? null : Math.round(Number(input.remaining));

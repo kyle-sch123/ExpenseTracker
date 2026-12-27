@@ -11,11 +11,11 @@ import { isWhen, readTheirBill } from './bills.js';
 import { isUndo, readDivision } from './corrections.js';
 import { goalKey, readPutAway } from './goals.js';
 import { isFixed, monthlyKind, readRate } from './monthly.js';
-import { readFromSavings, readPartPaid } from './partPaid.js';
+import { readBalance, readFromSavings, readPartPaid } from './partPaid.js';
 import { PAYDAY } from './payday.js';
 import { ABOUT_A_DEBT, FULL_NAME, I, PAID, PERSON, SUM, THEY, canBeName, people } from './names.js';
 import { readPlan, toBePaid } from './plans.js';
-import { extractAmount, isAside, looksLikeQuestion, parseQuickAdd, paymentMethod, readMoney, saysDivision, takeSource, tidyMessage } from './quickAdd.js';
+import { extractAmount, isAside, looksLikeQuestion, parseQuickAdd, paymentMethod, readBillDay, readMoney, saysDivision, takeSource, tidyMessage } from './quickAdd.js';
 import { isRoute } from './trips.js';
 
 const MOST_WORDS = 200; // characters in one part, as in a command
@@ -48,6 +48,7 @@ const ABOUT = [
   { theyOwe: true, isDebt: true, said: only(`${THEY}borrowed\\s+(?:from\\s+(?:me|us)\\s+)?${SUM}(?:\\s+(?:from|off)\\s+(?:me|us))?${TAIL}`), read: m => [m[1], `${m[2]}${m[3] || ''}`], say: (who, sum) => `lent ${who} ${sum}` },
   { isDebt: true, said: only(`${I}borrowed\\s+${SUM}\\s+(?:from|off)\\s+${PERSON}${TAIL}`), read: m => [m[2], `${m[1]}${m[3] || ''}`], say: (who, sum) => `borrowed from ${who} ${sum}` },
   { isDebt: true, said: only(`${I}borrowed\\s+from\\s+${PERSON}\\s+(.*\\d.*)`), read: m => [m[1], m[2]], say: (who, sum) => `borrowed from ${who} ${sum}` },
+  { isDebt: true, said: only(`${I}(?:took|got|taken)\\s+(?:out\\s+)?an?\\s+(?:\\p{L}+\\s+)?loan\\s+of\\s+${SUM}\\s+from\\s+${PERSON}${TAIL}`), read: m => [m[2], `${m[1]}${m[3] || ''}`], say: (who, sum) => `got a loan of ${sum} from ${who}` },
   { isDebt: true, said: only(`${THEY}${LENT}\\s+${TO_ME}\\s+(.*\\d.*)`), read: m => [m[1], m[2]], say: (who, sum) => `${who} lent me ${sum}` },
   { theyOwe: true, said: only(`${I}(?:got|received|gekry)\\s+${SUM}(?:\\s+back)?\\s+(?:from|van)\\s+${PERSON}${TAIL}`), read: m => [m[2], `${m[1]}${m[3] || ''}`], say: (who, sum) => `${who} paid me ${sum}` },
   { isMine: true, said: only(`${I}${PAID}\\s+(?:back\\s+)?${SUM}(?:\\s+back)?\\s+(?:to|vir|aan)\\s+${PERSON}${TAIL}`), read: m => [m[2], `${m[1]}${m[3] || ''}`], say: (who, sum, text) => `${verbIn(text)} ${who} ${sum}` },
@@ -141,6 +142,7 @@ const DAYS_OF_BILLS = /^[^\d]{2,40}\son\s+the\s+\d{1,2}(?:st|nd|rd|th)\s*(?:,|;|
 const ON_THE = /^(?:(?:the|my|our)\s+)?([^\d]{2,40}?)\s+(?:is\s+)?on\s+the\s+\d{1,2}(?:st|nd|rd|th)$/i; // "rent on the 1st, gym on the 5th"
 const IS_DUE = /^(?:(?:the|my|our)\s+)?[^\d]{2,40}?\s+(?:is|are|falls|comes)\s+due\s+(?:(?:on|by)\s+)?(\S.*)$/i;
 const DOES = [
+  /^they pay\? /,
   PLANS,
   TOLD,
   PAYDAY,
@@ -203,8 +205,13 @@ const [LINE, SENTENCE, COMMA, AND] = [4, 3, 2, 1];
 const FROM_BANK = /\b(?:a\/c|card\s+ending|(?:acc(?:ount)?|card|cheq(?:ue)?)\s?\.{2,}\s?\d|debited|credited|reserved\s+for)\b|^\W*(?:absa|capitec|fnb|investec|nedbank|standard\s+bank|tymebank|discovery\s+bank|bank\s+zero)\s*:/i;
 
 /** "Split dinner 640 and taxi 80 with Sam" as "dinner 640 and taxi 80, both split with Sam" */
+const OWED_UNTIL = /^((?:(?:i|we)\s+)?(?:borrowed|owe)\s[^,;\n]*\d[^,;\n]*?)\s+((?:until|till?|by|before|due(?:\s+back)?(?:\s+(?:on|by))?)\s+[^,;\n]{3,25})$/i;
+const UNTIL = /^(?:until|till?|by|before|due(?:\s+back)?(?:\s+(?:on|by))?)\s+/i;
 const SPLIT_ALL = /^(?:(?:i|we|please)\s+)*(?:split|shared?|halved?)\s+(?:the\s+)?(.*\d.*)\s+((?:with|between)\s+\D+)$/i;
-function splitBehind(text) {
+function splitBehind(text, today) {
+  // "Borrowed 500 from Sam until friday"
+  const [, front, when] = text.match(OWED_UNTIL) || [];
+  if (front && isWhen(when.replace(UNTIL, ''), today)) return `${front}, must pay it back ${when.replace(UNTIL, 'by ')}`;
   const [, list, people] = text.match(SPLIT_ALL) || [];
   return list && cutUp(list).filter(p => /\d/.test(p.text)).length > 1 ? `${list}, all split ${people}` : text;
 }
@@ -261,6 +268,19 @@ async function readPart(text, ctx, look) {
 
 const STILL_OWES = /^(?:(?:he|she|they|i)\s+)?(?:still\s+|also\s+)*(?:owes?|skuld)\s+(?:(?:me|us|him|her|them)\s+)?(\S*\d.*)$/i;
 const PAID_TOO = /^(?:(?:he|she|they)\s+)?(?:(?:has|have|already|also|just)\s+)*paid\s+(?:me\s+)?(?:back\s+)?(\S*\d\S*(?:\s+(?:back|today|yesterday).*)?)$/i;
+const EACH_TIME = '(\\S*\\d\\S*\\s+(?:back\\s+)?(?:(?:a|per|each|every)\\s+(?:month|week)|monthly|weekly)(?:\\s.*)?)';
+const THEY_PAY_EACH = only(`(?:(?:he|she|they)(?:'ll|\\s+(?:will|must|can|is|are))?\\s+(?:to\\s+)?(?:re)?pay(?:s|ing)?\\s+|(?:(?:will|must|to)\\s+)*(?:re)?pay(?:s|ing)?\\s+(?=(?:(?:me|us|it)\\s+)*back\\s))(?:(?:me|us|it|back)\\s+)*(?:(?:at|with|in|by)\\s+)?${EACH_TIME}`);
+const PAYS_EACH = only(`(?:(?:i|we|and|to|will|must|have\\s+to|need\\s+to|i'll|we'll|i'm|am|are)\\s+)*(?:(?:re)?pay(?:ing)?|(?:re)?payments?(?:\\s+(?:of|are|is))?|instal+ments?(?:\\s+(?:of|are|is))?|at)\\s+(?:(?:it|them|him|her|that)\\s+)?(?:back\\s+|off\\s+)?(?:(?:it|them)\\s+)?(?:(?:at|with|in|by)\\s+)?${EACH_TIME}`);
+const PAY_BACK = only(`(?:(?:and|but)\\s+)*(?:(?:i|we)(?:['’]?(?:ll|m|re))?\\s+)?(?:(?:will|must|should|have|need|got|going|am|are|to|gonna|promised)\\s+)*(?:(?:re)?pay(?:ing)?|give|giving|return(?:ing)?|settl(?:e|ing)|due)\\s+(?:(?:off|back|up|all|of|it|that|them|him|her|everything|the\\s+money)\\s+)*(.+)`);
+/** "Pay back on friday", "must pay him 5500 by the 5th", after what they owe: the sum and the day. Null when it says no day. */
+function payBack(text, sum, today) {
+  const when = text.match(PAY_BACK)?.[1];
+  if (!when) return null;
+  const all = day => `${day}${readBillDay(day) ? ' once' : ''}`; // "by the 5th" is not each month
+  if (isWhen(when, today)) return `${sum.replace(/\s+(?:for|vir|at|with)\s.*$/i, '')} ${all(when)}`;
+  const [, amount, day] = when.match(new RegExp(`^${SUM}\\s+(?:back\\s+)?(.+)$`, 'i')) || [];
+  return amount && isWhen(day, today) ? `${amount} ${all(day)}` : null;
+}
 const NAME_AND_SUM = only(`${PERSON}(?:\\s+|\\s*[:=]\\s*)(\\S*\\d.*)`);
 const NAMES_AND_SUM = only(`${NAMES}\\s+(\\S*\\d.*)`);
 const SUM_AND_NAME = only(`${SUM}\\s+(?:back\\s+)?(?:to|from|vir|aan|van)\\s+${PERSON}${TAIL}`);
@@ -278,12 +298,18 @@ async function goesOn(text, before, ctx, look) {
     if (first && await isMore(text, ctx, look, before)) return `${first}${text}`;
   }
   const { about } = before;
-  if (!about || aboutSomebody(text)) return null; // "lent lerato 300" needs no help
+  if (!about) return null;
   const { who, sum, say, theyOwe, isDebt, isOwed } = about;
+  // "Borrowed 5000 from Capitec, pay back 650 a month": a bill that makes it smaller, see paysBack() in people.js. What Sam pays back is no income.
+  const each = text.match(theyOwe ? THEY_PAY_EACH : PAYS_EACH)?.[1];
+  if (each) return theyOwe ? `they pay? ${who}: ${each}` : `must pay ${who} ${each}`;
+  const back = isDebt && !theyOwe && payBack(text, sum, ctx.today);
+  if (back) return `must pay ${who} ${back}`;
+  if (aboutSomebody(text)) return null; // "lent lerato 300" needs no help
   const more = text.match(STILL_OWES)?.[1];
   if (more) return theyOwe ? `${who} still owes me ${more}` : `i still owe ${who} ${more}`;
-  const back = theyOwe && text.match(PAID_TOO)?.[1];
-  if (back) return `${who} paid me ${back}`;
+  const paid = theyOwe && text.match(PAID_TOO)?.[1];
+  if (paid) return `${who} paid me ${paid}`;
   const named = THEM.test(text) && text.replace(THEM, who);
   if (named && aboutSomebody(named)) return named;
   const [, name, amount] = text.match(NAME_AND_SUM) || [];
@@ -417,6 +443,18 @@ async function partsOfPrice(said, ctx, look) {
   return null;
 }
 
+const PREPAID = /\b(?:airtime|data|electricity|elec|prepaid|pre-paid|units|gautrain|my\s?citi|rea\s?vaya|areyeng|go\s?george|(?:gift|bus|train|travel|phone)\s?cards?|vouchers?|e-?tag|etolls?)\b/i;
+const ON_CREDIT = /\b(?:deposit|lay-?\s?by|loan|bond|debt|fees|account|instal+ments?|owed?)\b/i;
+const PAID_AT_ONCE = ['groceries', 'dining', 'gas', 'transport', 'pharmacy', 'entertainment', 'personal'];
+/** The balance that is told with a purchase: of the phone ("its own"), of the bank, or of the bill ("?": that has to be asked). */
+async function whoseBalance(text, { category, amount }, balance, look) {
+  if (balance === null || category === 'airtime' || PREPAID.test(text)) return 'its own';
+  const inBank = await look.inBank();
+  if (inBank !== null && Math.abs(inBank - amount - balance) <= 0.1 * Math.abs(inBank)) return 'the bank';
+  if (ON_CREDIT.test(text) || category === 'fees') return '?';
+  return PAID_AT_ONCE.includes(category) || !balance || balance >= 10 * amount ? 'the bank' : '?';
+}
+
 /** What was paid of the price of one thing, and what still has to be. Null when it says something else. */
 async function partOfPrice(said, ctx, look) {
   const buys = (text, amount) => { const [entry, ...more] = parseQuickAdd(text, ctx) || []; return entry?.type === 'expense' && entry.merchant && !entry.recurring && !more.length && (!amount || entry.amount === amount); };
@@ -428,6 +466,14 @@ async function partOfPrice(said, ctx, look) {
     if (await look.isGoal(saving.from)) return [plain(saving.bought), { kind: 'said', text: `took ${saving.sum} from ${saving.from}` }];
     if (ctx.accounts.some(a => a.kind === 'savings')) return [plain(saving.bought), { kind: 'said', text: `moved ${saving.sum} from ${saving.from}` }];
     return [plain(`${saving.bought} (${saving.sum} from ${saving.from})`)];
+  }
+
+  const { bought: thing, sum: left, amount: balance, isBank } = readBalance(said) || {};
+  if (thing && buys(thing) && !await look.isBill(parseQuickAdd(thing, ctx)[0].merchant)) {
+    const [entry] = parseQuickAdd(thing, ctx);
+    const whose = isBank ? 'the bank' : await whoseBalance(thing, entry, balance, look);
+    if (whose === 'its own') return [plain(`${thing} (balance ${left})`)];
+    return [plain(thing), whose === 'the bank' ? { kind: 'holds', text: `balance ${left}` } : { kind: 'said', isAfter: true, text: `holds? ${left} of ${entry.merchant}` }];
   }
 
   const part = readPartPaid(said, ctx.today);
@@ -488,7 +534,8 @@ class Reader {
 /**
  * The things a message says. Null when that is only one, or a plain list of expenses: others read those.
  * @param {{ today: string, custom: Object[], accounts: Object[] }} ctx
- * @param {{ isPerson, isOpen, isBill, isGoal, isLogged }} look - each takes a name: somebody they know, somebody with something open, a bill, a goal, an expense of the last days
+ * @param {{ isPerson, isOpen, isBill, isGoal, isLogged, inBank }} look - each takes a name: somebody they know, somebody with something open, a bill, a goal, an expense of the last days.
+ *   Only inBank() does not: what should be in their bank now, or null
  * @returns {Promise<Clause[]|null>}
  */
 export async function readClauses(input, ctx, look) {
@@ -497,7 +544,7 @@ export async function readClauses(input, ctx, look) {
   const apart = (said.includes('\n') && await lineByLine(said, ctx, look)) || withLimits(said, ctx) || await partsOfPrice(said, ctx, look);
   if (apart) return apart;
   if (!(HAS_CUE.test(said) || DAYS_OF_BILLS.test(said)) || IS_ONE.test(said) || readTheirBill(said)) return null;
-  const text = splitBehind(said);
+  const text = splitBehind(said, ctx.today);
   const { today } = ctx;
   const { day, pieces } = sharedDay(text, today);
   if (pieces.length < 2) return null;

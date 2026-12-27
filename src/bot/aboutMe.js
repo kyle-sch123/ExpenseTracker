@@ -75,6 +75,7 @@ const EVERY_MONTH_LAST = new RegExp(`(?<!\\bat\\s\\d{1,2}(?:[:.]\\d\\d)?)\\s${EV
 // "…, all debit orders", "… (all monthly)"
 const ALL_MONTHLY = new RegExp(`[\\s,(]+(?:(?:they|these|those)\\s+are\\s+)?(?:all|both)\\s+(?:(?:of\\s+(?:them|these|those)|are|my|our|the)\\s+)*(?:${EVERY_MONTH}|(?:(?:monthly|fixed|regular)\\s+)?(?:debit\\s+orders|bills)|recurring|fixed)[\\s.!)]*$`, 'i');
 const PAYS = /^(?:(?:i|we)\s+)?pay\s/i;
+const NO_NAME = /^(?:(?:back|off|it|that|this|him|her|them|me|us|you|at|about)(?:\s+|$))+$/i;
 const IS_MINE = /^(?:my|our|(?:i|we)\s+(?:pay|spend))\s/i;
 
 // What was bought was bought, whatever it cost: "… and today I bought petrol 800", "the shoes were 900", "1200 at Spar".
@@ -106,6 +107,7 @@ function read(item, { isIntroduction, isAll, isPaid, least, before }) {
 
   const told = first([IS, ...I_PAY], item);
   const { name, sum, day, month, later } = told || first(AND, item) || {};
+  if (NO_NAME.test(name)) return { line: item }; // "borrowed 5000 from Sam, pay him back 500 a month"
   const isMine = IS_MINE.test(item);
   const wasBought = isPaid || HAPPENED.test(item) || (!isMine && (AT_A_SHOP.test(item) || (before?.isBought && !day)));
   if (wasBought && !(month || later)) return { line: item, isBought: true };

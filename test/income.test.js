@@ -137,6 +137,13 @@ test('"I got 200": where it came from, or what they bought', async () => {
   }
 });
 
+test('"got it for 40" was paid, also when we do not know what', async () => {
+  for (const text of ['got it for 40', 'i got them for 40', 'we just got this for r40', 'bought these for 40', 'paid 40 for them']) {
+    await newUser();
+    await talk([text, 'What was the *R 40.00* for?'], ['lamp', '*Lamp*: *R 40.00*']);
+  }
+});
+
 test('who paid for the geyser: did they get that money?', async () => {
   await talk(['insurance claim paid 4500 for the geyser', 'Did you get the *R 4,500.00* from Insurance'], ['[✅ I got it]', '💰 *Insurance*: *R 4,500.00*']);
   assert.deepEqual(await all(), ['income Insurance 4500 other-income "geyser"']);

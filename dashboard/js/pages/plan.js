@@ -187,7 +187,7 @@ function bills(url) {
           aboutHome(b), b.perMonth > 0 && !isDone && (b.frequency !== 'monthly' || b.interval > 1) && h('span', { class: 'small muted num', text: `${money(b.perMonth)} a month` })),
         h('span', { class: 'chev' }, icon('down', { size: 16 }))),
       h('div', { class: 'bill-body stack-sm' },
-        h('p', { class: 'small muted', text: [b.type === 'income' ? 'Money you receive' : category(b.category).label, b.paymentMethod, b.lastPaidAt && `last ${b.type === 'income' ? 'received' : 'paid'} ${formatDay(b.lastPaidAt, { today: app.today })}`,
+        h('p', { class: 'small muted', text: [b.type === 'income' ? 'Money you receive' : category(b.category).label, b.isBusiness && 'Business', b.paymentMethod, b.lastPaidAt && `last ${b.type === 'income' ? 'received' : 'paid'} ${formatDay(b.lastPaidAt, { today: app.today })}`,
           b.remaining > 0 && !once && `${plural(b.remaining, 'payment')} left${b.planLeft ? `, ${money(b.planLeft, b.currency)} in all` : ''}`, b.autoLog && 'logged by itself on the due date'].filter(Boolean).join(' · ') }),
         h('div', { class: 'row' }, actions,
           !isDone && h('button', { type: 'button', class: 'btn', onclick: () => billForm(b) }, icon('edit', { size: 16 }), 'Change'),
@@ -237,18 +237,20 @@ function bills(url) {
     const payment = field({ label: 'Paid by', type: 'select', value: b?.paymentMethod || '', options: [['', 'Not set'], ...new Set([...app.paymentMethods, 'Debit order', b?.paymentMethod].filter(Boolean))].map(o => (Array.isArray(o) ? o : [o, o])) });
     const remaining = field({ label: 'Payments left', type: 'number', optional: true, value: b && !isOnce(b) ? b.remaining ?? '' : '', hint: 'For instalments. Leave empty if it carries on.', attrs: { min: 1, max: 600, inputmode: 'numeric' } });
     const autoLog = checkbox({ label: 'Log it by itself on the due date', hint: 'For fixed amounts such as rent. Otherwise you are asked first.', checked: b?.autoLog });
+    const forWork = checkbox({ label: 'It is for work', hint: 'Every payment then counts as a business expense.', checked: b?.isBusiness });
     const showLeft = () => { remaining.hidden = often.value === 'once'; };
     often.input.addEventListener('change', showLeft);
     showLeft();
-    kind.input.addEventListener('change', () => { type = kind.value; replace(cat.input, cats().map(([value, text]) => h('option', { value, text }))); });
+    forWork.hidden = type === 'income';
+    kind.input.addEventListener('change', () => { type = kind.value; forWork.hidden = type === 'income'; replace(cat.input, cats().map(([value, text]) => h('option', { value, text }))); });
     formDialog({
       title: b ? `Change ${b.merchant}` : 'Add a bill', submitLabel: b ? 'Save changes' : 'Add bill',
-      fields: [name, amount, currency, often, nextDue, kind, cat, payment, remaining], extra: autoLog,
+      fields: [name, amount, currency, often, nextDue, kind, cat, payment, remaining], extra: [forWork, autoLog],
       submit: async () => {
         const body = {
           merchant: name.value, amount: parseAmount(amount.value), currency: currency.value, type, nextDue: nextDue.value,
           ...(often.value === 'once' ? ONCE : { ...readRhythm(often.value), remaining: remaining.value || null }),
-          ...(cat.value && { category: cat.value }), paymentMethod: payment.value || null, autoLog: autoLog.checked,
+          ...(cat.value && { category: cat.value }), paymentMethod: payment.value || null, autoLog: autoLog.checked, isBusiness: type === 'expense' && forWork.checked,
         };
         try {
           await api(b ? `/bills/${b.id}` : '/bills', { method: b ? 'PATCH' : 'POST', body });

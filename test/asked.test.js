@@ -44,6 +44,18 @@ test('the question mark that nobody typed', () => {
   ]) assert.equal(asQuestion(text), asked);
 });
 
+test('"how much i have", without "do"', async () => {
+  for (const [text, asked] of [
+    ['how much money i have', 'how much money do i have'], ['how much i still owe sam', 'how much do i still owe sam'], ['how much i spent on food', 'how much did i spend on food'],
+    ['what i bought yesterday', 'what did i buy yesterday'], ['how much we paid for rent', 'how much did we pay for rent'], ['how many coffees i bought', 'how many coffees did i buy'],
+    ['how much money do i have', 'how much money do i have'], ['how much did i spend', 'how much did i spend'], ['what i want', 'what i want'], ['coffee 45', 'coffee 45'],
+  ]) assert.equal(asQuestion(text).replace(/\?$/, ''), asked);
+  await app.talk(user, [
+    ['balance 12000', '🏦'], ['how much money i have', '🏦', 'R 12,000'], ['groceries 500', '✅'], ['how much i spent on groceries', 'R 500'],
+    ['lent sam 200', '🤝'], ['i owe kim 150', '🤝'], ['how much i owe kim', 'R 150'], ['how much i have left', 'R 11,'],
+  ]);
+});
+
 // ── Nothing changes ──────────────────────────────────────────────────────────
 
 test('a question changes nothing', async () => {

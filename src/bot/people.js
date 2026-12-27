@@ -30,7 +30,14 @@ const EXTRA = '(?:another|again|extra|more|back|terug|also|still|now|nou|nog|in\
 const AROUND = new RegExp(`^(?:${EXTRA}(?:\\s+|$))+|(?:(?:^|\\s+)${EXTRA})+$`, 'gi');
 // "200 of the 500": the first number is the one that counts.
 const OF_ALL = /(\d)\s+(?:out\s+)?of\s+(?:the|that|my|his|her|their)\s+(?:r\s?)?\d[\d.,]*/i;
-const NOT_WHEN = /\b(?:for|until|till|tot|by|before|due|next|vir|teen)\s+(?:the\s+|die\s+)?$/i;
+const NOT_WHEN = /\b(?:for|until|till|tot|by|before|due|next|vir|teen|(?:pays?|paying|gives?|giving|returns?|returning)(?:\s+(?:me|us|it|that|the\s+money))*\s+back(?:\s+(?:r\s?)?\d[\d.,]*)?)\s+(?:the\s+|die\s+)?$/i;
+const AGREED = /\b(?:until|till?|tot|by|before|due|back(?:\s+(?:r\s?)?\d[\d.,]*)?)\s+(?:the\s+)?$/i;
+/** "Until friday" says nothing any more after two weeks. */
+function withTheDay(note, today) {
+  const { date, index, found } = findDate(note, today, { future: true });
+  if (!(date > today) || !AGREED.test(note.slice(0, index))) return note;
+  return `${note.slice(0, index)}${/^on\s/i.test(found) ? 'on ' : ''}${formatDay(date, { today, weekday: true })}${note.slice(index + found.length)}`;
+}
 
 /**
  * What is said around an amount that changed hands: "another 200 cash for lunch yesterday".
@@ -53,8 +60,11 @@ function readSum(ctx, words = '') {
   if (accountId !== undefined) how.via = accountId;
   else if (paid.method) how.via = accountFor(ctx.accounts, paid.method)?.id ?? null;
   const left = `${paid.rest} ${purpose || ''}`;
-  const sum = readMoney(left);
-  const note = clean((sum ? sum.rest : left).replace(/\s+/g, ' ')).replace(AROUND, '').replace(/^(?:for|vir)\s+/i, '').replace(AROUND, '').trim();
+  // "5000, paying me back 500 a month": the first one is what changed hands
+  const [, first = left, after = ''] = left.match(/^(.*?\d.*?)[,;]\s+(\D*\d.*)$/) || [];
+  const sum = readMoney(first);
+  const about = `${sum ? sum.rest : first} ${after}`.replace(/^[\s,;.:-]+/, '').replace(/\s+/g, ' ');
+  const note = clean(withTheDay(about, ctx.today)).replace(AROUND, '').replace(/^(?:for|vir)\s+/i, '').replace(AROUND, '').trim();
   return { ...(sum && { amount: sum.amount, currency: sum.currency }), note, how };
 }
 
@@ -869,6 +879,8 @@ export const PEOPLE_COMMANDS = [
   [/^(?:owed|(?:(?:show|list|what are|see)(?: me)? )?(?:(?:all|of|my|the|open|our) )*(?:debts?|loans)|(?:what|which) (?:debts|loans) do (?:i|we) (?:still )?have|ious?|who owes(?: me| what| us)?(?: money)?|(?:what|how much) do i (?:still )?owe(?: \S+){0,3}|(?:how much |what )?(?:does|do) \S+(?: \S+)? (?:still )?owe (?:me|us)|do i (?:still )?owe(?: \S+){0,3}|does (?:anyone|anybody|someone) (?:still )?owe me(?: anything| money)?)\??$/i, owed],
   [/^(?:(?:show\s+)?(?:my\s+|open\s+)*(?:claims?|reimbursements?)|what can i claim(?: back)?|who pays? me back)\??$/i, claims],
 
+  // "Lent Sam 5000, he pays back 500 a month", see clauses.js
+  [/^they pay\? (.+?): (\S+)/, (ctx, m) => ctx.reply(`👍 Each time ${inSentence(m[1])} pays, send *${inSentence(m[1])} paid me ${m[2]}*, and I take it off.`)],
   // Lent, and borrowed.
   people(`${I}${LENT}\\s+(?:${MONEY})?to\\s+${PERSON}\\s+(.*\\d.*)`, (ctx, m) => debt(ctx, m[1], m[2], { sign: 1, moves: true })),
   people(`${I}${LENT}\\s+${SUM}\\s+to\\s+${PERSON}${TAIL}`, (ctx, m) => debt(ctx, m[2], `${m[1]} ${m[3] || ''}`, { sign: 1, moves: true })),

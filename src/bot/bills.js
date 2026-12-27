@@ -17,7 +17,7 @@ import { PAY_OFF_COMMANDS, paysCard } from './accounts.js';
 import { EACH_MONTH, PAID_IT, onADay, paidOn } from './answers.js';
 import { billName, dueNote, findNamed, knownBill, knownNote, saveBill, saveEntries } from './entries.js';
 import { cardLines, clean, money, plural } from './messages.js';
-import { PERSON, canBeName } from './names.js';
+import { PERSON, PRONOUN, canBeName, whoItIs } from './names.js';
 import { ON_PAYDAY, PAYDAY, PAY_THEN } from './payday.js';
 import { paysBack, whatIOwe } from './people.js';
 import { extractAmount, extractFrequency, extractPayment, looksLikeQuestion, parseQuickAdd, readBillDay, takeSource } from './quickAdd.js';
@@ -32,7 +32,7 @@ export async function showBills(ctx) {
   if (!bills.length && cards.length) return ctx.reply(cards.join('\n'), [{ id: 'cmd:balance', title: '🏦 All accounts' }]);
   if (!bills.length) return ctx.invite(`🔁 No bills yet. Add one like this: *bill netflix 199 monthly on the 5th*, and I remind you the day before. Something to pay once: ${EXAMPLE}.${ctx.user.householdId ? '\n_Everyone in a household keeps their own bills, so those of the others are not here._' : ''}`, 'bill');
   const line = b => [
-    `${categoryEmoji(b.category, ctx.custom)} *${b.merchant}*: ${formatMoney(b.amount, b.currency)} ${rhythm(b)}`,
+    `${categoryEmoji(b.category, ctx.custom)} *${b.merchant}*: ${formatMoney(b.amount, b.currency)} ${rhythm(b)}${b.isBusiness ? ' 💼' : ''}`,
     `${toYmd(b.nextDue) < today ? 'was due' : 'due'} ${relativeDay(b.nextDue, today, { inline: true })}`,
     b.paidSoFar > 0 && `${formatMoney(toPay(b), b.currency)} still to pay`,
     b.remaining && !isOnce(b) && `${plural(b.remaining, 'payment')} left`,
@@ -519,7 +519,7 @@ const DUE_THEN = /^(?:(?:and|but|it|they|that|those|these|all|both|each|is|are|(
  * @returns {Promise<boolean>} false when it is no day ahead, or was not about bills
  */
 export async function dueThen(ctx, note, text) {
-  const ids = note.kind === 'bills' ? note.bills.map(b => b.id) : note.kind === 'several' && !note.ids?.length ? note.list.filter(one => one.kind === 'bills').flatMap(one => one.bills.map(b => b.id)) : [];
+  const ids = billsIn(note);
   const when = await withPayday(ctx, text.replace(DUE_THEN, ''));
   if (!ids.length || extractAmount(when)?.rest === '' || !isWhen(when, ctx.today)) return false;
   const bills = (await listRecurring(ctx.user)).filter(b => ids.includes(b.id));
@@ -534,6 +534,27 @@ export async function dueThen(ctx, note, text) {
   await ctx.reply([...moved.map(line), areTogether && dueNote(ctx, moved[0])].filter(Boolean).join('\n'));
   return true;
 }
+
+/**
+ * "For work", "not for work": about the bills that were saved just now, or "adobe is for work".
+ * @param {{ ids?: string[], name?: string }} which
+ * @returns {Promise<boolean>} false when there is no such bill
+ */
+export async function markForWork(ctx, { ids, name }, isBusiness) {
+  const called = name && await billCalled(ctx.user, clean(name).replace(/^(?:the|my|our)\s+|\s+(?:bill|subscription|debit order)$/gi, ''));
+  const bills = (called ? [called] : ids ? (await listRecurring(ctx.user)).filter(b => ids.includes(b.id)) : []).filter(b => b.type !== 'income');
+  if (!bills.length) return false;
+  for (const { id } of bills) await updateRecurring(ctx.user, id, { isBusiness });
+  await ctx.done('bills', { bills: bills.map(before => ({ id: before.id, before })) });
+  const [names, areMore] = [listOf(bills.map(b => `*${b.merchant}*`)), bills.length > 1];
+  await ctx.reply(isBusiness ? `💼 ${names} ${areMore ? 'are' : 'is'} for work now. Each payment counts as a business expense by itself.` : `👍 ${names} ${areMore ? 'are' : 'is'} not for work any more.`);
+  return true;
+}
+
+/** The bills that the last message was about, also when it did several things. */
+const billsIn = note => (note.kind === 'bills' ? note.bills.map(b => b.id) : note.kind === 'several' && !note.ids?.length ? note.list.filter(one => one.kind === 'bills').flatMap(one => one.bills.map(b => b.id)) : []);
+/** "For work", right after a bill was saved. @returns {Promise<boolean>} false when it was not about bills */
+export const workThen = (ctx, note, isBusiness) => markForWork(ctx, { ids: billsIn(note) }, isBusiness);
 
 /** "Water bill 450 due 7 jan" is still to be paid. "Rent is due on the 3rd" moves the rent that is on the list. */
 async function stillDue(ctx, name, when) {
@@ -595,7 +616,10 @@ async function autoBill(ctx, name) {
 // ── Reminders ────────────────────────────────────────────────────────────────
 
 /** Whether a text only says when: "friday", "every month on the 1st", "on payday". */
-export const isWhen = (text, today) => !extractDate(text, today, { future: true }).rest || extractFrequency(text)?.rest === '' || Boolean(readBillDay(text)) || text.match(ON_PAYDAY)?.index === 0;
+export function isWhen(text, today) {
+  const day = text.replace(/^(?:by|before)\s+(?=\S)/i, '');
+  return !extractDate(day, today, { future: true }).rest || extractFrequency(day)?.rest === '' || Boolean(readBillDay(day)) || day.match(ON_PAYDAY)?.index === 0;
+}
 
 /** "The couch 3000 on payday" with the day of the salary on the list. As it was when that is not known. */
 async function withPayday(ctx, text) {
@@ -630,6 +654,14 @@ export async function newBill(ctx, typed, { once = false } = {}) {
 
   // "Remind me to pay rent tomorrow" must not turn the monthly rent into a single payment.
   const name = billName(named);
+  // "I pay him 500 a month"
+  if (PRONOUN.test(name)) {
+    const theirs = await whatIOwe(ctx, name);
+    const say = who => `${once ? 'must pay' : 'bill'} ${said.replace(new RegExp(`\\b${name}\\b(?:\\s+back\\b)?`, 'i'), who)}`;
+    if (theirs) return newBill(ctx, say(theirs.person).replace(/^(?:must pay|bill)\s+/, ''), { once });
+    await ctx.refuse('🤔 Who do you mean? Just the name is fine, like *Sam*.', null, { typed: whoItIs(say('%s')) });
+    return true;
+  }
   if (/^(?:card|cash|eft|online|debit\s+order)$/i.test(name)) return false; // "subscription 450 card" has no name yet
   const known = (once || !entry || entry.recurring.remaining === 1) && await knownBill(user, named);
   if (known) {
@@ -663,13 +695,25 @@ export async function newBill(ctx, typed, { once = false } = {}) {
  * @param {{ isSure: boolean }} options - isSure: false when it may have been a discount
  */
 async function askRest(ctx, sum, what, { isSure }) {
-  const { amount, currency } = extractAmount(sum);
+  const { amount, currency } = extractAmount(sum) || {};
+  if (!amount) return false;
   const rest = formatMoney(amount, currency || ctx.user.currency);
   await setSession(ctx.user.phone, 'bill', { text: `${what} ${sum} once`, once: true, asks: 'day', name: what, isRest: true });
   const then = { id: cut(`cmd:must pay ${what} ${sum} once month end`, 256), title: '📅 At month end' };
   await (isSure ? ctx.reply(`🔔 When must the other *${rest}* be paid? For example *friday*, *the 25th* or *payday*.`, [then, { id: 'never-mind', title: '🔕 No reminder' }])
     : ctx.reply(`🤔 Is the other *${rest}* still to be paid? Then tell me when, like *friday*, *the 25th* or *payday*.`, [{ id: 'never-mind', title: '✅ That was all' }, then]));
   return true;
+}
+
+/** "Paid the plumber 500, balance 350": is that on the bill, or in the bank? */
+async function askIfOwed(ctx, sum, what) {
+  const { amount, currency } = extractAmount(sum) || {};
+  if (!amount) return false;
+  return ctx.ask(`🤔 Is the *${formatMoney(amount, currency || ctx.user.currency)}* what you still have to pay, or what is in your bank?`, [
+    { id: cut(`cmd:rest? ${sum} of ${what}`, 256), title: '🔔 Still to pay', also: '(?:i |we )?(?:still )?(?:(?:have |need )?to (?:be )?pa(?:y|id)|owe(?: (?:it|that|them|him|her))?|owing|outstanding|open)(?: (?:it|that|them|him|her))?|(?:on )?(?:the|that|their) bill|the rest' },
+    { id: `cmd:balance ${sum}`, title: '🏦 In my bank', also: '(?:(?:what is |it is )?(?:in|on) )?(?:my |the )?(?:bank|account)(?: account| balance)?' },
+    { id: 'never-mind', title: '👍 Leave it out', isNo: true },
+  ]);
 }
 
 const IN_MONTHS = /\b(?:to\s+pay\s+|payable\s+|paid\s+)?in\s+(\d{1,2}|two|three|four|five|six|nine|ten|twelve)\s+(?:months|mnths|mths|maande)\b(?!\s+time)/i;
@@ -760,7 +804,8 @@ const BOUNCED = new RegExp(`^${A_BILL}\\s+(?:did${NOT}\\s+(?:go|come)\\s+(?:off|
 export const BILL_COMMANDS = [
   [/\spays\s/i, (ctx, m) => theirBill(ctx, m.input)],
   [/^bills:\s+(.*\d.*)$/i, (ctx, m) => paidOrMonthly(ctx, m[1])],
-  [/^(rest|discount)\? (\S+) of (.+)$/i, (ctx, m) => askRest(ctx, m[2], m[3], { isSure: m[1] === 'rest' })],
+  [/^holds\? (.+?) of (.+)$/i, (ctx, m) => askIfOwed(ctx, m[1], m[2])],
+  [/^(rest|discount)\? (.+?) of (.+)$/i, (ctx, m) => askRest(ctx, m[2], m[3], { isSure: m[1] === 'rest' })],
   [/^(?:what(?:'?s|\s+is|\s+are)?|which(?:\s+\p{L}+){0,2}|how\s+much)\b[^\d?]{0,30}?\b(?:com(?:es?|ing)|go(?:es|ing)?)\s+(?:off|out)(?:\s+(?:of\s+)?my\s+(?:account|bank))?(?:\s+(.+?))?\??$/iu, (ctx, m) => comingOff(ctx, m[1])],
   [/^(?:how\s+much|what)\s+(?:are|is|do)\s+(?:all\s+)?(?:my|our|the)\s+(debit\s+orders?|debietorders?|subscriptions?|subs|bills|recurring\s+payments)(?:\s+(?:cost(?:ing)?|come\s+to|add\s+up\s+to|in\s+total|altogether|together|me|us|a\s+month|per\s+month|monthly|each\s+month|every\s+month))*\??$/i, (ctx, m) => costPerMonth(ctx, m[1])],
   [/^(?:total|sum)\s+(?:of\s+)?(?:all\s+)?(?:my\s+|our\s+)?(debit\s+orders?|subscriptions?|subs|bills)(?:\s+(?:a|per)\s+month)?\??$/i, (ctx, m) => costPerMonth(ctx, m[1])],

@@ -229,10 +229,11 @@ test('people who switched reminders off get none', async () => {
 
 test('bills that log themselves catch up after downtime', async () => {
   await quiet();
-  await bill({ autoLog: true, frequency: 'weekly', nextDue: day('2026-12-21'), remaining: 5 });
+  await bill({ autoLog: true, frequency: 'weekly', nextDue: day('2026-12-21'), remaining: 5, isBusiness: true });
   const sent = await runAt(at('08:00'));
   const entries = await app.prisma.receipt.findMany({ orderBy: { date: 'asc' } });
   assert.deepEqual(entries.map(e => e.date.toISOString().slice(0, 10)), ['2026-12-21', '2026-12-28', '2027-01-04']);
+  assert.ok(entries.every(e => e.isBusiness)); // as the bill is for work
   const row = await app.prisma.recurring.findFirst();
   assert.deepEqual([row.nextDue.toISOString().slice(0, 10), row.remaining], ['2027-01-11', 2]);
   assert.equal(sent.length, 1);

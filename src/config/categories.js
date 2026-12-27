@@ -53,7 +53,7 @@ export const EXPENSE_CATEGORIES = [
     cutlery, cookware, decor, =plates, =pots, =pans, pots and pans, =glass, wine glasses, =window, =windows, broken window, window repair, =sheets, =fan, vacuum cleaner, =keys, spare key, key cutting, screws, =nail, ladder, hosepipe, broom,
     mop, bucket, chlorine, pool chemicals, =helper, domestic helper, moving costs, moving company, moving truck, =storage, christmas tree, lightbulbs, extension cord, wardrobe, mirror, desk, chair, chairs`) },
   { key: 'utilities',     label: 'Utilities',      emoji: '💡', color: '#94a3b8', words: list(`
-    electricity, prepaid electricity, electricity token, lights, power, units, water, rates, rates and taxes, municipality, municipal, refuse, sewage, gas bottle, lpg, krag, umbane,
+    electricity, elec, prepaid elec, prepaid electricity, electricity token, lights, power, units, water, rates, rates and taxes, municipality, municipal, refuse, sewage, gas bottle, lpg, krag, umbane,
     ugesi, prepaid power, gas cylinder, borehole, bin collection, waste removal, water en ligte, gas refill, paraffin, candles, sewerage, electricity bill, water bill, municipal account`) },
   { key: 'airtime',       label: 'Airtime & data', emoji: '📱', color: '#2dd4bf', words: list(`
     data, data bundle, cellphone, cell phone, internet, fibre, fiber, wifi, wi-fi, phone bill, cellphone contract, lugtyd, sim card, router, cell contract, phone contract, landline, =contract, airtime and data`) },

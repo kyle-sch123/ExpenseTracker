@@ -38,6 +38,22 @@ test('an expense that says who pays it back is a new expense, and not a change t
   assert.deepEqual((await entries()).sort(), [['Coffee', 45], ['Doctor', 800], ['Taxi', 90], ['Uber', 240]]);
 });
 
+test('typed in a hurry', async () => {
+  await talk(
+    ['netflix 99 evry month', '🔁 *Netflix*: R 99.00 monthly'], ['gym 450 montly', '🔁 *Gym*: R 450.00 monthly'], ['garden 200 evry week', '🔁 *Garden*: R 200.00 weekly'],
+    ['elec 200', '✅ *Elec*: *R 200.00*', 'Utilities'], ["let's budget 5000 for groceries", '*Groceries*', 'R 5,000'],
+  );
+  assert.deepEqual((await bills()).sort(), [['Garden', 200, 'weekly', 1], ['Gym', 450, 'monthly', 1], ['Netflix', 99, 'monthly', 1]]);
+});
+
+test('saving for something new: is it a goal?', async () => {
+  await talk(
+    ['save for a car 50000', 'You have no goal called "car" yet. Is *R 50,000* what you want to save up?'], ['[🎯 Yes, start it]', '🎯', 'R 50,000'],
+    ['save for a bike 8000', 'no goal called "bike" yet'], ['no', 'I left it as it is'], ['saving for a holiday 8000', '🎯 *Goal set*', '*Holiday*: R 0 of R 8,000'],
+  );
+  assert.deepEqual([(await get('/goals')).goals.map(g => [g.name, g.target]), await entries()], [[['Car', 50_000], ['Holiday', 8000]], []]);
+});
+
 test('a question with an amount in it saves nothing', async () => {
   const unknown = "I can't tell yet, because I don't know what comes in"; // see plans.test.js for when I do
   await talk(['can we afford a holiday for 15000', unknown], ['should we buy a tv for 6000', unknown], ['did the plumber charge 850', DIDNT_GET]);

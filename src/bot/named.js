@@ -5,7 +5,7 @@ import { diffDays, relativeDay, toYmd } from '../utils/dates.js';
 import { formatMoney } from '../utils/money.js';
 import { setSession } from '../services/conversationState.js';
 import { latestEntry } from '../services/expenses.js';
-import { changeBill } from './bills.js';
+import { changeBill, markForWork } from './bills.js';
 import { changePlan } from './commands.js';
 import { parseCorrection, parseNamedChange, withoutSorry } from './corrections.js';
 import { applyChange, askIfNew, findNamed, justNow, notOnSlip, notTheirsNote, priceItem, purchases, repliedEntries, replaceWith } from './entries.js';
@@ -116,6 +116,7 @@ export async function changeByName(ctx, text) {
       || (replied?.length === 1 && { entry: replied[0], by: 'name' });
   }
   const isNamed = found && found.by !== 'category';
+  if (!isNamed && name && 'isBusiness' in (change.patch || {}) && await markForWork(ctx, { name }, change.patch.isBusiness)) return true;
   if (certainty !== 'sure') return Boolean(isNamed) && applyChange(ctx, found.entry, change, said);
 
   if (name && change.patch?.total) {

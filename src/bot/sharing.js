@@ -3,7 +3,8 @@
 
 import prisma from '../db.js';
 import { matchCategory } from '../config/categories.js';
-import { findMerchant } from '../config/merchants.js';
+import { findMerchant, merchantKey } from '../config/merchants.js';
+import { toYmd } from '../utils/dates.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import { capital, cut, listOf } from '../utils/text.js';
 import { setSession } from '../services/conversationState.js';
@@ -13,7 +14,7 @@ import { readPeople } from './corrections.js';
 import { claimFor, justNow, replyAbout, saveEntries, shareNote, splitAs, splitNote } from './entries.js';
 import { tryFollowUp } from './followUps.js';
 import { clean, money } from './messages.js';
-import { EVERYONE, PERSON, PRONOUN, SUM, canBeName, canPayForMe, inSentence, people } from './names.js';
+import { EVERYONE, PERSON, PRONOUN, SUM, canBeName, canPayForMe, inSentence, people, whoItIs } from './names.js';
 import { askSum } from './people.js';
 import { parseQuickAdd, readMoney } from './quickAdd.js';
 
@@ -34,6 +35,15 @@ function namesIn(ctx, text) {
   return said.people.length && said.people.every(name => !/\d/.test(name) && (EVERYONE.test(name) || canBeName(name))) ? said : null;
 }
 
+const JUST_NOW_MS = 10 * 60_000;
+/** "Split dinner 640 with Sam", right after "dinner 640": it is about that dinner, and there is no second one. */
+async function sentJustNow(ctx, { merchant, amount, currency, date, type }) {
+  const entry = type === 'expense' && !ctx.replyTo ? await justNow(ctx) : null;
+  const isSame = entry && entry.total === amount && entry.currency === (currency || ctx.user.currency) && toYmd(entry.date) === (date || ctx.today)
+    && (merchant === 'Shared expense' || merchantKey(merchant) === merchantKey(entry.merchant));
+  return isSame && !entry.paidBack && !entry.paidBackHome && Date.now() - entry.createdAt < JUST_NOW_MS ? entry : null;
+}
+
 /** @param {string} names - "Sam and Alex", "2 housemates", or with `between` also "3 people", who are then everyone */
 async function splitNew(ctx, expense, names, { between = false, ways } = {}) {
   // A head count: the names come after.
@@ -45,7 +55,9 @@ async function splitNew(ctx, expense, names, { between = false, ways } = {}) {
   if (said.what && first.merchant === 'Shared expense') first.merchant = capital(said.what);
   first.category ||= matchCategory(first.merchant, ctx.custom);
   if (first.type === 'expense' && !first.recurring && first.merchant !== 'Shared expense' && await isNobodyKnown(ctx.user, said.people)) return splitWithWhom(ctx, `${expense} ${said.about}`);
-  return saveEntries(ctx, [first], { share: entry => splitAs(ctx, entry, { ...said, ways: ways || said.ways }) });
+  const share = entry => splitAs(ctx, entry, { ...said, ways: ways || said.ways });
+  const last = await sentJustNow(ctx, first);
+  return last ? replyAbout(ctx, last, await share(last)) : saveEntries(ctx, [first], { share });
 }
 
 /** "Split 300 3 ways": save it, then ask who the others are. */
@@ -65,6 +77,8 @@ async function splitWithWhom(ctx, what) {
   return ctx.reply('🤝 Who do you split it with? Send the names, like *Sam* or *Sam and Alex*.');
 }
 async function saveAndFind(ctx, entry) {
+  const last = await sentJustNow(ctx, entry);
+  if (last) return last;
   await saveEntries(ctx, [entry]);
   return prisma.receipt.findFirst({ where: { userId: ctx.user.id }, orderBy: { createdAt: 'desc' } });
 }
@@ -195,7 +209,7 @@ async function paysOfLast(ctx, said, sum, { how, isOfIt }) {
   const open = entry ? (await sharesOf(user, entry.id)).filter(d => !d.settledAt) : [];
   const person = whoOf(open, said);
   const isOwed = /\bowes?\b/i.test(how);
-  if (!person) return askWhose(ctx, `owes me ${sum}`);
+  if (!person) return askWhose(ctx, `%s owes me ${sum}`);
   if (!canBeName(person)) return false;
 
   const [name] = await asListed(user, [person]);
@@ -218,8 +232,8 @@ async function paysOfLast(ctx, said, sum, { how, isOfIt }) {
 }
 
 /** "His part is 200", when nobody or several people share the last expense. */
-async function askWhose(ctx, words) {
-  await ctx.refuse(`🤔 Who do you mean? Send it with the name, like *Sam ${words}*.`);
+async function askWhose(ctx, say) {
+  await ctx.ask('🤔 Who do you mean? Just the name is fine, like *Sam*.', [], { typed: whoItIs(say) });
   return true;
 }
 
@@ -227,7 +241,7 @@ async function askWhose(ctx, words) {
 async function theirPart(ctx, said, words) {
   const entry = PRONOUN.test(said) ? await justNow(ctx) : null;
   const person = whoOf(entry ? (await sharesOf(ctx.user, entry.id)).filter(d => !d.settledAt) : [], said);
-  return person ? shareOfLast(ctx, person, words, { isAsked: true }) : askWhose(ctx, `owes me ${words}`);
+  return person ? shareOfLast(ctx, person, words, { isAsked: true }) : askWhose(ctx, entry ? `%s's part is ${words}` : `%s owes me ${words}`);
 }
 
 const shareButton = (entry, amount, person) => cut(`share:${entry.id}:${amount}:${person}`, 256);

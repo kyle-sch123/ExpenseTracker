@@ -13,7 +13,7 @@ const ONLY_LAY_BY = rule(LAY_BY);
 const WEEKDAY = '(?:mon|tues|wednes|thurs|fri|satur|sun)day';
 const HOW = '(?:(?:by|with|in|on)\\s+(?:my\\s+)?)?(?:cash|card|eft)';
 // What can stand behind what was paid without changing it. How and when goes with the expense.
-const SO_FAR = `(?:so\\s+far|already|(?:for|until)\\s+now|now|off(?:\\s+(?:it|that))?|up\\s?front|down|in\\s+advance|first|(?:as\\s+)?(?:(?:an?|the)\\s+)?deposit|(?:which\\s+is\\s+|as\\s+)?half|(?:of|on|off|towards?)\\s+(?:it|that|this)|to\\s+(?:hold|secure|reserve|book)(?:\\s+it)?|${LAY_BY})`;
+const SO_FAR = `(?:so\\s+far|already|(?:for|until)\\s+now|now|off(?:\\s+(?:it|that|this))?|up\\s?front|down|in\\s+advance|first|(?:as\\s+)?(?:(?:an?|the)\\s+)?deposit|(?:which\\s+is\\s+|as\\s+)?half|(?:of|on|towards?)\\s+(?:it|that|this)|to\\s+(?:hold|secure|reserve|book)(?:\\s+it)?|${LAY_BY})`;
 const WHEN = `(?:(?:on\\s+|last\\s+)?${WEEKDAY}|today|tonight|yesterday|this\\s+morning)`;
 const WITH_IT = `((?:\\s+(?:${SO_FAR}|${HOW}|${WHEN}))*)`;
 const KEPT = new RegExp(`(?:^|\\s)(${HOW}|${WHEN})(?=\\s|$)`, 'giu');
@@ -65,6 +65,15 @@ const HEADS = [
 ];
 // Money that is owed, saved or earned has rules of its own. "Paid the plumber 500, balance 350" may be about the bank.
 const NO_THING = /\b(?:salary|wages?|income|budgets?|limits?|goals?|targets?|balance|sav(?:e|ed|ing|ings)|lent|borrow\w*|owes?|owed|loan|bond|debt|paid|pays?|gave|sent|received|refund\w*|change|deposit(?=\s+(?:to|into))|moved?|transfer\w*|split|shared?|bills?|must|trip\s+to\b.*\bkm)\b/i;
+
+const BALANCE = new RegExp(`^(.*\\p{L}.*\\d.*?|.*\\d.*\\p{L}.*?)[\\s,;.]+(?:(?:and|with|then)\\s+)*(?:(?:the|my|our|new|current|(bank|account|cheque|available))\\s+)*(?:balance|saldo)\\s*(?:(?:is|of|now|left)\\s+)*[:=]?\\s*(${SUM}|\\d+(?:[.,]\\d+)?\\s?(?:gb|mb|gigs?|megs?|units?|kwh|min(?:ute)?s?|sms(?:es)?|points|trips|rides))(?:\\s+(?:left|now|remaining))?$`, 'iu');
+/** "Paid the plumber 500, balance 350": what was bought, and a balance that can be of the bank, of a phone or of the bill. Its amount is null for "1.2gb". */
+export function readBalance(text) {
+  const [, bought, bank, sum] = (text.length <= 160 && text.match(BALANCE)) || [];
+  // "Coffee 45, savings balance 12000" is about the savings, and in "balance savings 5000, balance 8000" nothing was bought.
+  if (!bought || /[,;.]\s*\p{L}[^\d]*$/u.test(bought) || /\b(?:balance|saldo|savings?)\b/i.test(bought)) return null;
+  return { bought, sum, amount: rule(SUM).test(sum) ? valueOf(sum) : null, isBank: Boolean(bank) };
+}
 
 /** "800 outstanding" is one part, and not "800" with something behind it. */
 const joinSums = parts => parts.reduce((list, part) => (ONLY_SUM.test(list.at(-1) || '') && BEHIND_SUM.test(part) ? [...list.slice(0, -1), `${list.at(-1)} ${part}`] : [...list, part]), []);

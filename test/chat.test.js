@@ -387,7 +387,7 @@ test('a split that is not possible yet leaves the expense, and says so', async (
 
 test('a message that is too long leaves the open question open', async () => {
   assert.match(await say('45'), /for\?/);
-  assert.match(await say('a'.repeat(4001)), /shorter parts/);
+  assert.match(await say('and then we had lunch '.repeat(200)), /shorter parts/);
   assert.match(await say('coffee'), /Coffee.*R 45\.00/);
 });
 

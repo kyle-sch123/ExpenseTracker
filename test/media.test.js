@@ -112,6 +112,16 @@ test('captions add to a slip', async () => {
   assert.equal(note.note, 'braai with the neighbours');
 });
 
+test('a slip that is a secret', async () => {
+  const other = await app.user({ phone: '27820000002', name: 'Ayesha' });
+  await app.prisma.household.create({ data: { name: 'Home', inviteCode: 'ABC234', ownerId: user.id, members: { connect: [{ id: user.id }, { id: other.id }] } } });
+  for (const [caption, isShared] of [['private', false], ['keep this private pls', false], ["don't tell ayesha", false], ['its a surprise', false], ['private school', true], ['for the braai', true]]) {
+    await app.prisma.receipt.deleteMany();
+    await app.photo(user, slip({ date: day(0), items: [], vat: null }), { caption });
+    assert.equal(Boolean((await only()).householdId), isShared, caption);
+  }
+});
+
 test('a caption can say several things at once', async () => {
   const send = async (caption, data = {}) => {
     await app.prisma.receipt.deleteMany();

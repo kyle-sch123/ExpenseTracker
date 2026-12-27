@@ -36,5 +36,10 @@ export function isAsked(input) {
   return isNamed || (ABOUT_US.test(text) && !DID.test(text));
 }
 
+const BASE = { spent: 'spend', paid: 'pay', bought: 'buy', got: 'get', earned: 'earn', saved: 'save', owed: 'owe' };
+const WITHOUT_DO = new RegExp(`^(how\\s+much(?:\\s+(?:money|cash))?|how\\s+many\\s+\\p{L}+|what)\\s+(i|we)\\s+(?:(still|already)\\s+)?(have|owe|need|earn|spend|pay|get|${Object.keys(BASE).join('|')})${END}`, 'iu');
+/** "How much money i have", "how much i spent on food": as it is asked by others. */
+const withDo = input => input.replace(WITHOUT_DO, (found, what, who, still, verb) => [what, BASE[verb.toLowerCase()] ? 'did' : 'do', who, still, BASE[verb.toLowerCase()] || verb].filter(Boolean).join(' '));
+
 /** "Did sam pay me back" with its question mark, so that no rule takes it for "Did Sam" who pays something back. */
-export const asQuestion = input => (input.length <= 200 && !input.includes('\n') && !/\?\s*$/.test(input) && ASKS.some(pattern => pattern.test(input.trim())) ? `${input.replace(/[\s.!]+$/, '')}?` : input);
+export const asQuestion = input => withDo(input.length <= 200 && !input.includes('\n') && !/\?\s*$/.test(input) && ASKS.some(pattern => pattern.test(input.trim())) ? `${input.replace(/[\s.!]+$/, '')}?` : input);

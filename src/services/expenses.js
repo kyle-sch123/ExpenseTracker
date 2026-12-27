@@ -169,6 +169,19 @@ async function findAtHome(user, drafts) {
     .map(e => ({ ...e, take: () => taken.add(e.id) }));
 }
 
+const MINUTES = 60_000;
+const isALot = ({ total, currency }) => Math.abs(total) >= (currency === 'ZAR' ? 1000 : 100);
+/** The same line once more: it was sent again because the answer took long, or it really was a second one. */
+async function findSentTwice(user, drafts) {
+  const theirs = await prisma.receipt.findMany({
+    where: { userId: user.id, slipId: null, total: { in: drafts.map(d => d.total) }, date: { in: drafts.map(d => fromYmd(d.ymd)) }, createdAt: { gte: new Date(Date.now() - 1440 * MINUTES) } },
+    orderBy: { createdAt: 'desc' },
+    take: 50,
+  });
+  return draft => theirs.filter(e => e.total === draft.total && e.currency === draft.currency && e.type === draft.type && toYmd(e.date) === draft.ymd
+    && merchantKey(e.merchant) === merchantKey(draft.merchant) && (isALot(e) || Date.now() - e.createdAt < 10 * MINUTES));
+}
+
 /**
  * The one of those that is the same purchase: at the same shop, or in the same
  * category on the same day for a typed "petrol 500" followed by the slip.
@@ -219,7 +232,8 @@ function readInput(user, input, today) {
  * @param {string}  options.source
  * @param {string}  [options.batchId]
  * @param {string}  [options.today]    - "YYYY-MM-DD" the message was sent
- * @param {boolean|'home'} [options.findDuplicates] - whether the same purchase may be there already; "home": only look at what others at home logged
+ * @param {boolean|'home'|'typed'} [options.findDuplicates] - whether the same purchase may be there already; "home": only look at what others at home logged;
+ *   "typed": also at what they sent themselves a moment ago
  * @returns {Promise<{ results: { entry, duplicate, bill }[], alerts: string[] }>}
  */
 export const createEntries = inTurn(async (user, wanted, {
@@ -231,11 +245,12 @@ export const createEntries = inTurn(async (user, wanted, {
 
   // Everything to look up, at the same time: the database may be far away. The bills
   // are read again, because a payment just before this one may have changed them.
-  const [ruleFor, values, similar, atHome, bills, accounts, budgets] = await Promise.all([
+  const [ruleFor, values, similar, atHome, sentTwice, bills, accounts, budgets] = await Promise.all([
     findRules(user.id, drafts.filter(d => d.learnedCategory).map(d => d.merchant)),
     Promise.all(drafts.map(d => convert(user, d.total, d.currency, d.ymd))),
     Promise.all(drafts.map(d => (findDuplicates === true ? findSimilar(user, d) : null))),
-    findDuplicates === 'home' ? findAtHome(user, drafts) : () => [],
+    typeof findDuplicates === 'string' ? findAtHome(user, drafts) : () => [],
+    findDuplicates === 'typed' ? findSentTwice(user, drafts) : () => [],
     activeBills(user, drafts.map(d => String(d.bill?.id))),
     ownAccounts(user),
     ownBudgets(user),
@@ -252,20 +267,20 @@ export const createEntries = inTurn(async (user, wanted, {
     const { fxRate, homeTotal } = values[i];
     const rule = draft.learnedCategory ? ruleFor(merchant) : null;
     let category = rule?.category || input.category || null;
-    const isBusiness = Boolean(input.isBusiness) || input.taxCategory === 'business' || rule?.isBusiness === true;
     category ||= await guessCategory(user.id, merchant, { income: type === 'income' });
     if (type === 'income' && !isIncomeCategory(category)) category = 'other-income';
     if (!category || !(await isValidCategory(user.id, category))) category = 'other';
 
     const reviewReasons = [...(input.reviewReasons || [])];
     if (currency !== user.currency && !fxRate) reviewReasons.push('no-rate');
-    const duplicate = pickDuplicate(similar[i] || [null, atHome(drafts[i])], { merchant, category, ymd });
+    const duplicate = pickDuplicate(similar[i] || [null, [...sentTwice(drafts[i]), ...atHome(drafts[i])]], { merchant, category, ymd });
     duplicate?.entry.take?.();
     if (duplicate) reviewReasons.push('duplicate');
 
     const bill = draft.bill ? bills.find(b => b.id === draft.bill.id) || await ownRecurring(user, draft.bill.id)
       : matchBill(bills, { type, merchant, note: input.note, category, total, currency, ymd, paymentMethod, isBought: input.isBought || input.items?.length > 0 });
     if (draft.bill) checkOpen(bill, draft.due);
+    const isBusiness = Boolean(input.isBusiness) || input.taxCategory === 'business' || rule?.isBusiness === true || bill?.isBusiness === true;
     if (bill && type === 'income' && category === 'other-income') category = bill.category; // it says what the money is for
     const payment = bill && planPayment(bill, { total, currency, ymd }, { isPart: draft.isPart });
     if (payment) {

@@ -246,6 +246,7 @@ model Recurring {
   nextDue       DateTime
   paidSoFar     Float      @default(0) // part payments towards the next due date
   autoLog       Boolean    @default(false) // log it on the day without asking
+  isBusiness    Boolean    @default(false) // for work, and so is every payment
   remaining     Int? // payments left, for instalments
   planLeft      Float? // what those come to, for something with a fixed price; the last one is what is left of it
   active        Boolean    @default(true)

@@ -7,7 +7,7 @@ import { normalizeMerchant } from '../config/merchants.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney } from '../utils/money.js';
 import { cut, listOf } from '../utils/text.js';
-import { accountKind, ownAccounts } from '../services/accounts.js';
+import { accountKind, listAccounts, ownAccounts } from '../services/accounts.js';
 import { setSession, takeSession } from '../services/conversationState.js';
 import { isCalled, isKnown, lastClaimant, openWithAny } from '../services/debts.js';
 import { findGoal } from '../services/goals.js';
@@ -55,6 +55,7 @@ function lookUp(ctx) {
       const { entry, by } = (named?.name && named.amount && await findNamed(ctx, named, { days: 3 })) || {};
       return Boolean(entry) && by !== 'category' && Math.abs(entry.total) === named.amount;
     }),
+    inBank: async () => (ctx.accounts.some(a => a.isMain && a.kind === 'bank') ? (await listAccounts(user)).find(a => a.isMain).current : null),
     // "200 car" is about the goal "New car", and "200 carpet" is not.
     isGoal: once(async name => {
       const [goal, words] = [await findGoal(user, name), ` ${normalizeMerchant(name)} `];

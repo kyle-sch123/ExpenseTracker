@@ -28,9 +28,9 @@ function aboutCards(ctx, text) {
 
 // ── Settings ─────────────────────────────────────────────────────────────────
 
-const FILLER = "(?:and|is|are|was|it|its|it's|my|the|a|on|of|for|by|before|to|at|day|date|must|be|has|have|been|went|got|with|always|usually|now|new|set|change|update|(?:increas|rais|lower|reduc)ed|up|down|account|cycle|period|en|die|is|op|[,.;:=&])";
-const LEADING = new RegExp(`^(?:\\s*${FILLER}(?=[\\s\\d]|$))+\\s*`, 'i');
-const TRAILING = new RegExp(`(?:\\s*(?:(?<![\\p{L}\\d])${FILLER}|[,.;:]))+\\s*$`, 'iu');
+const FILLER = "(?:and|is|are|was|it|its|it's|my|the|a|on|of|for|by|before|to|at|day|date|must|be|has|have|been|went|got|with|always|usually|now|new|set|change|update|(?:increas|rais|lower|reduc)ed|up|down|account|cycle|period|en|die|op)";
+const LEADING = new RegExp(`^(?:\\s*(?:${FILLER}|[,.;:=&])(?=[\\s\\d]|$))+\\s*`, 'i');
+const TRAILING = new RegExp(`(?:\\s*(?:(?<![\\p{L}\\d])${FILLER}|[,.;:=&]))+\\s*$`, 'iu');
 const bare = text => text.replace(LEADING, '').replace(TRAILING, '').trim();
 
 // The word that says which one it is, and how to read what comes after it.

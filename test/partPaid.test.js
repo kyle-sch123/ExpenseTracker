@@ -7,7 +7,7 @@ import { stored } from './helpers/stored.js';
 
 const app = await startApp();
 const { formatDay, nearestMonthDay, todayIn } = await import('../src/utils/dates.js');
-const { readFromSavings, readPartPaid } = await import('../src/bot/partPaid.js');
+const { readBalance, readFromSavings, readPartPaid } = await import('../src/bot/partPaid.js');
 
 let user;
 const newUser = async () => { await app.reset(); user = await app.user({ name: 'Thabo Nkosi' }); };
@@ -117,4 +117,63 @@ test('"on payday" is the day of the salary on the list', async () => {
   await talk(['salary 25000 monthly on the 25th'], ['must pay the couch 3000 on payday', '🔔 *Couch*: R 3,000.00 once', due], ['tv 5000, paid 1000 deposit', 'When must the other'], ['payday', '🔔 *Tv*: R 4,000.00 once', due]);
   await newUser();
   await talk(['must pay the couch 3000 on payday', "I don't know when your payday is"], ['the 25th', '🔔 *Couch*: R 3,000.00 once']);
+});
+
+// ── What is left on a card, or in the bank ───────────────────────────────────
+
+const each = async (texts, check) => { for (const text of texts) { await newUser(); await check(text); } };
+
+test('the balance behind a purchase', () => {
+  for (const [text, ...expected] of [
+    ['airtime 50, balance 52', 'airtime 50', 52, false], ['data 99, balance 1.2gb', 'data 99', null, false], ['electricity 200, balance 45 units', 'electricity 200', null, false],
+    ['petrol 600, balance 0', 'petrol 600', 0, false], ['petrol 600 bank balance 5400', 'petrol 600', 5400, true], ['petrol 600 balance is now 5 400', 'petrol 600', 5400, false],
+  ]) {
+    const { bought, amount, isBank } = readBalance(text) || {};
+    assert.deepEqual([bought, amount, Boolean(isBank)], expected, text);
+  }
+  for (const text of ['balance 12000', 'coffee 45', 'coffee 45, savings balance 12000', 'balance savings 5000, balance 8000', 'new balance 1200', 'paid the balance 4500']) assert.equal(readBalance(text), null, text);
+});
+
+test('what is left on the meter or the card is a note', async () => {
+  await each([['airtime 50, balance 52', 'balance 52'], ['electricity 200 balance 45.6 kwh left', 'balance 45.6 kwh'], ['myciti 50 balance 23', 'balance 23'], ['gift card 500, balance 150', 'balance 150']], async ([text, note]) => {
+    await talk([text, '✅', `📝 ${note}`]);
+    assert.deepEqual((await app.prisma.receipt.findMany()).map(e => e.note), [note], text);
+    assert.equal(await app.prisma.account.count(), 0, text);
+  });
+});
+
+test('what is in the bank after it', async () => {
+  await each([['petrol 600, balance 5400', 5400], ['850 groceries, balance 11150', 11_150], ['petrol 600, balance 0', 0], ['paid the plumber 500 available balance 5400', 5400]], async ([text, balance]) => {
+    await talk([text, '✅', '🏦 *Bank account*']);
+    assert.deepEqual((await app.prisma.account.findMany()).map(a => a.balance), [balance], text);
+  });
+  // It is about what they have there: then it is no other sum, whatever was bought.
+  await newUser();
+  await talk(['balance 12000', '🏦'], ['paid the plumber 500, balance 11500', '✅ *Plumber*: *R 500.00*', 'exactly what I had', 'R 11,500.00']);
+});
+
+test('still to be paid, or in the bank: it asks', async () => {
+  const [question, line] = ['Is the *R 350.00* what you still have to pay, or what is in your bank?', 'paid the plumber 500, balance 350'];
+  await talk([line, '✅ *Plumber*: *R 500.00*', question], ['[🔔 Still to pay]', 'When must the other *R 350.00* be paid?'], ['friday', '🔔 *Plumber*: R 350.00 once']);
+  assert.deepEqual(await all(), ['Plumber 500 home', 'bill Plumber 350 once']);
+  await newUser();
+  await talk([line, question], ['[🏦 In my bank]', '🏦 *Bank account*: R 350.00']);
+  await each(['leave it out', 'no', 'neither', 'none of them', 'never mind'], async answer => {
+    await talk([line, question], [answer, 'I left it as it is']);
+    assert.deepEqual(await all(), ['Plumber 500 home'], answer);
+  });
+  // With 11 500 in the bank it is still not clear, and the plumber was paid from there.
+  await newUser();
+  await talk(['balance 12000', '🏦'], [line, 'R 11,500.00', question]);
+  await each(['rent 8500, balance 3400', 'paid school fees 2000 balance 6000', 'loan 500 balance 3500', 'coffee 45, paid the plumber 500, balance 350'], text => talk([text, '✅', 'what you still have to pay, or what is in your bank?']));
+});
+
+test('the rest is paid: the name is not "Balance"', async () => {
+  await each([
+    'paid the remaining balance 4500 to the photographer', 'paid the balance of 4500 for the photographer', 'paid the photographer the balance of 4500', 'paid the photographer the remaining balance 4500',
+    'paid the remaining 4500 to the photographer', 'paid the rest 4500 to the photographer',
+  ], async text => {
+    await talk([text, '✅ *Photographer*: *R 4,500.00*']);
+    assert.deepEqual(await all(), ['Photographer 4500 other'], text);
+  });
 });

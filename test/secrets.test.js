@@ -3,7 +3,7 @@
 import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { heard, slip, startApp } from './helpers/app.js';
-import { hasSecret, looksPrivate } from '../src/bot/secrets.js';
+import { hasSecret, looksPrivate, withoutBalance } from '../src/bot/secrets.js';
 
 let app;
 let user;
@@ -19,7 +19,7 @@ test('what holds a secret, and what only sounds like it', () => {
   for (const text of [
     'my pin is 1234', 'pin 4512', 'PINs: 1234 and 4321', 'my pin is 1 2 3 4', '1234 is my pin', 'my pincode is 1234 for the card', 'my atm pin number 45122', 'coffee 45 pin 1234', 'note pin 4512',
     'otp 482913', "OTP482913 don't share it", 'one-time pin 88 12 33', 'your verification code: 482913', 'Capitec: 48291 is the code to approve your payment', 'use 482913 to log in', 'enter 482913 to verify your number',
-    'the code is 482913', 'code 4512', 'the code for the gate is 4512', 'gate code 4512#', 'the alarm code at home: 9911', 'secret number 48213', 'geheime nommer 4821', 'inombolo yemfihlo 4512',
+    'the code is 482913', 'code 4512', 'the code for the gate is 4512', 'the code for my gate at home is 4512', 'gate code 4512#', 'the alarm code at home: 9911', 'secret number 48213', 'geheime nommer 4821', 'inombolo yemfihlo 4512',
     'card 4111-1111-1111-1111 exp 04/29 cvv 123', 'my cvv is 123 and it expires 04/29', '4111 1111 1111 1111 04/29', 'passwords are hunter2 and letmein5', 'password hunter2', 'password: letmein', 'wagwoord is geheim',
   ]) assert.ok(hasSecret(text), text);
   for (const text of [
@@ -29,6 +29,18 @@ test('what holds a secret, and what only sounds like it', () => {
   ]) assert.ok(!hasSecret(text), text);
   for (const text of ['I forgot my pin', 'call me on 082 555 0100', 'my balance is 5000', 'Available: R1 234.56', 'my account is 1234567 at fnb']) assert.ok(looksPrivate(text), text);
   for (const text of ['lunch with the team 120', 'new balance shoes for the kids', 'how much on groceries?', 'savings account 15000']) assert.ok(!looksPrivate(text), text);
+});
+
+test('a message made to be slow is still read in no time', () => {
+  for (const words of ['p for ', 'for p ', 'is for a b ', 'is ', 'are for ', '1 ', '12 ', 'pin ', 'a pin ', 'my balance ', 'and my new ', 'card 1 ', '1 is a b c d ', 'code ']) {
+    for (const front of ['kode for ', 'the code is ', 'pin ', 'password ', '1234 is ', 'coffee 45 ', 'card 4111 1111 1111 1111 ', 'balance ']) {
+      const text = `${front}${words.repeat(2000)}`.slice(0, 4000);
+      const started = performance.now();
+      looksPrivate(text);
+      withoutBalance(text);
+      assert.ok(performance.now() - started < 500, `${front}${words}: ${Math.round(performance.now() - started)} ms`);
+    }
+  }
 });
 
 test('a secret is not kept, whatever the bot was waiting for', async () => {

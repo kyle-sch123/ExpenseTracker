@@ -7,6 +7,7 @@ import { heard, startApp } from './helpers/app.js';
 
 const app = await startApp();
 const { chosenButton } = await import('../src/bot/answers.js');
+const { extractDate, formatDay, todayIn } = await import('../src/utils/dates.js');
 
 let user;
 beforeEach(async () => {
@@ -230,7 +231,7 @@ test('a share is set straight after an expense, and another one takes its place'
   await each(['dinner 640', 'split with sam'], ['he pays a third', 'his share is a third'], async text => assert.deepEqual(await open(), { Sam: 213.33 }, text));
   await each(['dinner 640'], ['sam only owes 200', 'sam pays 200', 'sam must pay 200 of it', 'sam owes 200'], async text => assert.deepEqual(await open(), { Sam: 200 }, text));
   await each(['dinner 640', 'split with sam and lebo'], ['he only owes 200', 'his part is 200', 'she pays half'], async (text, answer) => {
-    assert.match(answer, /Who do you mean\? Send it with the name/, text);
+    assert.match(answer, /Who do you mean\? Just the name is fine/, text);
     assert.deepEqual(await open(), { Lebo: 213.33, Sam: 213.33 }, text);
   });
   await each(['dinner 640', 'split with sam and lebo'], ['sam only pays 100'], async text => assert.deepEqual(await open(), { Lebo: 213.33, Sam: 100 }, text));
@@ -357,8 +358,10 @@ test('"share it" shows a private expense to the household again, or splits it', 
 
 test('until when it was lent is a note, and no part of the name', async () => {
   const owed = async () => (await app.prisma.debt.findMany({ orderBy: { createdAt: 'asc' } })).map(d => [d.person, d.amount, d.note]);
+  const today = todayIn('Africa/Johannesburg');
+  const friday = formatDay(extractDate('friday', today, { future: true }).date, { today, weekday: true }); // "friday" says nothing a week later
   for (const [text, ...expected] of [
-    ['lent 300 to thabo till friday', ['Thabo', 300, 'till friday']],
+    ['lent 300 to thabo till friday', ['Thabo', 300, `till ${friday}`]],
     ['borrowed out 200 to sam', ['Sam', 200, null]],
     ['lent my neighbour Mrs Pillay 200', ['My neighbour Mrs Pillay', 200, null]],
     ['thabo borrowed 200 from me till payday', ['Thabo', 200, 'till payday']],

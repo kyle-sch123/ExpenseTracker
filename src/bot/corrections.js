@@ -334,10 +334,10 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
     const tags = words.filter(word => !/^(?:the|an?|as|with|for|and|to)$/i.test(word));
     return patch({ addTags: tags.length ? tags : words });
   }
-  if (/^(?:(?:it's|it was|that was|this is|mark (?:it )?(?:as )?)\s*)?(?:for )?(?:work|business|a business expense|a work expense|business expense|work expense)$/i.test(text)) {
+  if (/^(?:(?:(?:it|that|this)(?:'s| is| was)|mark (?:it )?(?:as )?)\s*)?(?:for )?(?:work|business|a business expense|a work expense|business expense|work expense)$/i.test(text)) {
     return patch({ isBusiness: true });
   }
-  if (/^(?:not (?:for )?(?:business|work)|mark (?:it )?(?:as )?personal|(?:it's|it was|that was) (?:personal|private use))$/i.test(text)) return patch({ isBusiness: false });
+  if (/^(?:(?:(?:it|that|this)(?:'s| is| was) )?not (?:for )?(?:business|work)|mark (?:it )?(?:as )?personal|(?:it's|it was|that was) (?:personal|private use))$/i.test(text)) return patch({ isBusiness: false });
   const hidden = takePrivate(text);
   if (/^hidden$/i.test(text)) return patch({ isPrivate: true });
   if (!hidden.rest) return patch({ isPrivate: hidden.isPrivate });
@@ -350,7 +350,8 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
   const promises = readPromises(text, today);
   if (promises) return Object.keys(promises).length ? patch(promises) : null;
   if (REFUND.test(text)) return patch({ refund: true });
-  if ((m = text.match(REFUND_OF))) return patch({ refund: true, ...amountPatch(extractAmount(m[1])) });
+  const back = extractAmount(text.match(REFUND_OF)?.[1] || '');
+  if (back) return patch({ refund: true, ...amountPatch(back) });
   if (/^(?:it was |that was |that's |it's )?(?:income|money in)$/i.test(text)) return patch({ type: 'income' });
   if (/^(?:it was |that was |that's |it's )?(?:an expense|expense not income|money out)$/i.test(text)) return patch({ type: 'expense' });
   // "tip 20", "shop 450", "total 800" and "cat food 120" are things people buy.
@@ -425,7 +426,9 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
   }
 
   // ── "it was 50", "actually 55 at Spar yesterday" ───────────────────────────
-  if ((m = plain.match(PRICE) || plain.match(PAID_FOR_IT))) return { ...patch(amountPatch(extractAmount(m.slice(1).find(Boolean)))), onlyNow: true };
+  m = plain.match(PRICE) || plain.match(PAID_FOR_IT);
+  const price = m && extractAmount(m.slice(1).find(Boolean)); // none in "it cost me 0"
+  if (price) return { ...patch(amountPatch(price)), onlyNow: true };
   const said = plain.match(IT_WAS) || plain.match(MAKE_IT);
   // "at Vida", sent after "coffee 45".
   const where = /^(?:at|from|@)\s+\S+(?:\s+\S+){0,3}$/i.test(plain) ? plain : null;

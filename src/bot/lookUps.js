@@ -13,7 +13,7 @@ import { billCalled, billStatus } from './bills.js';
 import { findNamed } from './entries.js';
 import { clean, entryLine } from './messages.js';
 import { monthlyKind } from './monthly.js';
-import { PERSON, SUM, people } from './names.js';
+import { PERSON, SUM, SUM_WORD, people } from './names.js';
 import { howItStands } from './people.js';
 
 const LONG_AGO = 100; // days
@@ -60,7 +60,7 @@ const EVER = '(?:(?:still|already|ever|actually|finally|even|just|all|both|going
 const SOME = SUM.replace('(', '(?:');
 const PAYS = '(?:pay(?:ing)?|paid|repaid|repay|give|given|gave|giving|sen[dt]|sending|return(?:ed|ing)?|settled?|settling|transfer(?:red|ring)?|refund(?:ed|ing)?|reimbursed?)';
 // Words behind "did Sam pay" that name no thing.
-const HIS = `(?:me|us|back|it|off|up|for|his|her|their|the|my|our|half|share|part|portion|money|debts?|loan|cash|yet|already|now|all|everything|rest|in|full|of|that|today|tomorrow|soon|${SOME})`;
+const HIS = `(?:me|us|back|it|off|up|for|his|her|their|the|my|our|half|share|part|portion|money|debts?|loan|cash|yet|already|now|all|everything|rest|in|full|of|that|today|tomorrow|soon|${SUM_WORD})`;
 const NOT_MONEY = `(?!${HIS}(?:\\s+${HIS})*\\??$)`;
 const BY = '(?:\\s+(?:on|by|before|this|next)\\s+[^?]{3,20})?\\??';
 
@@ -82,9 +82,9 @@ export const LOOK_UPS = [
   people(`(?:did|have)\\s+(?:i|we)\\s+${EVER}${PAYS}\\s+${PERSON}(?:\\s+${HIS})*\\??`, (ctx, m) => howItStands(ctx, m[1])),
   people(`(?:should|must|do)\\s+(?:i|we)\\s+(?:(?:still|have\\s+to|need\\s+to)\\s+)*(?:pay|give|send)\\s+${PERSON}(?:\\s+${HIS})*${BY}`, (ctx, m) => howItStands(ctx, m[1])),
   people(`did\\s+(?:i|we)\\s+(?:lend|give|borrow)\\s+(?:${SOME}\\s+(?:from|to)\\s+)?${PERSON}(?:\\s+(?:${SOME}|money|anything))?\\??`, (ctx, m) => howItStands(ctx, m[1])),
-  people(`did\\s+${PERSON}\\s+(?:lend|borrow)(?:\\s+(?:me|us|from|${SOME}|money|anything))*\\??`, (ctx, m) => howItStands(ctx, m[1])),
+  people(`did\\s+${PERSON}\\s+(?:lend|borrow)(?:\\s+(?:me|us|from|${SUM_WORD}|money|anything))*\\??`, (ctx, m) => howItStands(ctx, m[1])),
   // "Does Sam owe me anything", "is Sam paid up", "am I square with Sam", "are Sam and I even"
-  people(`(?:does|do|did)\\s+${PERSON}\\s+(?:still\\s+)?owe\\s+(?:me|us)(?:\\s+(?:anything|something|money|cash|still|half|${SOME}))+\\??`, (ctx, m) => howItStands(ctx, m[1])),
+  people(`(?:does|do|did)\\s+${PERSON}\\s+(?:still\\s+)?owe\\s+(?:me|us)(?:\\s+(?:anything|something|money|cash|still|half|${SUM_WORD}))+\\??`, (ctx, m) => howItStands(ctx, m[1])),
   people(`(?:is|are)\\s+${PERSON}\\s+(?:all\\s+)?(?:paid\\s+up|settled(?:\\s+up)?|square|even|done(?:\\s+paying)?)(?:\\s+with\\s+(?:me|us))?\\??`, (ctx, m) => howItStands(ctx, m[1])),
   people(`(?:am|are)\\s+(?:i|we)\\s+(?:(?:all|now)\\s+)*(?:square|even|settled(?:\\s+up)?|straight|good|ok(?:ay)?)\\s+with\\s+${PERSON}\\??`, (ctx, m) => howItStands(ctx, m[1])),
   people(`are\\s+${PERSON}\\s+and\\s+(?:i|me)\\s+(?:(?:all|now)\\s+)*(?:square|even|settled(?:\\s+up)?|straight)\\??`, (ctx, m) => howItStands(ctx, m[1])),

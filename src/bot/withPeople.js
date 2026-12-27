@@ -51,6 +51,10 @@ const LATER = '(?:\\s+(?:on|at|by|next|this|tomorrow|tonight|today|later|soon|wh
 const IS_ABOUT_LAST = /^(?:it|that|they|this|total|actually|no)\b/i;
 
 const WAYS = [
+  // "Half was hers"
+  asRule(`^(half|(?:a|one)\\s+(?:third|quarter|fifth)|\\d{1,2}\\s?%|(?:r\\s?)?\\d[\\d.,]*)(?:\\s+of\\s+(?:it|that|this))?\\s+(?:is|was)\\s+(?:for\\s+)?(?:his|hers|theirs|him|her|them)$`, (_, part) => `their part is ${part}`),
+  // "Uber 312 claim"
+  asRule(`^(.*\\p{L}.*\\d\\S*)\\s+(?:(?:(?:i|we)\\s+)?(?:must|will|can|to)\\s+)?claim(?:\\s+(?:it|this|that))?(?:\\s+back)?$`, (_, front) => `${front.replace(/[,;.]+$/, '')}, claim it`),
   // "Dischem 312 for my mom, she pays me back"
   asRule(`^((?:.*?\\s)?(?:for|vir)\\s+)${PERSON}(\\s+${A_SUM})?[\\s,.;-]+(?:(?:and|but|en|maar)\\s+)?${PAYS_ME}(?:\\s+(?:for\\s+)?(?:it|that|this|the\\s+money|all(?:\\s+of\\s+it)?|everything))?(?:\\s+(${A_SUM})(?:\\s+of\\s+it)?)?(?:\\s+(?:back|terug))?(?:\\s+(?:for\\s+)?(?:it|that|this))?${LATER}$`,
     (_, front, who, sum = '', part = '') => (canBeName(who.replace(/^(?:my|the|our)\s+/i, '')) ? `${front}${who}${sum.replace(/[.,]+$/, '')}, claim ${part && `${part.replace(/[.,]+$/, '')} `}from ${who}` : null)),
@@ -119,7 +123,7 @@ const SAME_FOR_EACH = [
   new RegExp(`^([^\\d]+?)[\\s,]+(?:they\\s+)?each(?:\\s+(?:pays?|owes?)(?:\\s+me)?)?\\s+(${A_SUM})(?:\\s+([^\\d,]+))?(,\\s.*)?$`, 'iu'),
 ];
 // A first look, which costs nothing. In a very long text the rest would take seconds.
-const HAS_CUE = new RegExp(`\\b(?:${SPLIT}|half|halves|dutch|fifty|50|${EACH})\\b|\\b(?:for|vir)\\s.*\\s(?:he|she|they|hy|sy|hulle)\\b`, 'i');
+const HAS_CUE = new RegExp(`\\b(?:${SPLIT}|half|halves|dutch|fifty|50|${EACH})\\b|\\b(?:for|vir)\\s.*\\s(?:he|she|they|hy|sy|hulle)\\b|\\d.*\\s(?:claim|was|is)\\b`, 'i');
 const MOST = 300;
 const FIRST_ME = /^(?:me|myself|us)(?:\s*,\s*|\s+(?:and|&|en)\s+)/i;
 
