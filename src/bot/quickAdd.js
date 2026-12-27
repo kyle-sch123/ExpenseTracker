@@ -139,7 +139,7 @@ const UNSURE_CUES = [
 const FILLER = new Set([
   'i', 'we', 'ive', "i've", 'just', 'have', 'had', 'spent', 'spend', 'spending', 'paid', 'pay', 'paying', 'payed',
   'bought', 'buy', 'buying', 'got', 'get', 'purchased', 'purchase', 'cost', 'costs', 'costing', 'for', 'on', 'of', 'the',
-  'a', 'an', 'my', 'our', 'some', 'was', 'were', 'is', 'it', 'its', 'this', 'that', 'to', 'in', 'with', 'by', 'via', 'using', 'and',
+  'a', 'an', 'my', 'our', 'some', 'was', 'were', 'is', 'it', 'its', "it's", 'this', 'that', 'to', 'in', 'with', 'by', 'via', 'using', 'and',
   'at', 'from', 'worth', 'total', 'came', 'about', 'around', 'approx', 'roughly', 'today', 'expense', 'expenses',
   'add', 'log', 'record', 'please', 'pls', 'also', 'then', 'me', 'received', 'receive', 'income', 'earned', 'been',
   'betaal', 'vir', 'gekoop', 'het', 'ek', 'die', "'n", 'refund', 'refunded', 'repaid', 'reimbursed', 'wait', 'gave', 'sent', 'put', 'back',

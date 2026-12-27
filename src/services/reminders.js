@@ -11,7 +11,7 @@ import { dueBetween, isBillFor, isOnce, listRecurring } from './recurring.js';
 
 // The end of an id tells the bills of one person apart, and lets 27 of them fit in a button.
 const short = id => id.slice(-8);
-const MAX_IN_BUTTON = 27;
+export const MOST_IN_BUTTON = 27;
 /** The bills that an "all paid" button is about. */
 export const billsInButton = (bills, ids) => bills.filter(b => b.active && ids.map(short).includes(short(b.id)));
 
@@ -30,7 +30,7 @@ export function billReminder(due, today) {
     return {
       body: `🔔 *Bills due*\n${due.map(d => billLine(d, today)).join('\n')}`,
       buttons: [
-        due.length <= MAX_IN_BUTTON && { id: `bills:paid:${due.map(d => short(d.bill.id)).join(',')}`, title: '✅ All paid' }, { id: 'cmd:bills', title: 'Show bills' },
+        due.length <= MOST_IN_BUTTON && { id: `bills:paid:${due.map(d => short(d.bill.id)).join(',')}`, title: '✅ All paid' }, { id: 'cmd:bills', title: 'Show bills' },
       ].filter(Boolean),
     };
   }
@@ -69,6 +69,38 @@ export function cardStage({ statement: { dueOn } }, today) {
   return days > 1 ? 'soon' : 'last';
 }
 
+// ── What a reminder is about ─────────────────────────────────────────────────
+
+/** What is still to pay of a reminder of bills, seen from a day. Null when it holds too many to tell. */
+function dueIn(notice, bills, day) {
+  const ids = notice.buttons[0].id.split(':')[2]?.split(',');
+  if (!ids) return null;
+  // A bill can be late and due again: then the message is about the day it names.
+  const isNamed = d => notice.body.includes(formatDay(d.date, { today: d.date, weekday: true }));
+  return [...Map.groupBy(dueSoon(billsInButton(bills, ids), day), d => d.bill.id).values()].map(dates => dates.find(isNamed) || dates[0]);
+}
+
+const ANSWER_DAYS = 3; // after that, "paid" by itself is no longer about a reminder
+
+/**
+ * What the reminders of the last days were about, so that "paid" by itself can mean it. The
+ * notices themselves tell which messages were reminders, also after a restart.
+ * @returns {Promise<{ due: Object[], paid: Object[] }>} what is still to pay, as dueBetween() gives it and
+ *   each bill once, and the bills that were paid since
+ */
+export async function reminded(user, today, now = new Date()) {
+  const sent = await prisma.notice.findMany({
+    where: { userId: user.id, kind: 'bill', dedupeKey: { startsWith: 'bills:' }, sentAt: { gte: new Date(now - ANSWER_DAYS * 86_400_000) } },
+    orderBy: { sentAt: 'desc' }, take: 5,
+  });
+  if (!sent.length) return { due: [], paid: [] };
+  const bills = await listRecurring(user);
+  const all = sent.flatMap(notice => dueIn(notice, bills, [notice.dedupeKey.split(':')[1], today].sort().pop()) || []);
+  const due = all.filter((d, i) => all.findIndex(o => o.bill.id === d.bill.id) === i);
+  const named = billsInButton(bills, sent.flatMap(notice => notice.buttons[0].id.split(':')[2]?.split(',') || []));
+  return { due, paid: named.filter(b => b.lastPaidAt && !due.some(d => d.bill.id === b.id)) };
+}
+
 // ── Once it can go out ───────────────────────────────────────────────────────
 
 /**
@@ -84,11 +116,8 @@ export async function renew(user, notice, today) {
   }
   if (about === 'bills') {
     const day = [key, today].sort().pop();
-    const ids = notice.buttons[0].id.split(':')[2]?.split(',');
-    if (!ids) return notice; // too many for one button
-    // A bill can be late and due again: then the message is about the day it names.
-    const isNamed = d => notice.body.includes(formatDay(d.date, { today: d.date, weekday: true }));
-    const due = [...Map.groupBy(dueSoon(billsInButton(await listRecurring(user), ids), day), d => d.bill.id).values()].map(dates => dates.find(isNamed) || dates[0]);
+    const due = dueIn(notice, await listRecurring(user), day);
+    if (!due) return notice; // too many for one button
     return due.length ? { ...notice, ...billReminder(due, day) } : null;
   }
   if (about === 'repaid') { // see repayments.js

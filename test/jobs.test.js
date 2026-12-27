@@ -101,6 +101,50 @@ test('a reminder that waited knows what was paid of the bill since', async () =>
   assert.match(reminder.text, /\*Gym is due on Tue 5 Jan\*\nR 350\.00 still to pay/);
 });
 
+// Answers in a chat carry the real time, so these reminders are about tomorrow as it is now.
+const today = (offset = 0) => new Date(Date.now() + 2 * 3_600_000 + offset * 86_400_000).toISOString().slice(0, 10);
+const tomorrow = () => ({ nextDue: day(today(1)), anchorDay: Number(today(1).slice(8)) });
+const paidOut = async () => (await app.prisma.receipt.findMany({ orderBy: { createdAt: 'asc' } })).map(e => [e.merchant, e.total]);
+
+test('"paid", "done" and "not yet" after a reminder are about the bill in it', async () => {
+  await quiet();
+  await bill(tomorrow());
+  assert.doesNotMatch((await app.say(user, 'done'))[0].text, /Netflix/, 'no reminder yet');
+  const [reminder] = await runAt(at('10:00', today()));
+  assert.match(reminder.text, /Netflix is due/);
+  await app.talk(user, [
+    ['not yet', 'Netflix stays on your list'], ['paid 60', /^(?![^]*Netflix)/], ['i paid it yesterday', /\*Netflix\*: \*R 199\.00\*[^]*Yesterday[^]*Counts as your Netflix bill/],
+    ['yes paid', 'Netflix is logged as paid already'], ['undo', 'Removed'], ['done', 'Counts as your Netflix bill'], ['undo', 'Removed'], ['paid 209', 'went from R 199.00 to R 209.00'], ['undo', 'Removed'],
+  ]);
+  assert.match((await app.replyTo(user, 'wamid.the-reminder', 'paid already'))[0].text, /Counts as your Netflix bill/, 'also as a reply to it');
+  assert.deepEqual(await paidOut(), [['Netflix', 199]]);
+  assert.equal(app.state.aiRequests.length, 0);
+});
+
+test('"paid" after a reminder of several bills asks which, and after a week it is about none', async () => {
+  await quiet();
+  await bill(tomorrow());
+  await bill({ ...tomorrow(), merchant: 'Gym', amount: 500 });
+  await runAt(at('10:00', today()));
+  const [question] = await app.say(user, 'paid');
+  assert.match(question.text, /Which did you pay\?\n.*Netflix: R 199\.00.*\n.*Gym: R 500\.00.*\nTogether: R 699\.00/);
+  assert.deepEqual(question.buttons.map(b => b.title), ['✅ Netflix', '✅ Gym', '✅ Both']);
+  assert.equal(await app.prisma.receipt.count(), 0);
+  await app.tap(user, question.buttons[1].id);
+  await app.talk(user, [['paid it', 'Counts as your Netflix bill'], ['undo', 'Removed'], ['undo', 'Remove this one?'], ['[Remove]', 'Removed'], ['paid both', '2 saved: R 699.00']]);
+  assert.deepEqual(await paidOut(), [['Netflix', 199], ['Gym', 500]]);
+
+  await app.prisma.receipt.deleteMany();
+  await app.prisma.recurring.updateMany({ data: { ...tomorrow(), lastPaidAt: null } });
+  await app.prisma.notice.updateMany({ data: { sentAt: new Date(Date.now() - 7 * 86_400_000) } });
+  assert.match((await app.say(user, 'paid'))[0].text, /Which bill did you pay\?/);
+  assert.doesNotMatch((await app.say(user, 'done'))[0].text, /Netflix|Gym/);
+  await app.prisma.recurring.deleteMany({ where: { merchant: 'Gym' } });
+  const [one] = await app.say(user, 'paid it');
+  assert.match(one.text, /Do you mean this one\?\n.*Netflix: R 199\.00/);
+  assert.equal(await app.prisma.receipt.count(), 0, 'it only asks');
+});
+
 test('a reminder that waited is dropped once the bill is paid', async () => {
   await quiet();
   await bill();

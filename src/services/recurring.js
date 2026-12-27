@@ -107,7 +107,8 @@ async function clean(user, input, before = {}) {
  * and so are "contract 1" and "contract 2"; "DSTV" and "MultiChoice" are one.
  */
 function billKey(name) {
-  const text = normalizeMerchant(name);
+  // "Electricity bill" and "Gym membership" are paid as "electricity" and "gym".
+  const text = normalizeMerchant(name).replace(/ (?:bill|payment|membership|subscription|debit order)$/, '');
   const known = findMerchant(name, { isName: true });
   return known?.alias === text ? normalizeMerchant(known.name) : text;
 }
@@ -245,7 +246,7 @@ export function matchBill(bills, { type, merchant, note, category, total, curren
   const key = likely.length ? merchantKey(merchant) : '';
   if (!key) return null;
 
-  const isNamed = b => (fromBank ? startsAlike(merchantKey(b.merchant), key) : merchantKey(b.merchant) === key);
+  const isNamed = b => (fromBank ? startsAlike(merchantKey(b.merchant), key) : merchantKey(b.merchant) === key || billKey(b.merchant) === billKey(merchant));
   const apart = b => Math.abs(total - toPay(b));
   const [named] = likely.filter(isNamed).sort((a, b) => isExactly(b) - isExactly(a) || apart(a) - apart(b));
   if (named) return named;
@@ -275,6 +276,9 @@ export function checkOpen(bill, due) {
 
 /** Whether a bill is about this account: a credit card or a loan can be on the list of bills as well. */
 export const isBillFor = (bill, account) => bill.type === 'expense' && normalizeMerchant(bill.merchant) === normalizeMerchant(account.name);
+
+/** The due date to wait for after a payment: one that comes within days of it was paid with it. */
+export const dueAfter = (bill, paidOn, due) => (diffDays(due, paidOn) <= earlyDays(bill) ? shiftDue(bill, due) : due);
 
 /** Which due date a payment is for: the next one, the one before that, or an older one. */
 function periodOf(bill, ymd) {
@@ -335,6 +339,11 @@ function judgePayment(bill, { total, currency, ymd }, isPart) {
   if (period === 'older' && total > 0 && isPlan && last && ymd >= last) period = 'next';
   if (period === 'before') {
     const wasPaid = last && diffDays(shiftDue(bill, due, -1), last) <= earlyDays(bill);
+    // A part of a due date that went by without a payment: that one is open until the parts add up.
+    const isLess = currency === bill.currency && total < bill.amount * ENOUGH && (isPart ?? !isWhole);
+    if (!soFar && !wasPaid && isLess) {
+      return { data: { nextDue: fromYmd(shiftDue(bill, due, -1)), paidSoFar: total }, part: { paid: total, toGo: round2(bill.amount - total) } };
+    }
     if (soFar || isPart || (isPlan && wasPaid)) period = 'next';
     else {
       const data = { lastPaidAt: fromYmd(last > ymd ? last : ymd), ...countDown() };

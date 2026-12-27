@@ -35,6 +35,8 @@ const PAYMENTS = [
   ['far too much: paid, but not the new price', {}, 17000, '2027-01-01', { nextDue: '2027-02-01', amount: 8000, keepsPrice: true }],
   ['little, but all there is to pay', {}, 3000, '2027-01-01', { nextDue: '2027-02-01', amount: 8000, paidSoFar: 0, keepsPrice: true }, { isPart: false }],
   ['most of it, and more to come', {}, 7000, '2027-01-01', { nextDue: '2027-01-01', amount: 8000, paidSoFar: 7000 }, { isPart: true }],
+  ['a part after a due date that nobody logged: that date is open again', { nextDue: day('2027-02-01') }, 4000, '2027-01-08', { nextDue: '2027-01-01', paidSoFar: 4000, lastPaidAt: null, part: { paid: 4000, toGo: 4000 } }],
+  ['a part after a due date that was paid: towards the next one', { nextDue: day('2027-02-01'), lastPaidAt: day('2026-12-28') }, 4000, '2027-01-08', { nextDue: '2027-02-01', paidSoFar: 4000 }, { isPart: true }],
   ['twice in a month', { nextDue: day('2027-02-01'), lastPaidAt: day('2026-12-28') }, 8000, '2027-01-05', { nextDue: '2027-02-01', isExtra: true }],
   ['the month before the first due date', {}, 8000, '2026-12-01', { nextDue: '2027-01-01', isExtra: false, lastPaidAt: '2026-12-01' }],
   ['long before the first due date', {}, 9000, '2026-08-01', { nextDue: '2027-01-01', amount: 8000, lastPaidAt: null }],
@@ -516,4 +518,122 @@ test('a payment for a day ahead waits on the list, unless it was paid already', 
   assert.match(await say('rent 8000 tomorrow'), /\*Rent\* is on your list already/);
   assert.match(await say('salary 25000 tomorrow'), /Expected: tomorrow/);
   assert.match(await say('how much do I still have to pay this month?'), /Money coming in/);
+});
+
+// ── Everyday words about a bill ──────────────────────────────────────────────
+
+const paidOut = async () => (await app.prisma.receipt.findMany({ orderBy: { createdAt: 'asc' } })).map(e => e.total);
+/** A bill that was added after its day of this month: the next one is three weeks away. */
+const lateBill = data => addBill({ nextDue: day(inDays(23)), anchorDay: Number(inDays(23).slice(8)), ...data });
+
+test('a bill that was added after its day is paid in parts without losing or doubling any', async () => {
+  for (const [first, rest] of [['paid half the rent', 'paid the other half of the rent'], ['paid 5000 of the rent', 'paid the rest of the rent'], ['paid 3000 towards the rent', 'paid the rest']]) {
+    await app.prisma.receipt.deleteMany();
+    await app.prisma.recurring.deleteMany();
+    await lateBill();
+    assert.match(await say(first), /of your Rent bill so far, \*R [345],000\.00\* to go/, first);
+    assert.match(await say('bills'), /was due .*, R [345],000\.00 still to pay/);
+    assert.match(await say(rest), /Counts as your Rent bill/, rest);
+    assert.equal((await paidOut()).reduce((n, total) => n + total, 0), 8000, `${first}, ${rest}`);
+    assert.deepEqual((await theBill()).slice(0, 3), [inDays(23), 8000, 0]);
+    assert.match(await say('paid the rest of the rent'), /already logged Rent/);
+  }
+  await say('undo');
+  assert.deepEqual((await theBill()).slice(1, 3), [8000, 3000], 'the second part is taken back');
+  assert.ok((await theBill())[0] < inDays(0), 'and the day that went by is open again');
+  await app.prisma.receipt.deleteMany();
+  await app.prisma.recurring.deleteMany();
+  await lateBill();
+  await app.talk(user, [['coffee 45', 'Coffee'], ['paid half the rent with my card', /Card[^]*to go/], ['undo', 'Removed']]);
+  assert.deepEqual(await theBill(), [inDays(23), 8000, 0, null, null], 'undo of the only part puts the bill back');
+});
+
+test('a bill that is said together with its payment is saved as both, and undo takes back both', async () => {
+  for (const [message, total, anchor] of [
+    ['rent 8500 monthly, paid today', 8500], ['paid rent 8500, its monthly', 8500], ["just paid gym 450, it's monthly", 450],
+    ['paid rent 8500 today, every month on the 1st', 8500, 1], ['rent 8500 monthly on the 1st, paid yesterday', 8500, 1],
+  ]) {
+    assert.match(await say(message), /\*R [\d,]+\.00\*[^]*is now a bill: R [\d,]+\.00 monthly\. Next one: /, message);
+    const [bill] = await bills();
+    const [entry] = await app.prisma.receipt.findMany();
+    assert.deepEqual([entry.total, entry.recurringId, bill.amount, ymd(bill.lastPaidAt), bill.anchorDay], [total, bill.id, total, ymd(entry.date), anchor || Number(ymd(entry.date).slice(8))], message);
+    assert.ok(ymd(bill.nextDue) > inDays(10), `${message}: the next one is not due at once`);
+    assert.match(await say('undo'), /Removed[^]*no longer tracked/);
+    assert.deepEqual([await app.prisma.receipt.count(), (await bills()).length], [0, 0], message);
+  }
+  await say('netflix 199 monthly paid by card');
+  assert.deepEqual([await app.prisma.receipt.count(), (await bills()).length], [0, 1], 'how it is paid does not say that it was');
+  await say('paid netflix 199, its monthly');
+  assert.deepEqual([await paidOut(), (await bills()).length], [[199], 1], 'a bill that is there is paid, and not made again');
+});
+
+test('more, extra and another add to a bill; in full, paid off and settled pay all that is left', async () => {
+  await addBill();
+  await app.talk(user, [
+    ['paid half the rent', '*R 4,000.00* to go'], ['paid 1000 more on the rent', '*R 3,000.00* to go'], ['another 1000 for the rent', '*R 2,000.00* to go'],
+    ['paid 500 extra on the rent', '*R 1,500.00* to go'], ['rent paid in full', /\*R 1,500\.00\*[^]*Counts as your Rent bill/],
+  ]);
+  assert.deepEqual(await paidOut(), [4000, 1000, 1000, 500, 1500]);
+  for (const [words, payments] of [['paid the fridge in full', [6000]], ['paid off the fridge', [6000]], ['settled the fridge', [6000]], ['paid 1500 extra on the fridge', [1500]]]) {
+    await app.prisma.receipt.deleteMany();
+    await app.prisma.recurring.deleteMany();
+    await say('fridge 6000 over 12 months');
+    assert.match(await say(words), payments[0] === 6000 ? /last payment for Fridge/ : /R 4,500\.00 is left to pay, in 9 payments/, words);
+    assert.deepEqual(await paidOut(), payments, words);
+  }
+  assert.match(await say('paid off the fridge'), /\*R 4,500\.00\*[^]*last payment/, 'also on the day of another payment');
+  assert.match(await say('undo'), /Removed/);
+  assert.deepEqual((await bills()).map(b => [b.active, b.remaining, b.planLeft]), [[true, 9, 4500]]);
+  assert.doesNotMatch(await say('settled the couch'), /Counts as|last payment/, 'no bill with that name');
+});
+
+test('a bill is found by its plain name, and a price is changed in other words', async () => {
+  await say('electricity bill 1200 monthly');
+  await say('gym membership 450 monthly');
+  assert.match(await say('electricity cable 90'), /^(?![^]*Counts as)/, 'something else');
+  assert.match(await say('electricity 1350'), /Counts as your Electricity Bill\.[^]*went from R 1,200\.00 to R 1,350\.00/);
+  assert.match(await say('gym 450'), /Counts as your Gym Membership bill/);
+  assert.match(await say('gym is 480 now'), /\*Gym Membership\* is now R 480\.00 monthly \(was R 450\.00\)/);
+  assert.match(await say('electricity 1400 monthly'), /R 1,400\.00 monthly \(was R 1,350\.00 monthly\)/, 'the same bill, and not a second one');
+  assert.deepEqual([(await bills()).length, await paidOut()], [2, [90, 1350, 450]]);
+});
+
+test('payday in everyday words is the salary on the list, or else asks how much', async () => {
+  assert.match(await say('got my salary'), /How much came in\?/);
+  assert.match(await say('24500'), /\*Salary\*: \*R 24,500\.00\*/);
+  assert.match(await say('i got paid 24500 today'), /\*Salary\*: \*R 24,500\.00\*\n💼 Salary/);
+  assert.match(await say('got paid 200 by lerato'), /^(?![^]*Salary)/);
+  await app.prisma.receipt.deleteMany();
+  app.state.aiRequests.length = 0;
+  await say('salary 24000 monthly');
+  await say('freelance 5000 monthly');
+  for (const words of ['got my salary', 'salary is in', 'salary came in', 'got paid', 'i got paid today', 'received my salary']) {
+    assert.match(await say(words), /\*Salary\*: \*R 24,000\.00\*[^]*Counts as your Salary income/, words);
+    assert.match(await say(words), /already logged Salary/, `${words}, once more`);
+    assert.match(await say('undo'), /Removed/);
+  }
+  assert.match(await say('i got paid 24500 today'), /R 24,500\.00[^]*went from R 24,000\.00 to R 24,500\.00/);
+  assert.match(await say('got paid 24500'), /already logged Salary for today\. Is this another one\? Then send \*salary 24500\*/);
+  const [entry] = await app.prisma.receipt.findMany({ include: { recurring: true } });
+  assert.deepEqual([entry.type, entry.total, entry.recurring.merchant], ['income', 24500, 'Salary']);
+  assert.equal(app.state.aiRequests.length, 0);
+});
+
+test('several bills at once, and questions about one, without asking AI', async () => {
+  await addBill();
+  await addBill({ merchant: 'Gym', amount: 450, category: 'health' });
+  await app.talk(user, [
+    ['did i pay rent', /\*Rent\*: R 8,000\.00 monthly\nNothing is logged as paid for it yet\.\nNext due: today/], ['when is gym due?', 'Next due: today'],
+    ['skip rent and gym', /Skipped:\n• Rent\. Next one: .*\n• Gym\. Next one: /], ['undo', /Rent is back[^]*Gym is back/],
+    ['paid all my bills', /Did you pay all of these\? Together: \*R 8,450\.00\*\n🏠 Rent: R 8,000\.00 \(due .*\n.*Gym: R 450\.00/],
+    ['[Yes, all 2]', '2 saved: R 8,450.00'], ['undo', 'Removed 2'], ['paid rent and gym', '2 saved: R 8,450.00'], ['paid rent and gym', 'logged as paid already'],
+  ], { single: true });
+  await app.talk(user, [
+    ['have i paid gym', 'Last paid: today'], ['is the rent paid?', 'Last paid: today'],
+    ['move gym to the 15th', /📅 \*Gym\*: R 450\.00 monthly\nNext due: /], ['change rent to the 28th', '📅 *Rent*: R 8,000.00 monthly'], ['rent is due on the 27th now', '📅 *Rent*'], ['rent is now on the 28th', '📅 *Rent*'], ['cancelled gym', 'Stopped tracking Gym'],
+  ]);
+  assert.deepEqual((await bills()).map(b => [b.merchant, b.active, b.anchorDay]), [['Rent', true, 28], ['Gym', false, 15]]);
+  assert.equal(app.state.aiRequests.length, 0);
+  assert.doesNotMatch(await say('paid rent and the dentist'), /saved|Counts as/, 'one of them is no bill');
+  assert.deepEqual(await paidOut(), [8000, 450]);
 });

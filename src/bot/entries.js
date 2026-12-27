@@ -18,7 +18,7 @@ import { listAccounts, withCards } from '../services/accounts.js';
 import { asListed, claimEntry, dropShares, firstName, lastClaimant, nameKey, splitEntry } from '../services/debts.js';
 import { getHousehold } from '../services/household.js';
 import { divideEntry, joinParts, suggestParts } from '../services/parts.js';
-import { createRecurring, isOnce, listRecurring, rhythm, shiftDue } from '../services/recurring.js';
+import { createRecurring, dueAfter, isOnce, listRecurring, rhythm, shiftDue } from '../services/recurring.js';
 import { applyRuleToPast, deleteRule } from '../services/rules.js';
 import { clearSession, getSession, setSession } from '../services/conversationState.js';
 import { merchantKey, normalizeMerchant } from '../config/merchants.js';
@@ -93,6 +93,12 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
   const billNotes = [];
   const undoBills = [];
   let billButtons;
+  for (const e of bills.filter(b => wasPaidToo(ctx, b))) {
+    // "Rent 8500 monthly, paid today": the payment is saved, and it comes back as a bill.
+    const { recurring: { date, ...repeats }, ...payment } = e;
+    bills.splice(bills.indexOf(e), 1);
+    single.push({ ...payment, date: date || today, ...(!(await knownBill(user, e)) && { repeats }) });
+  }
   for (const e of bills) {
     const known = e.recurring.isPlan ? await knownBill(user, e) : null;
     const { bill, note, buttons } = known ? knownNote(ctx, known, e.amount) : await saveBill(ctx, e);
@@ -113,10 +119,16 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
   }
 
   const batchId = nanoid(12);
-  const { results, alerts } = await createEntries(user, single.map(({ bill, ...input }) => ({ input, bill })), { source, batchId, today });
+  const { results, alerts } = await createEntries(user, single.map(({ bill, isPart, repeats, ...input }) => ({ input, bill, isPart })), { source, batchId, today });
   const saved = results.map(r => r.entry);
   const claimed = saved.flatMap((entry, i) => (single[i].claimFrom && entry.type === 'expense'
     ? [claimNote({ person: single[i].claimFrom, amount: entry.paidBack, left: people?.length ? undefined : round2(entry.homeTotal - entry.paidBack) }, entry, user, { isOneOfMany: saved.length > 1 })] : []));
+  for (const [i, { repeats }] of single.entries()) {
+    if (!repeats) continue;
+    const made = await billFrom(ctx, saved[i], repeats);
+    billNotes.push(made.note);
+    undoBills.push({ id: made.bill.id, before: made.bill.earlier });
+  }
   const notes = [note, claimed.join('\n'), ...results.map(r => billNote(r.bill, today)), ...alerts, ...billNotes];
 
   if (people?.length && saved.length === 1) {
@@ -140,6 +152,11 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
   await Promise.all([ctx.remember([id, ctx.messageId], saved), ctx.done('entries', { batchId, bills: undoBills, messageId: id })]);
   return id;
 }
+
+// "Paid by card" and "paid every month" say how and how often, and not that it was paid.
+const WAS_PAID = /\bpaid\b(?!\s+(?:by|with|via|per|from|using|in|on|out|into|to|back|every|each|monthly|weekly|yearly|annually)\b)/i;
+/** Whether a new bill was said together with a payment of it, on a day that is here already. */
+const wasPaidToo = (ctx, { recurring }) => WAS_PAID.test(ctx.said || '') && !recurring.isPlan && (recurring.remaining ?? null) === null && !(recurring.date > ctx.today);
 
 const billButtonsFor = (bill, { isGuess, isPlan, today }) => [
   // What was not said may also be meant the other way. That is one tap away.
@@ -552,24 +569,30 @@ async function replyRemoved(ctx, removed) {
   await ctx.done('final');
 }
 
-/** Turn an entry into a bill; the entry counts as its latest payment. */
-async function repeatEntry(ctx, entry, recurring) {
+/** Make a bill of an entry, which counts as its latest payment. */
+async function billFrom(ctx, entry, recurring) {
   const paidOn = toYmd(entry.date);
   const anchorDay = recurring.day || Number(paidOn.slice(8));
+  const spec = { frequency: recurring.frequency, interval: recurring.interval || 1, anchorDay };
+  const said = firstDueDate(recurring, ctx.today);
   const bill = await createRecurring(ctx.user, {
     type: entry.type, merchant: billName(entry), amount: Math.abs(entry.total), currency: entry.currency,
-    category: entry.category, paymentMethod: entry.paymentMethod,
-    frequency: recurring.frequency, interval: recurring.interval || 1, remaining: recurring.remaining ?? null,
-    nextDue: recurring.day ? firstDueDate(recurring, ctx.today) : shiftDue({ ...recurring, anchorDay }, paidOn), anchorDay,
+    category: entry.category, paymentMethod: entry.paymentMethod, ...spec, remaining: recurring.remaining ?? null,
+    // The 1st that comes in a few days was paid with this; the next one is a month on.
+    nextDue: said ? dueAfter(spec, paidOn, said) : shiftDue(spec, paidOn),
   });
   await prisma.$transaction([
     prisma.receipt.update({ where: { id: entry.id }, data: { recurringId: bill.id } }),
     prisma.recurring.update({ where: { id: bill.id }, data: { lastPaidAt: entry.date } }),
   ]);
-  await ctx.reply(
-    `🔁 *${bill.merchant}* is now a bill: ${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)}. Next one: ${formatDay(bill.nextDue, { today: ctx.today })}.${ctx.user.reminders && bill.type === 'expense' ? ' I will remind you the day before.' : ''}`,
-    billButtonsFor(bill, {}).slice(1),
-  );
+  const note = `🔁 *${bill.merchant}* is now a bill: ${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)}. Next one: ${formatDay(bill.nextDue, { today: ctx.today })}.${ctx.user.reminders && bill.type === 'expense' ? ' I will remind you the day before.' : ''}`;
+  return { bill, note };
+}
+
+/** Turn an entry into a bill, and say so. */
+async function repeatEntry(ctx, entry, recurring) {
+  const { bill, note } = await billFrom(ctx, entry, recurring);
+  await ctx.reply(note, billButtonsFor(bill, {}).slice(1));
   await ctx.done('bills', { bills: [{ id: bill.id, before: bill.earlier }] });
 }
 

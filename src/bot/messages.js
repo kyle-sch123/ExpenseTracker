@@ -151,7 +151,8 @@ export function dividedCard(entry, parts, { custom = [], today }) {
 export function billNote(bill, today) {
   if (!bill) return null;
   const money = n => formatMoney(n, bill.currency);
-  const name = `${bill.merchant} ${bill.type === 'income' ? 'income' : 'bill'}`;
+  const kind = bill.type === 'income' ? 'income' : 'bill';
+  const name = new RegExp(`\\b${kind}$`, 'i').test(bill.merchant) ? bill.merchant : `${bill.merchant} ${kind}`; // not "your Electricity Bill bill"
   const next = `Next one: ${formatDay(bill.nextDue, { today })}.`;
   if (bill.part) return `🔁 ${money(bill.part.paid)} of your ${name} so far, *${money(bill.part.toGo)}* to go.`;
   if (bill.isExtra) return `🔁 Your ${name} was already logged for this time, so this one is extra. ${next}`;
