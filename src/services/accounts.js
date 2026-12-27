@@ -367,11 +367,15 @@ export const deleteTransfer = inTurn(async (user, id) => {
   return transfer;
 });
 
-/** Money paid back or lent goes through the main account, if there is one. Positive: it came in. */
-export async function moveThroughMain(user, amount, note) {
-  const main = (await ownAccounts(user)).find(a => a.isMain);
-  if (!main || !amount) return null;
-  return addTransfer(user, { [amount > 0 ? 'to' : 'from']: main.id, amount: Math.abs(amount), note });
+/**
+ * Money paid back or lent goes through the main account, if there is one. Positive: it came in.
+ * @param {{ via?: string|null, date?: string }} [how] - via: another account of theirs, such as their cash,
+ *   or null for none that they keep here; date: when it was not today
+ */
+export async function moveThroughMain(user, amount, note, { via, date } = {}) {
+  const account = via === null ? null : (await ownAccounts(user)).find(a => (via ? a.id === via : a.isMain));
+  if (!account || !amount) return null;
+  return addTransfer(user, { [amount > 0 ? 'to' : 'from']: account.id, amount: Math.abs(amount), date, note });
 }
 
 /** What the dashboard sees of an account. */

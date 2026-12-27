@@ -9,7 +9,7 @@ import { latestEntry } from '../services/expenses.js';
 import { changeBill } from './bills.js';
 import { changePlan } from './commands.js';
 import { parseCorrection, parseNamedChange } from './corrections.js';
-import { applyChange, findNamed, notOnSlip, repliedEntries } from './entries.js';
+import { applyChange, findNamed, notOnSlip, notTheirsNote, repliedEntries } from './entries.js';
 import { entryLine } from './messages.js';
 
 const RECENT_DAYS = 14; // for what sounds like a correction, but need not be one
@@ -46,6 +46,8 @@ async function askWhichOne(ctx, named, change, text) {
 /** Say that it is not there. What it would cost is not lost: one tap adds it as a new expense. */
 async function notThere(ctx, { name, date, amount, said }, change) {
   const { user, today } = ctx;
+  const theirs = await notTheirsNote(ctx, { name, date, amount });
+  if (theirs) return ctx.refuse(theirs);
   const what = [name ? `an expense called *${name}*` : `an expense${amount ? ` of *${formatMoney(amount, user.currency)}*` : ''}`, date && `(${relativeDay(date, today, { inline: true })})`].filter(Boolean).join(' ');
   if (change.patch?.total && name) {
     await ctx.refuse(`🤔 I can't find ${what}, so I changed nothing. Is it a new one?`, [

@@ -47,7 +47,7 @@ export async function owedAtHome(user) {
         receipt: { householdId: household.id, type: 'expense', homeTotal: { gt: 0 } }, user: { householdId: household.id },
       },
       include: { receipt: { select: { merchant: true, date: true } }, user: { select: { name: true, phone: true } } },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
     }),
     prisma.notice.findMany({
       where: { userId: { in: household.members.map(m => m.id) }, dedupeKey: { startsWith: `repaid:${user.id}:` }, createdAt: { gte: daysAgo(ASKED_DAYS) } },
@@ -72,18 +72,19 @@ export async function owedAtHome(user) {
  * The housemate is asked, and ticks it off with one tap.
  * @param {string} who - the name of the housemate, or their id
  * @param {number} [amount] - by default all that is still to be paid
- * @param {{ isAnother?: boolean }} [options] - true for "another 200": not the payment we know of
+ * @param {{ isAnother?: boolean, how?: Object }} [options] - isAnother: "another 200", so not the payment we know of;
+ *   how: from which account and when, see moveThroughMain()
  * @returns {Promise<null | { state: string, person: string, about: string[], paid: number, over: number, transfer: Object|null, undo: Object }>}
  *   null when nothing is open. `state` is "asked", "known" when they said the same before, or "ticked" when the
  *   housemate noted it first; `over` is what was paid on top of what was open; `undo` is for takeBackPayment()
  */
-export const repayAtHome = inTurn(async (user, who, amount, { isAnother = false } = {}) => {
+export const repayAtHome = inTurn(async (user, who, amount, { isAnother = false, how } = {}) => {
   const others = ((await getHousehold(user))?.members || []).filter(m => m.id !== user.id && (m.id === who || (m.name && isCalled(m.name, who))));
   if (!others.length) return null;
   const given = amount === undefined || amount === null ? null : round2(Number(amount));
   if (given !== null && !(given > 0)) throw new UserError('Please enter an amount.');
   const open = (await owedAtHome(user)).find(p => others.some(m => m.id === p.userId));
-  const pay = (sum, person) => moveThroughMain(user, -sum, `Paid back ${person}`);
+  const pay = (sum, person) => moveThroughMain(user, -sum, `Paid back ${person}`, how);
 
   const noted = !isAnother && (given || !open) && await take({
     userId: user.id, createdAt: { gte: daysAgo(NOTED_DAYS) }, OR: others.map(m => ({ dedupeKey: { startsWith: `got:${m.id}:${given ? `${given}:` : ''}` } })),
@@ -145,13 +146,14 @@ export const denyPayment = inTurn(async (user, question) => {
 
 /**
  * Settle with someone, as settleDebt() does. Nobody is asked any more about a payment that is noted now.
- * @param {string} [question] - from openQuestions(), when this is the answer to it
+ * @param {{ question?: string, how?: Object }} [options] - question: from openQuestions(), when this is the answer to it;
+ *   how: through which account and when, see moveThroughMain()
  * @returns {Promise<null | Object>} what settleDebt() gives, with `undo` for reopenWith(). Null when that question was answered before, or taken back
  */
-export const settleWith = inTurn(async (user, person, amount, question) => {
+export const settleWith = inTurn(async (user, person, amount, { question, how } = {}) => {
   const answered = question ? [await take({ userId: user.id, dedupeKey: question })] : [];
   if (question && !answered[0]) return null;
-  const result = await settleDebt(user, person, amount);
+  const result = await settleDebt(user, person, amount, how);
   const { housemate, theyPaid, left, undo } = result;
   if (!housemate || !theyPaid) return { ...result, undo: { ...undo, answered } };
 
@@ -176,7 +178,7 @@ export const settleWith = inTurn(async (user, person, amount, question) => {
 export async function confirmPayment(user, question) {
   const [, payer, amount] = question.split(':');
   const open = await openWithUser(user, payer);
-  return open?.amount > 0 ? settleWith(user, open.person, amount, question) : null;
+  return open?.amount > 0 ? settleWith(user, open.person, amount, { question }) : null;
 }
 
 /** Undo settleWith(): it is open again, and so is the question it answered. */

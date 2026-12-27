@@ -492,7 +492,7 @@ export const BILL_COMMANDS = [
   [/^(?:add\s+)?(?:a\s+)?(?:bill|subscription|debit order|recurring)\s*:?\s+(.+)$/i, (ctx, m) => addBill(ctx, m[1])],
   [/^(?:(?:(?:what|which)(?:'?s|\s+is|\s+are|\s+bills?)?\b.*?|how\s+much\b.*?)\b(?:due|(?:(?:still\s+)?(?:have|need)|left)\s+to\s+pay|must\s+(?:i|we)(?:\s+still)?\s+pay|coming\s+up)|upcoming|due)\b(?:\s+(?:is|are|still|this|next|in|the|coming|for|week|month|today|tomorrow|now|soon|\d+|days))*\??$/i, showBills],
   // "I must pay the plumber 850 on friday" is a plan.
-  [/^(?:i|we)\s+(?:still\s+)?(?:must|(?:have|need)\s+to|should)\s+(?:still\s+)?pay\s+(?:for\s+)?(?:the\s+|my\s+)?(.+?)[.!]*$/i, (ctx, m) => newBill(ctx, m[1], { once: true })],
+  [/^(?:(?:i|we)\s+)?(?:still\s+)?(?:must|(?:have|need)\s+to|should)\s+(?:still\s+)?pay\s+(?:for\s+)?(?:the\s+|my\s+)?(.+?)[.!]*$/i, (ctx, m) => newBill(ctx, m[1], { once: true })],
   [/^(?:the\s+|my\s+)?(.+?)\s+(?:(?:is|are|comes|falls)\s+)?due(?:\s+(?:(?:on|by)\s+)?(.+?))?[.!]*$/i, (ctx, m) => stillDue(ctx, m[1], m[2] || '')],
   // "remind me to pay …", "don't forget the …", "reminder: …"
   [/^(?:please\s+|can\s+you\s+|could\s+you\s+)*(?:(?:remind|herinner)\s+(?:me|us|my|ons)|don'?t\s+(?:let\s+me\s+)?forget|remember(?=\s+to\s)|(?:(?:set|add|create|make|new)\s+)?(?:me\s+)?(?:an?\s+|new\s+)?reminder)\b[\s:,-]*(.*?)[.!]*$/i, (ctx, m) => askedToRemind(ctx, m[1])],

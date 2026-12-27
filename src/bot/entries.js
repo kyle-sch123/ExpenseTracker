@@ -15,8 +15,8 @@ import {
 } from '../services/expenses.js';
 import { askWhatToUndo, removedText, restorePatch, reverse } from './undo.js';
 import { listAccounts, withCards } from '../services/accounts.js';
-import { asListed, claimEntry, dropShares, firstName, lastClaimant, nameKey, splitEntry } from '../services/debts.js';
-import { getHousehold } from '../services/household.js';
+import { asListed, claimEntry, dropShares, firstName, lastClaimant, nameKey, shareEntry, sharesOf, splitEntry } from '../services/debts.js';
+import { getHousehold, memberName } from '../services/household.js';
 import { divideEntry, joinParts, suggestParts } from '../services/parts.js';
 import { createRecurring, dueAfter, isOnce, listRecurring, rhythm, shiftDue } from '../services/recurring.js';
 import { applyRuleToPast, deleteRule } from '../services/rules.js';
@@ -81,9 +81,11 @@ async function surpriseNote(user, entry) {
 /**
  * Save what someone typed or said.
  * @param {Object[]} entries - from parseQuickAdd() or Gemini
- * @param {{ source?: string, people?: string[], note?: string }} [options] - `people` to split it with; `note` to say with it
+ * @param {Object} [options]
+ * @param {(entry: Object) => Promise<string>} [options.share] - shares it with somebody once it is saved, and tells how
+ * @param {string} [options.note] - to say with it
  */
-export async function saveEntries(ctx, entries, { source = 'text', people = null, note = null } = {}) {
+export async function saveEntries(ctx, entries, { source = 'text', share = null, note = null } = {}) {
   const { user, today, custom } = ctx;
   if (entries.length > MOST_AT_ONCE) throw new UserError(`That is ${entries.length} at once, and I take up to ${MOST_AT_ONCE} in one message, so I saved nothing yet. Please send it in shorter parts.`);
 
@@ -119,10 +121,10 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
   }
 
   const batchId = nanoid(12);
-  const { results, alerts } = await createEntries(user, single.map(({ bill, isPart, repeats, ...input }) => ({ input, bill, isPart })), { source, batchId, today });
+  const { results, alerts } = await createEntries(user, single.map(({ bill, isPart, repeats, ...input }) => ({ input, bill, isPart })), { source, batchId, today, findDuplicates: 'home' });
   const saved = results.map(r => r.entry);
   const claimed = saved.flatMap((entry, i) => (single[i].claimFrom && entry.type === 'expense'
-    ? [claimNote({ person: single[i].claimFrom, amount: entry.paidBack, left: people?.length ? undefined : round2(entry.homeTotal - entry.paidBack) }, entry, user, { isOneOfMany: saved.length > 1 })] : []));
+    ? [claimNote({ person: single[i].claimFrom, amount: entry.paidBack, left: share ? undefined : round2(entry.homeTotal - entry.paidBack) }, entry, user, { isOneOfMany: saved.length > 1 })] : []));
   for (const [i, { repeats }] of single.entries()) {
     if (!repeats) continue;
     const made = await billFrom(ctx, saved[i], repeats);
@@ -131,9 +133,9 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
   }
   const notes = [note, claimed.join('\n'), ...results.map(r => billNote(r.bill, today)), ...alerts, ...billNotes];
 
-  if (people?.length && saved.length === 1) {
+  if (share && saved.length === 1) {
     // It is saved, whatever is wrong with the split.
-    notes.unshift(await splitNote(ctx, saved[0], people).catch(err => { if (err instanceof UserError) return `⚠️ Not split. ${err.message}`; throw err; }));
+    notes.unshift(await share(saved[0]).catch(err => { if (err instanceof UserError) return `⚠️ Not split. ${err.message}`; throw err; }));
   }
   let card = saved.length === 1 ? entryCard(claimed.length ? { ...saved[0], paidBack: 0 } : saved[0], { user, today, custom }) : batchCard(saved, { user, today, custom });
   if (single[0].parts && saved.length === 1) {
@@ -144,12 +146,15 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
   notes.push(await accountNote(user, saved.flatMap(movesOf), saved.map(e => toYmd(e.date)).sort().at(-1)));
   if (saved.length === 1) notes.push(await surpriseNote(user, saved[0]));
   if (ctx.accounts.length) notes.push(...new Set(single.map(e => FOLLOW[e.unkept])));
+  const [duplicate] = results.map(r => r.duplicate).filter(Boolean);
+  const buttons = duplicate && duplicateButtons(saved[0].id);
+  if (duplicate) notes.unshift(await duplicateNote(ctx, duplicate, { isOneOfMany: saved.length > 1 }));
   const id = saved.length === 1
-    ? await ctx.reply(paragraphs(card, notes), entryButtons(saved[0], { isPart: Boolean(results[0].bill?.part) }))
+    ? await ctx.reply(paragraphs(card, notes), buttons || entryButtons(saved[0], { isPart: Boolean(results[0].bill?.part) }))
     : await ctx.reply(paragraphs(card, notes), [
       { id: `undo:${batchId}`, title: '↩️ Undo all' }, { id: 'cmd:summary', title: '📊 This month' },
     ]);
-  await Promise.all([ctx.remember([id, ctx.messageId], saved), ctx.done('entries', { batchId, bills: undoBills, messageId: id })]);
+  await Promise.all([ctx.remember([id, ctx.messageId], saved), ctx.done('entries', { batchId, bills: undoBills, messageId: id, ...(buttons && saved.length === 1 && { buttons }) })]);
   return id;
 }
 
@@ -246,12 +251,8 @@ export async function replyWithSlip(ctx, result, extraIds = []) {
   let buttons = entryButtons(entry);
   let warning;
   if (duplicate) {
-    warning = `⚠️ *Is this a duplicate?* You already have ${duplicate.entry.merchant} for ${entryAmount(asSlip(duplicate.entry), user)} on ${formatDay(duplicate.entry.date, { today })}.`;
-    buttons = [
-      { id: `dup:del:${entry.id}`, title: '🗑️ Remove this one' },
-      { id: `dup:keep:${entry.id}`, title: 'Keep both' },
-      { id: `edit:${entry.id}`, title: '✏️ Edit' },
-    ];
+    warning = await duplicateNote(ctx, duplicate);
+    buttons = duplicateButtons(entry.id);
   }
   const strays = duplicate ? [] : suggestParts(entry);
   if (strays.length) {
@@ -261,9 +262,22 @@ export async function replyWithSlip(ctx, result, extraIds = []) {
   }
   notes.push(await accountNote(user, movesOf(entry), toYmd(entry.date)), await surpriseNote(user, entry));
   const id = await ctx.reply(paragraphs(card, warning, notes), buttons);
-  await Promise.all([ctx.remember([id, ctx.messageId, ...extraIds], [entry]), ctx.done('entries', { batchId: entry.batchId, messageId: id })]);
+  await Promise.all([ctx.remember([id, ctx.messageId, ...extraIds], [entry]), ctx.done('entries', { batchId: entry.batchId, messageId: id, ...(duplicate && { buttons }) })]);
   return id;
 }
+
+/** "Is this a duplicate?", and who has it already. */
+async function duplicateNote({ user, today }, { entry }, { isOneOfMany = false } = {}) {
+  const what = `${entry.merchant} for ${entryAmount(asSlip(entry), user)}`;
+  if (entry.userId === user.id) return `⚠️ *Is this a duplicate?* You already have ${what} on ${formatDay(entry.date, { today })}.`;
+  const other = (await getHousehold(user))?.members.find(m => m.id === entry.userId);
+  return `⚠️ ${isOneOfMany ? '' : '*Is this a duplicate?* '}${other ? memberName(other) : 'Someone at home'} logged ${what} already.${isOneOfMany ? ' Is it the same one? Send *review* to check.' : ''}`;
+}
+const duplicateButtons = id => [
+  { id: `dup:del:${id}`, title: '🗑️ Remove this one', also: '(?:the )?(?:same|duplicate)(?: one)?|remove(?: it| this)?|delete(?: it| this)?', isYes: true },
+  { id: `dup:keep:${id}`, title: 'Keep both', also: 'keep(?: it| them)?|both|(?:an? )?(?:another|different|new|second)(?: one)?', isNo: true },
+  { id: `edit:${id}`, title: '✏️ Edit' },
+];
 
 /** The file is safe, but the amount has to come from the sender. */
 async function askAboutSlip(ctx, { entry, reason }, extraIds) {
@@ -300,10 +314,28 @@ function owedText(shares, currency) {
   return listOf(shares.map((s, i) => `${s.person} ${i ? '' : 'owes you '}${sum(s)}`));
 }
 
+/** A note for "undo". Shares that were there before come back then, to the cent. */
+const splitDone = (ctx, entry, before) => ctx.done('split', { id: entry.id, ...(before.some(d => !d.isClaim && !d.settledAt) && { before }) });
+const splitText = (ctx, shares) => `🤝 Split: ${owedText(shares, ctx.user.currency)}. Send *owed* to see who owes what.`;
+
+/** Split an expense equally with these people, and say who owes what. */
 export async function splitNote(ctx, entry, people, ways) {
-  const shares = await splitEntry(ctx.user, entry.id, await asListed(ctx.user, people), ways);
-  await ctx.done('split', { id: entry.id });
-  return `🤝 Split: ${owedText(shares, ctx.user.currency)}. Send *owed* to see who owes what.`;
+  const [names, before] = await Promise.all([asListed(ctx.user, people), sharesOf(ctx.user, entry.id)]);
+  const shares = await splitEntry(ctx.user, entry.id, names, ways);
+  await splitDone(ctx, entry, before);
+  return splitText(ctx, shares);
+}
+
+/**
+ * The same, when they said how much each of them pays.
+ * @param {{ person: string, amount: number }[]} said - in their own currency
+ */
+export async function shareNote(ctx, entry, said) {
+  const before = await sharesOf(ctx.user, entry.id);
+  const names = await asListed(ctx.user, said.map(s => s.person));
+  const shares = await shareEntry(ctx.user, entry.id, said.map((s, i) => ({ ...s, person: names[i] || s.person })));
+  await splitDone(ctx, entry, before);
+  return splitText(ctx, shares);
 }
 
 /** @param {{ person: string, amount: number, left?: number }} claim - left: what still counts as spent; not said when it is not known yet */
@@ -405,6 +437,15 @@ export async function repliedEntries(ctx) {
   return refs.length ? refs.map(r => r.receipt) : null;
 }
 
+/** The expense that "Sam owes me half" is about: the one they reply to, or else the one they sent just now. */
+export async function justNow(ctx) {
+  const [replied, ...more] = await repliedEntries(ctx) || [];
+  if (replied) return more.length || replied.type !== 'expense' ? null : replied;
+  if (ctx.replyTo || (ctx.last && !['entries', 'split', 'change'].includes(ctx.last.kind))) return null;
+  const entry = await latestEntry(ctx.user);
+  return entry?.type === 'expense' && Date.now() - entry.createdAt < (ctx.last ? 24 * 60 : 10) * 60_000 ? entry : null;
+}
+
 /**
  * The newest entry with a name, as readName() read it: called that, with those words in it, or in that category.
  * @param {{ days?: number, among?: Object[]|null }} [options] - days: how long ago it was at most; among: the ones to choose from
@@ -440,6 +481,18 @@ export async function findNamed({ user, today, custom }, { name, date, amount },
     }
   }
   return null;
+}
+
+/** When what they mean was logged by someone else at home: says so. Null when it was not. */
+export async function notTheirsNote(ctx, named) {
+  const { user, today } = ctx;
+  if (!user.householdId) return null;
+  const others = await prisma.receipt.findMany({
+    where: { householdId: user.householdId, userId: { not: user.id }, date: { gte: fromYmd(addDays(today, -60)) } }, orderBy: [{ createdAt: 'desc' }, { date: 'desc' }], take: 300,
+  });
+  const { entry, by } = await findNamed(ctx, named, { among: others }) || {};
+  const owner = by && by !== 'category' && (await getHousehold(user))?.members.find(m => m.id === entry.userId);
+  return owner ? `👪 ${memberName(owner)} logged this one, so only they can change or remove it:\n${entryLine(asSlip(entry), user, today, ctx.custom)}` : null;
 }
 
 const goneText = 'That expense is no longer there.';
@@ -804,6 +857,11 @@ export async function handleEntryAction(ctx, id) {
         const said = id.slice(action.length + a.length + 2);
         await clearSession(user.phone);
         await applyChange(ctx, await ownEntry(user, a), parseCorrection(said, { ...ctx, replying: true }), said);
+        return true;
+      }
+      case 'share': { // "share:<entry>:<amount>:<who pays it back>"
+        const entry = await ownEntry(user, a);
+        await ctx.reply(`${entryLine(entry, user, ctx.today, ctx.custom)}\n\n${await shareNote(ctx, entry, [{ person: id.split(':').slice(3).join(':'), amount: Number(b) }])}`);
         return true;
       }
       case 'full': {

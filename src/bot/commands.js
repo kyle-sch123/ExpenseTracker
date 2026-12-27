@@ -38,9 +38,11 @@ import { extractAmount, takePrivate } from './quickAdd.js';
 import { ACCOUNT_COMMANDS, moved, showAccounts } from './accounts.js';
 import { BILL_COMMANDS, stopBill } from './bills.js';
 import { CARD_COMMANDS } from './cards.js';
-import { findNamed, showReview } from './entries.js';
+import { findNamed, notTheirsNote, showReview } from './entries.js';
 import { HELP, HELP_MENU, HELP_TOPIC_MENU, accountLine, clean, entryLine, helpAbout, money, plural } from './messages.js';
-import { FULL_NAME, PEOPLE_COMMANDS } from './people.js';
+import { EVERYONE, FULL_NAME, PARTNER } from './names.js';
+import { PEOPLE_COMMANDS } from './people.js';
+import { SHARING_COMMANDS } from './sharing.js';
 
 const bar = percent => '▓'.repeat(Math.min(10, Math.max(0, Math.round(percent / 10)))) + '░'.repeat(10 - Math.min(10, Math.max(0, Math.round(percent / 10))));
 
@@ -355,6 +357,8 @@ async function deleteByName(ctx, said) {
     const stopped = named.name ? await stopBill(ctx, said) : false;
     if (stopped !== false) return stopped;
     if (named.name.split(' ').length > 4) return false; // a sentence, and no name
+    const theirs = await notTheirsNote(ctx, named);
+    if (theirs) return ctx.reply(theirs);
     const what = named.name ? `an expense or a bill called *${cut(named.name, 60)}*` : `an expense ${named.amount ? `of ${money(ctx, named.amount)}` : 'of that day'}`;
     const answer = `🤔 I can't find ${what}, so nothing was removed. Send *recent* to see the latest ones.`;
     return named.amount ? ctx.refuse(answer) : ctx.reply(answer); // "it was 54" can then be about that amount
@@ -741,9 +745,6 @@ async function join(ctx, code) {
   return ctx.reply(`👪 You joined *${home.name}*. What you log from now on is shared; what you logged before stays yours. Add *private* to keep something to yourself, like *gift 350 private*.\n\n_${WHAT_IS_SHARED}_`);
 }
 
-const PARTNER = /^(?:partner|wife|husband|spouse|girlfriend|boyfriend|fianc[ée]e?|housemate|flatmate|roommate|other half|better half|vrou|man|maat)$/i;
-const EVERYONE = /^(?:everyone|everybody|each of us|we each|each person|all of us|the others?|)$/i;
-
 /**
  * "How much did my partner spend?": what each person in the household spent.
  * @returns {Promise<*>|false} false without a household, or when it names somebody who is not in it
@@ -756,7 +757,7 @@ async function spentBy(ctx, who, when = '') {
   const others = home.members.filter(m => m.id !== ctx.user.id);
   const meant = others.find(m => [memberName(m).toLowerCase(), memberName(m).toLowerCase().split(' ')[0]].includes(name))
     || (others.length === 1 && PARTNER.test(name) ? others[0] : null);
-  if (!meant && !EVERYONE.test(name) && !PARTNER.test(name)) return false;
+  if (!meant && name && !EVERYONE.test(who) && !PARTNER.test(name)) return false;
   const spending = (await loadEntries(ctx.user, { start: period.start, end: period.end, view: 'home' })).filter(e => e.type === 'expense');
   const spent = m => totals(spending.filter(e => e.userId === m.id)).spent;
   return ctx.reply([
@@ -913,6 +914,7 @@ const COMMANDS = [
   ...ACCOUNT_COMMANDS,
 
   ...PEOPLE_COMMANDS,
+  ...SHARING_COMMANDS,
   [/^(?:who(?:m)?\s+do\s+(?:i|we)\s+owe|(?:what|how\s+much)\s+(?:does|do)\s+\S+(?:\s\S+)?\s+owe)\??$/i, ctx => runCommand(ctx, 'owed')],
 
   [/^((?:(?:private|personal|business|work)\s+)?(?:trip|drove|drive|travell?ed)\s*:?\s+.+)$/i, (ctx, m) => trip(ctx, m[1])],

@@ -224,7 +224,7 @@ router.post('/receipts', route(async (req, res) => {
   // Set by the server only.
   const { filePath, fileHash, fileType, rawJson, isUnread, reviewReasons, ...input } = req.body || {};
   if (!input.merchant) throw new UserError('Please enter a shop or description.');
-  const result = await createEntry(req.user, fromForm(input), { source: 'web', today: today(req), findDuplicates: req.query.check === 'true' });
+  const result = await createEntry(req.user, fromForm(input), { source: 'web', today: today(req), findDuplicates: req.query.check === 'true' || 'home' });
   res.status(201);
   return outcome(req, result);
 }));
@@ -382,7 +382,7 @@ router.post('/bills/:id/pay', route(async req => {
   return outcome(req, await createEntry(req.user, {
     type: bill.type, amount: amount ?? toPay(bill), currency: bill.currency, merchant: bill.merchant,
     category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date,
-  }, { source: 'web', today: today(req), bill, ...(isYmd(due) && { due }), ...(typeof isPart === 'boolean' && { isPart }) }));
+  }, { source: 'web', today: today(req), findDuplicates: 'home', bill, ...(isYmd(due) && { due }), ...(typeof isPart === 'boolean' && { isPart }) }));
 }));
 
 // ── Accounts ─────────────────────────────────────────────────────────────────

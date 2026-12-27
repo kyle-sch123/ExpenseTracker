@@ -160,7 +160,7 @@ test('what a housemate noted is there for both of them, and paying it back is no
   assert.match((await app.tap(user, yes))[0].text, /Noted R 300\.00\. Still open with Thandi: R 950\.00/);
   await app.talk(user, [['settle Thandi', 'All settled']]);
   assert.match((await app.tap(user, yes))[0].text, /not open any more/);
-  await app.talk(thandi, [['owed', 'Nobody owes anybody'], ['paid Sam 70', '*Sam*: *R 70.00*']]);
+  await app.talk(thandi, [['owed', 'Nobody owes anybody'], ['paid Sam 70', '🔁 *R 70.00* to Sam. It stays in your household']]);
 
   // For what is open, or for something else.
   await app.talk(user, [['rent 9000 split with Thandi', 'R 4,500.00']]);
@@ -362,7 +362,7 @@ test('who paid their share pays the rest once it turns out to be more', async ()
   await app.talk(user, [
     ['dinner 300 split with Pete and Zanele', 'each owe you *R 100.00*'], ['Pete paid 100', 'All settled'],
     ['change dinner to 300.10', /^((?!Pete).)*$/s], // nobody is asked for three cents
-    ['change dinner to 600', 'Zanele owes you *R 200.00* and Pete *R 100.00* now'], ['total', 'R 200.00'],
+    ['change dinner to 600', 'Pete owes you *R 100.00* and Zanele *R 200.00* now'], ['total', 'R 200.00'],
     ['change dinner to 300', 'Zanele owes you *R 100.00* now'], ['owed', /^((?!Pete).)*$/s], ['total', 'R 100.00'],
     ['Zanele paid', 'All settled'], ['change dinner to 330', 'Pete and Zanele each owe you *R 10.00* now'], ['change dinner to 150'], ['owed', 'Nobody owes anybody'],
   ]);

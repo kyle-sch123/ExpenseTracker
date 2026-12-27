@@ -7,7 +7,7 @@ import { formatMoney } from '../utils/money.js';
 import { toYmd } from '../utils/dates.js';
 import { removeBudget, setBudget } from '../services/budgets.js';
 import { deleteAccount, deleteTransfer, listAccounts, restoreBalance, updateAccount, withCards } from '../services/accounts.js';
-import { claimEntry, deleteDebt, dropShares, restoreShares } from '../services/debts.js';
+import { claimEntry, deleteDebt, dropShares, restoreDebts, restoreShares } from '../services/debts.js';
 import { deleteBatch, deleteEntry, latestEntry, updateEntry } from '../services/expenses.js';
 import { contribute, deleteGoal } from '../services/goals.js';
 import { joinParts } from '../services/parts.js';
@@ -54,6 +54,8 @@ async function dropTransfer(user, id) {
   if (id) await deleteTransfer(user, id).catch(err => { if (err.code !== 'NOT_FOUND') throw err; });
 }
 
+const isGone = err => err instanceof UserError && err.code === 'NOT_FOUND';
+
 // How to reverse each kind of action. Returns the reply.
 const REVERSE = {
   async entries(ctx, { batchId, bills = [] }) {
@@ -69,7 +71,8 @@ const REVERSE = {
     return entryCard(entry, { user, today, custom, title: '↩️ *Changed back*' });
   },
   bills: (ctx, { bills }) => reverseBills(ctx.user, bills),
-  async split(ctx, { id }) {
+  async split(ctx, { id, before }) {
+    if (before) return restoreShares(ctx.user, id, before).then(() => '↩️ It is shared the way it was before.');
     return (await dropShares(ctx.user, id, { isClaim: false })).length ? '↩️ No longer split. Nobody owes you for it.' : null;
   },
   async claim(ctx, { id, before }) {
@@ -106,6 +109,18 @@ const REVERSE = {
     for (const id of transfers) await dropTransfer(ctx.user, id);
     return `↩️ Open again with ${person}. Send *owed* to see the list.`;
   },
+  async 'written-off'(ctx, { person, rows }) {
+    await restoreDebts(ctx.user, rows);
+    return `↩️ Back on the list with ${person}. Send *owed* to see it.`;
+  },
+  /** Everything one message did, the last thing first. */
+  async several(ctx, { list }) {
+    const lines = [];
+    for (const { kind, ...data } of [...list].reverse()) {
+      lines.unshift(await REVERSE[kind](ctx, data).catch(err => { if (isGone(err)) return null; throw err; }));
+    }
+    return lines.filter(Boolean).join('\n') || null;
+  },
   async goal(ctx, { id }) { return `↩️ Removed the goal ${(await deleteGoal(ctx.user, id)).name}.`; },
   async saving(ctx, { id, amount }) {
     const goal = await contribute(ctx.user, id, -amount);
@@ -130,7 +145,7 @@ export async function reverse(ctx, { kind, ...data }, { quiet = false } = {}) {
   try {
     text = await REVERSE[kind]?.(ctx, data);
   } catch (err) {
-    if (!(err instanceof UserError && err.code === 'NOT_FOUND')) throw err;
+    if (!isGone(err)) throw err;
   }
   if (quiet) return Boolean(text);
   await ctx.reply(text || 'That is no longer there.');

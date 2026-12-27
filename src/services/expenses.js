@@ -148,6 +148,27 @@ function findSimilar(user, { input: { fileHash }, total, currency, ymd }) {
   ]);
 }
 
+// Two people often pay the same small amount on one day: a taxi of R 15, or a coffee each.
+const isWorthAsking = ({ total, currency }) => Math.abs(total) >= (currency === 'ZAR' ? 100 : 10);
+
+/** What others at home logged that may be the same purchase, for each of the drafts. One lookup for all of them. */
+async function findAtHome(user, drafts) {
+  const shared = drafts.filter(d => d.type === 'expense' && !d.input.isPrivate && isWorthAsking(d));
+  if (!user.householdId || !shared.length) return () => [];
+  const days = shared.map(d => d.ymd).sort();
+  const theirs = await prisma.receipt.findMany({
+    where: {
+      householdId: user.householdId, userId: { not: user.id }, type: 'expense', slipId: null, total: { in: shared.map(d => d.total) },
+      date: { gte: fromYmd(days[0]), lte: fromYmd(days.at(-1)) },
+    },
+    orderBy: { createdAt: 'desc' },
+    take: 100,
+  });
+  const taken = new Set(); // one of theirs is one of these
+  return draft => (shared.includes(draft) ? theirs.filter(e => e.total === draft.total && e.currency === draft.currency && toYmd(e.date) === draft.ymd && !taken.has(e.id)) : [])
+    .map(e => ({ ...e, take: () => taken.add(e.id) }));
+}
+
 /**
  * The one of those that is the same purchase: at the same shop, or in the same
  * category on the same day for a typed "petrol 500" followed by the slip.
@@ -198,7 +219,7 @@ function readInput(user, input, today) {
  * @param {string}  options.source
  * @param {string}  [options.batchId]
  * @param {string}  [options.today]    - "YYYY-MM-DD" the message was sent
- * @param {boolean} [options.findDuplicates]
+ * @param {boolean|'home'} [options.findDuplicates] - whether the same purchase may be there already; "home": only look at what others at home logged
  * @returns {Promise<{ results: { entry, duplicate, bill }[], alerts: string[] }>}
  */
 export const createEntries = inTurn(async (user, wanted, {
@@ -210,10 +231,11 @@ export const createEntries = inTurn(async (user, wanted, {
 
   // Everything to look up, at the same time: the database may be far away. The bills
   // are read again, because a payment just before this one may have changed them.
-  const [ruleFor, values, similar, bills, accounts, budgets] = await Promise.all([
+  const [ruleFor, values, similar, atHome, bills, accounts, budgets] = await Promise.all([
     findRules(user.id, drafts.filter(d => d.learnedCategory).map(d => d.merchant)),
     Promise.all(drafts.map(d => convert(user, d.total, d.currency, d.ymd))),
-    Promise.all(drafts.map(d => (findDuplicates && d.type === 'expense' ? findSimilar(user, d) : null))),
+    Promise.all(drafts.map(d => (findDuplicates === true && d.type === 'expense' ? findSimilar(user, d) : null))),
+    findDuplicates === 'home' ? findAtHome(user, drafts) : () => [],
     activeBills(user, drafts.map(d => String(d.bill?.id))),
     ownAccounts(user),
     ownBudgets(user),
@@ -237,7 +259,8 @@ export const createEntries = inTurn(async (user, wanted, {
 
     const reviewReasons = [...(input.reviewReasons || [])];
     if (currency !== user.currency && !fxRate) reviewReasons.push('no-rate');
-    const duplicate = similar[i] && pickDuplicate(similar[i], { merchant, category, ymd });
+    const duplicate = pickDuplicate(similar[i] || [null, atHome(drafts[i])], { merchant, category, ymd });
+    duplicate?.entry.take?.();
     if (duplicate) reviewReasons.push('duplicate');
 
     const bill = draft.bill ? bills.find(b => b.id === draft.bill.id) || await ownRecurring(user, draft.bill.id)

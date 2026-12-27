@@ -15,15 +15,18 @@ import { SLIP_TYPES, processSlip } from '../services/slips.js';
 import { checkDailyLimit, isAdmin } from '../services/userService.js';
 import { withMedia } from '../services/whatsapp.js';
 import { runAdminCommand } from './admin.js';
+import { IS_NO, IS_YES } from './answers.js';
 import { runCommand } from './commands.js';
 import { createContext } from './context.js';
 import { isAboutLast } from './corrections.js';
 import { askWhatFor, replyWithSlip, saveEntries, tryCorrection } from './entries.js';
 import { continueFlow, handleAction, offerImport } from './flows.js';
 import { changeByName } from './named.js';
+import { answerQuestionAtHome, askAboutPerson } from './people.js';
 import { findAmount, looksLikeQuestion, looksPrivate, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
 
 const HINT = "🤔 I didn't get that. Tell me what you spent (*coffee 45*), send a slip, or ask *how much on groceries this month?*\n\nSend *help* to see everything.";
+const IS_THANKS = /^(?:ok(?:ay)?|k|sure|👍)\b|^👍/iu; // also said when nothing was asked
 const TOO_LONG = "📜 That's more than I can read in one go. Please send it in shorter parts.";
 const MAX_TEXT = 4000;
 const NUMBER_WORDS = /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|honderd|duisend|vyftig|twintig|tien)\b/i;
@@ -88,6 +91,7 @@ async function handleText(ctx, input, heard) {
   if (answer === true) return;
   if (answer) text = answer; // the last message again, with the amount put right
   ctx.said = text;
+  if ((IS_YES.test(text) || IS_NO.test(text)) && !IS_THANKS.test(text) && await answerQuestionAtHome(ctx, IS_YES.test(text))) return;
   if (!heard && isAdmin(user) && await runAdminCommand(ctx, text)) return;
   // Someone who replies to a message, or says "undo", means an earlier expense.
   if ((ctx.replyTo || isAboutLast(text)) && await tryCorrection(ctx, text)) return;
@@ -100,6 +104,7 @@ async function handleText(ctx, input, heard) {
   if (heard && !entries?.some(e => e.recurring) && await useInterpretation(ctx, heard, 'voice')) return;
   const save = async () => {
     if (entries.length === 1 && !entries[0].merchant) await askWhatFor(ctx, entries[0]);
+    else if (entries.length === 1 && !heard && await askAboutPerson(ctx, text, entries[0])) return;
     // "Coffee -45" is how some write what they spent, and others what they got back.
     else await saveEntries(ctx, entries, { source: heard ? 'voice' : 'text', ...(entries.length === 1 && entries[0].isMinus && { note: '_Did you get this money back? Reply *refund*._' }) });
   };

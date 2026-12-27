@@ -3,7 +3,7 @@
 
 import { matchCategory } from '../config/categories.js';
 import { UserError } from '../utils/errors.js';
-import { formatMoney } from '../utils/money.js';
+import { formatMoney, round2 } from '../utils/money.js';
 import { diffDays, extractDate, formatDay, relativeDay, toYmd } from '../utils/dates.js';
 import { clearSession, setSession, takeSession } from '../services/conversationState.js';
 import { ownEntry } from '../services/expenses.js';
@@ -19,12 +19,13 @@ import { handleAccountAction } from './accounts.js';
 import { handleAdminAction } from './admin.js';
 import { isWhen, moveBill, newBill, payBills, skipOne } from './bills.js';
 import { PAID_CARD, answerCard } from './cards.js';
+import { IS_NO, IS_YES, chosenButton } from './answers.js';
 import { answerTripPurpose, isRoute, leaveNow, ownBudget, runCommand } from './commands.js';
 import { isUndo, parseCorrection, parseNamedChange } from './corrections.js';
-import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, splitNote } from './entries.js';
+import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, shareNote, splitNote } from './entries.js';
 import { changeByName } from './named.js';
 import { plural } from './messages.js';
-import { answerLender, gotBack, notGotBack } from './people.js';
+import { answerLender, gotBack, notGotBack, paidByOther, shareSaid } from './people.js';
 import { reverse, undoLast } from './undo.js';
 import { extractAmount, findAmount, looksLikeQuestion, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
 
@@ -34,7 +35,7 @@ const LEAVES_FLOW = /^(?:\/?(?:help|menu|hi|hello|summary|recent|bills?|budgets?
 const IS_COMMAND = /^(?:(?:please\s+)?remind\s+(?:me|us)|don'?t\s+forget|reminders?|(?:show|export|search|delete)\s+\S|(?:bill|budget|balance|goal)\s+\S.*\d)/i;
 // While a question is open these only close it. ("stop" by itself otherwise stops the summaries.)
 const CLOSES = /^(?:cancel|no|nope|no thanks|never ?mind|nothing|stop|skip|forget it|i (?:don'?t|do not) know|dunno|idk|no idea|not sure|nee|los dit|los maar|ek weet nie)[.!]*$/i;
-const CLOSED = { import: null, wipe: '👍 Nothing was erased.', edit: '👍 OK, I left it as it is.', slip: '👍 OK, I left it as it is.', split: '👍 OK, not split.', claim: '👍 OK, no claim.', lender: '👍 OK, I left it.', which: '👍 OK, I left it as it is.', 'bill-day': '👍 OK, the date stays as it is.', bill: '👍 OK, I left it.', card: '👍 OK, I left it.' };
+const CLOSED = { default: '👍 OK, nothing saved.', import: null, wipe: '👍 Nothing was erased.', edit: '👍 OK, I left it as it is.', slip: '👍 OK, I left it as it is.', split: '👍 OK, not split.', claim: '👍 OK, no claim.', lender: '👍 OK, I left it.', sum: '👍 OK, I left it.', which: '👍 OK, I left it as it is.', 'bill-day': '👍 OK, the date stays as it is.', bill: '👍 OK, I left it.', card: '👍 OK, I left it.' };
 
 /** "60", "R60" or "it was 60": an amount and nothing else. */
 function onlyAmount(ctx, text) {
@@ -126,12 +127,20 @@ const STEPS = {
   edit: (ctx, data, text) => answerEdit(ctx, data, text),
   slip: (ctx, data, text) => answerSlip(ctx, data, text),
 
-  async split(ctx, { id, ways }, text) {
+  /** Who shares the cost, equally or as `sum` that they pay together. */
+  async split(ctx, { id, ways, sum }, text) {
     if (/\d/.test(text) || looksLikeQuestion(text) || parseCorrection(text, ctx) || parseNamedChange(text, ctx)) return false; // names, not a new message
     const split = parseCorrection(`split with ${text.replace(/^with\s+/i, '')}`, ctx);
     if (split?.action !== 'split') return false;
-    await ctx.reply(await splitNote(ctx, await ownEntry(ctx.user, id), split.people, ways));
+    const entry = await ownEntry(ctx.user, id);
+    await ctx.reply(await (sum ? shareNote(ctx, entry, split.people.map(person => ({ person, amount: round2(sum / split.people.length) }))) : splitNote(ctx, entry, split.people, ways)));
     return true;
+  },
+
+  /** "How much did Sam pay?" The amount completes the sentence, and that is read as usual. */
+  async sum(ctx, { before, after }, text) {
+    const isAmount = onlyAmount(ctx, text) || amountAnswer(ctx, text) || (shareSaid(text.toLowerCase()) && !IS_YES.test(text));
+    return Boolean(isAmount) && `${before} ${text.replace(/^(?:(?:it|that)(?:'s|\s+(?:is|was))\s+|(?:about|around|only|just)\s+)+/i, '')} ${after}`.trim();
   },
 
   /** "Who is the loan from?" */
@@ -160,8 +169,8 @@ const STEPS = {
   card: (ctx, data, text) => (looksLikeQuestion(text) ? false : answerCard(ctx, data, text)),
 
   async import(ctx, { rows }, text) {
-    if (/^(?:yes|y|ok|okay|save|import|ja)$/i.test(text)) return finishImport(ctx, rows);
-    if (/^(?:no|n|nee|don't)$/i.test(text)) return finishImport(ctx, null);
+    if (IS_YES.test(text) || /^(?:y|(?:please\s+)?(?:save|import|add|log)(?:\s+(?:it|them|all|these|those|everything))*)$/i.test(text)) return finishImport(ctx, rows);
+    if (IS_NO.test(text) || /^n$/i.test(text)) return finishImport(ctx, null);
     return false;
   },
 
@@ -192,6 +201,16 @@ async function sameWithAmount(ctx, note, text) {
   return `${old.before}${money.amount}${currency && currency !== ctx.user.currency ? ` ${currency}` : ''}${old.after}`;
 }
 
+/** The answer to a question that came with buttons, when it is typed. */
+async function answerTyped(ctx, { kind, buttons, messageId }, text) {
+  if (!buttons || (ctx.replyTo && ctx.replyTo !== messageId)) return false;
+  const button = chosenButton(buttons, text, { isWaiting: kind === 'failed' });
+  if (button) return handleAction(ctx, button.id);
+  if (kind !== 'failed' || !CLOSES.test(text)) return false;
+  await ctx.reply(CLOSED.default);
+  return true;
+}
+
 /**
  * Use a message as the answer to an open question.
  * @returns {Promise<boolean|string>} false when there is none, or it was not an answer.
@@ -207,6 +226,8 @@ export async function continueFlow(ctx, text) {
       await undoLast(ctx, session.data, text);
       return true;
     }
+    const answered = await answerTyped(ctx, session.data, text);
+    if (answered) return true;
     const again = await sameWithAmount(ctx, session.data, text);
     if (again) return again;
     // "Make it private" after a budget is about that budget.
@@ -241,7 +262,7 @@ export async function continueFlow(ctx, text) {
   const open = session.step !== 'how-much' || data.asked; // a lookup is not a question
   const isAnswer = session.step === 'card' && /^nothing$/i.test(text); // is owed on it
   if (open && CLOSED[session.step] !== null && CLOSES.test(text) && !isAnswer) {
-    await ctx.reply(CLOSED[session.step] || '👍 OK, nothing saved.');
+    await ctx.reply(CLOSED[session.step] || CLOSED.default);
     return true;
   }
   return step(ctx, data, text);
@@ -388,6 +409,7 @@ export async function handleAction(ctx, id) {
       }
       case 'acct': await handleAccountAction(ctx, action, value); return true;
       case 'count': await countAnyway(ctx, action, value); return true;
+      case 'paid-by': await paidByOther(ctx, action, value); return true;
       case 'repaid': await gotBack(ctx, id); return true;
       case 'unrepaid': await notGotBack(ctx, id.slice(2)); return true;
       case 'claim': { // the undo button: "drop:<entry>", or "back:<entry>:<amount>:<person>" for the claim it replaced
@@ -403,6 +425,7 @@ export async function handleAction(ctx, id) {
         return true;
       }
       case 'leave': await leaveNow(ctx, action); return true;
+      case 'never-mind': await ctx.reply('👍 OK, I left it as it is.'); return true;
       case 'trip': await deleteTrip(ctx.user, value); await ctx.reply('↩️ Trip removed.'); return true;
       case 'wipe': {
         // Only while the question is open, so an old button cannot erase anything.

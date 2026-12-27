@@ -63,8 +63,8 @@ test('a payment that both write down is one payment, whoever is first', async ()
   await isRight(0, 300);
   assert.deepEqual([await notices(sam), await notices(lerato)], [[], []]);
 
-  // From here on it is something they buy.
-  await app.talk(lerato, [['paid Sam 100', '✅ *Sam*: *R 100.00*']]);
+  // From here on it is money that stays in the house, unless they say what it was for.
+  await app.talk(lerato, [['paid Sam 100', '🔁 *R 100.00* to Sam Smith. It stays in your household, so it does not count as spent', 'R 4,600.00'], ['undo', 'did not move'], ['paid Sam 100 for a haircut', '✅ *Sam*: *R 100.00*']]);
 });
 
 test('paying the same amount twice is two payments', async () => {

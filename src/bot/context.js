@@ -106,10 +106,13 @@ export async function createContext(user, message = {}) {
   // The words are kept too: "it was 3500" sends them again with the new amount (flows.js).
   ctx.done = (kind, data = {}) => setSession(user.phone, 'done', { kind, ...data, ...(ctx.said && { said: cut(ctx.said, 300) }) });
 
-  /** Say why nothing was saved. "It was 50" is about this message then, and not about whatever went well before it. */
+  /**
+   * Say why nothing was saved, or what to choose from first. "It was 50" is about this message then, and not about
+   * whatever went well before it. What is on a button can be typed too, see answers.js.
+   */
   ctx.refuse = async (text, buttons) => {
     ctx.last = null;
-    await Promise.all([ctx.said && ctx.done('failed').catch(() => {}), ctx.reply(text, buttons)]);
+    await Promise.all([(ctx.said || buttons) && ctx.done('failed', buttons && { buttons }).catch(() => {}), ctx.reply(text, buttons)]);
   };
 
   /** Remember which entries a message was about, so a reply to it can change them. */

@@ -411,7 +411,7 @@ const VERBS = /\b(?:sold|ate|had|drank|took|ordered)\b/gi;
  * More than one number left over is `unsure`, with the last one as the reading.
  * @returns {null | { amount, sign, currency, marked, rest, tip?, unsure }}
  */
-function readMoney(input) {
+export function readMoney(input) {
   const text = input.replace(IN_WORDS, (_, n, word) => `${round2(parseNumber(n) * (/^m/i.test(word) ? 1000 : 1))}k`).replace(/(?<=\d)\s?[x×]\s?(?=\d)/gi, ' x ');
   const masked = NAMED_NUMBERS.reduce((s, named) => s.replace(named, m => m.replace(/\d/g, '_')), text);
   const before = t => text.slice(0, t.index);
@@ -563,6 +563,12 @@ function paymentAfterAmount(text) {
     if (m) return { method, rest: squeeze(`${text.slice(0, m.index + m[1].length)}${text.slice(m.index + m[0].length)}`) };
   }
   return { method: null, rest: text };
+}
+
+/** How it was paid, and the text without those words: "lunch 90 by card", "200 cash for sam". */
+export function takePayment(text) {
+  const payment = extractPayment(text);
+  return payment.method ? payment : paymentAfterAmount(payment.rest);
 }
 
 /** The word for a way of paying, by itself: "cash", "card", "eft". */
@@ -904,8 +910,7 @@ function parseSegment(input, context) {
   }
 
   const wordsLeft = squeeze(text).split(' ').length;
-  let payment = extractPayment(squeeze(text));
-  if (!payment.method) payment = paymentAfterAmount(payment.rest);
+  let payment = takePayment(squeeze(text));
   // "bill credit card 2000": then it is what the bill is called.
   if (asBill && !readMoney(payment.rest)?.rest) payment = { method: null, rest: squeeze(text) };
   // If removing the payment words also lost the amount, keep the original text.

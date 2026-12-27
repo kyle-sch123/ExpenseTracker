@@ -244,7 +244,7 @@ test('an amount with a space, and names of one, two or four words', async () => 
     ['I owe Sam R 200', 'You owe Sam *R 200.00*'], ['paid Sam R 50', 'Still open with Sam: R 150.00'], ['paid Sam cash 50', 'Still open with Sam: R 100.00'],
     ['paid Sam another 40', 'Still open with Sam: R 60.00'], ['paid Sam in full', 'All settled with Sam (R 60.00)'],
     ['lent R 200 to Kim', 'Kim owes you *R 200.00*'], ['Kim has paid me R 50', 'Still open with Kim: R 150.00'], ['Kim finally paid me 50 rand', 'Still open with Kim: R 100.00'],
-    ['Kim still owes me 300', 'Kim owes you *R 400.00*'], ['Kim paid me everything', 'All settled with Kim'],
+    ['Kim still owes me 300', 'Kim owes you *R 300.00*, R 200.00 more than before'], ['Kim paid me everything', 'All settled with Kim (R 300.00)'],
     ['borrowed R 200 from Alex', 'You owe Alex *R 200.00*'], ['sent Alex the R 200', 'All settled with Alex'],
   );
   await talk(
@@ -445,10 +445,12 @@ test('a line of the slip, by its name', async () => {
 
 test('undo of a split brings back what it cost', async () => {
   await talk(['pizza 300'], ['split with Sam and Alex'], ['summary', 'Spent: *R 100.00*']);
-  await talk(['split with Alex'], ['undo', 'Nobody owes you for it']);
-  assert.equal(await spent(), 300, 'the pizza is all theirs again');
+  await talk(['split with Alex'], ['undo', 'shared the way it was before'], ['owed', '*Alex* owes you R 100.00', '*Sam* owes you R 100.00']);
+  assert.equal(await spent(), 100);
+  await talk(['taxi 60'], ['split with Sam'], ['undo', 'Nobody owes you for it']);
+  assert.equal(await spent(), 160, 'the taxi is all theirs again');
   await talk(['split 90 lunch with Sam', 'Sam owes you *R 45.00*'], ['undo', 'Removed: 🍽️ *Lunch*']);
-  assert.equal(await spent(), 300);
+  assert.equal(await spent(), 160);
 });
 
 // ── Budgets ──────────────────────────────────────────────────────────────────
