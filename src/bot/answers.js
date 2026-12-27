@@ -2,10 +2,11 @@
 // "my own money". Pure functions.
 
 const POLITE = '(?:please|pls|plz|thanks|thank\\s+you|asb|dankie|sure)';
+const FIRST = '(?:(?:oh|oops|sorry|actually|hmm+|um+|well)[\\s,]+)*';
 const YES = '(?:yes|yep|yeah|yup|yip|ya|ja|yebo|sure|ok(?:ay)?|k|correct|of\\s+course|please\\s+do|go\\s+ahead|do\\s+(?:it|so|that)|i\\s+did|(?:i\\s+)?got\\s+(?:it|that)|(?:it\\s+is|that\\s+is|it\'?s|that\'?s)\\s+(?:right|correct|true)|👍|✅)';
 const NO = "(?:no|nope|nah|nee|not\\s+(?:yet|really|now)|i\\s+(?:did\\s*n'?t|did\\s+not)|do\\s*n'?t|do\\s+not|never\\s?mind|cancel|(?:leave|keep)\\s+(?:it|that|them)|wait|hold\\s+on|👎|❌)";
-export const IS_YES = new RegExp(`^${YES}(?:[\\s,]+(?:${YES}|${POLITE}))*[.!]*$`, 'iu');
-export const IS_NO = new RegExp(`^${NO}(?:[\\s,]+(?:${NO}|${POLITE}))*[.!]*$`, 'iu');
+export const IS_YES = new RegExp(`^${FIRST}${YES}(?:[\\s,]+(?:${YES}|${POLITE}))*[.!]*$`, 'iu');
+export const IS_NO = new RegExp(`^${FIRST}${NO}(?:[\\s,]+(?:${NO}|${POLITE}))*[.!]*$`, 'iu');
 
 // Also said to say that something was read.
 const IS_OK = /^(?:ok(?:ay)?|k|sure|👍)/iu;

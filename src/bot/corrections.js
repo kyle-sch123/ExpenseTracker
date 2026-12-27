@@ -8,21 +8,59 @@
 // "shop 450" and "note book 45" are new expenses.
 
 import { SPAN_OF_TIME, addDays, addMonths, daysInMonth, extractDate, extractPeriod, findDate, makeYmd, monthNumber, readDeadline, toYmd } from '../utils/dates.js';
-import { findMerchant } from '../config/merchants.js';
-import { matchCategory } from '../config/categories.js';
+import { findMerchant, normalizeMerchant } from '../config/merchants.js';
+import { categoryLabel, matchCategory } from '../config/categories.js';
 import { PERSON } from './names.js';
 import { extractAmount, extractFrequency, extractPayment, takeAccount, takePrivate, takePromises } from './quickAdd.js';
 
-const UNDO = /^(?:undo|undo (?:that|last|it)|(?:delete|remove|scrap|cancel|erase) (?:that|this|it|(?:the |my )?last(?: one| expense| entry)?)|delete|remove|verwyder|kanselleer dit)$/i;
+const LAST_ONE = '(?:(?:the |my )?last(?: one| expense| entry| thing)?)';
+const UNDOING = `(?:undo(?: (?:that|it|this|${LAST_ONE}))?|reverse (?:that|it|this|${LAST_ONE})|take (?:that|it|this) back)`;
+const JUST_UNDO = new RegExp(`^(?:please )?${UNDOING}(?: please| pls| asb)?$`, 'i');
+const UNDO = new RegExp(`^(?:please )?(?:${UNDOING}|(?:delete|remove|scrap|scratch|cancel|erase|ignore|forget|disregard) (?:that|this|it|${LAST_ONE})(?: one| expense| entry)?|take (?:that|it|this) (?:off|out|away)|delete|remove|verwyder|kanselleer dit)(?: please| pls| asb)?$`, 'i');
+// "That was a mistake", "logged it twice": something has to go, and it is nearly always the last one.
+const MISTAKE = /^(?:(?:(?:it|that|this)(?:'s|\s+(?:is|was))\s+)?(?:(?:a|my|by|an)\s+)?(?:mistake|accident|error|double|duplicate|wrong\s+one)|(?:i\s+)?(?:logged|sent|added|entered|saved|typed|did)\s+(?:(?:it|that|this)\s+)?(?:twice|double|by\s+(?:mistake|accident)))$/i;
+
+// What people say with a correction: "ag sorry it was 54", "nee dit was 50", "wrong, it was tea".
+const SORRY = "nope|nee|ja|sorry|oops|ag|eish|askies|jammer|wait|oh|actually|hold\\s+on|hang\\s+on|(?:(?:it|that)(?:'s|\\s+is|\\s+was)\\s+)?wrong(?=\\s*[,.]|\\s+(?:it|that)\\s+(?:is|was|should)\\b)";
+// These leave no doubt that it takes the place of something: "I mean 210", "typo: coffee 50", "210 instead".
+const I_MEAN = 'i\\s+mean[t]?|i\\s+(?:wanted|was\\s+trying)\\s+to\\s+(?:say|type)|correction(?!\\s+(?:fluid|tape|pen))|typo|rather|my\\s+(?:bad|mistake|fault)(?!\\s+debts?\\b)';
+const inFront = no => new RegExp(`^(?:(?:${no}|${SORRY}|${I_MEAN})(?![\\p{L}'])[\\s,!.:]*)+(?=\\S)`, 'iu');
+const SOFTENERS = inFront('no(?!\\s+name\\b)');
+// "No claim", "no refund" say something themselves.
+const PLAIN_SOFTENERS = inFront('no(?=\\s*[,.!]|\\s+(?:it|that|the|i|sorry|wait|not|make|should)\\b)');
+const BEHIND = new RegExp(`[\\s,.]+(?:(?:sorry|oops|actually|instead|${I_MEAN})(?![\\p{L}'])[\\s,!.]*)+$`, 'iu');
+const STARRED = /^\*\s*([^*]+)$|^([^*]+?)\s*\*$/; // "*210", for what was typed wrong
+const CORRECTS = /\b(?:no|nope|nee|sorry|oops|ag|askies|jammer|actually|wait|wrong|instead)\b/i;
+const IS_CHANGE = /^(?:no|fix|change|edit|update)\b/i;
+const IS_SURE = new RegExp(`(?:^|[\\s,.])(?:${I_MEAN}|instead)(?![\\p{L}'])`, 'iu');
 // "Actually 55", "change it to 60", "fix 60". Not "edit petrol", which is about an expense with that name.
-const LEAD = /^(?:(?:no|nope|sorry|oops|ag|actually|correction)\b[\s,:]*(?:that|it|last)?\s*(?:to|was|is|should be)?|(?:fix|change|edit)\b[\s,:]*(?:(?:that|it|last)\s+)?(?:(?:to|should be)\b|(?=(?:r\s?|[$€£])?\d)))\s*/i;
-const CORRECTS = /^(?:no|nope|nee|sorry|oops|ag|actually|wait|correction|fix|change|edit)\b/i;
-// "ag sorry it was 54", "nee dit was 50": politeness in front of the correction itself.
-const SOFTENERS = /^(?:(?:no(?!\s+name\b)|nope|nee|ja|sorry|oops|ag|eish|askies|jammer|wait|oh|hold on|hang on)\b[\s,!.]*)+(?=\S)/i;
+const LEAD = /^(?:(?:no|nope|sorry|oops|ag|actually)\b[\s,:]*(?:that|it|last)?\s*(?:to|was|is|should be)?|(?:fix|change|edit|update)\b[\s,:]*(?:(?:that|it|last)\s+)?(?:(?:to|should be)\b|(?=(?:r\s?|[$€£])?\d)))\s*/i;
+
+// "It was 50", "the bill should have been 210".
+const IT_WAS = /^(?:it|that|this|the\s+(?:amount|total|price|cost|date|bill|damage|slip))\s*(?:'s|\s(?:(?:was|is)\s+(?:supposed|meant)\s+to\s+(?:be|say)|was|is|should\s+(?:be|say|have\s+been)|must\s+be|cost|came\s+to))\s+(?:(?:actually|really|only|rather|just)\s+)*(.+)$/i;
+const MAKE_IT = /^(?:was|(?:should|must)\s+(?:be|say|have\s+been)|(?:was\s+)?(?:supposed|meant)\s+to\s+(?:be|say)|ma(?:ke|ak)\s+(?:it|that|dit)|dit\s+was|(?:update|change|correct|fix)\s+(?:(?:it|that)\s+)?to)\s+(?:(?:actually|only|rather|just)\s+)*(.+)$/i;
+// "The bill was 210" can be how a new expense begins.
+const IS_BILL = /^the\s+(?:bill|damage|slip)\b/i;
+
+/**
+ * What they say without "sorry" and the like around it.
+ * @returns {{ plain: string, corrects: 'sure'|'maybe'|null, isSorry: boolean }} corrects: whether these words say that it corrects
+ *   something. isSorry: they do more than ask for attention, as in "wait, lunch 80"
+ */
+export function withoutSorry(text, softeners = SOFTENERS) {
+  const star = text.match(STARRED);
+  const starred = (star?.[1] || star?.[2] || text).trim();
+  const front = starred.replace(softeners, '');
+  const plain = front.replace(BEHIND, '') || front;
+  const around = `${starred.slice(0, starred.length - front.length)} ${front.slice(plain.length)}`;
+  const corrects = star || IS_SURE.test(around) ? 'sure' : CORRECTS.test(around) || IS_CHANGE.test(starred) ? 'maybe' : null;
+  return { plain, corrects, isSorry: Boolean(corrects) && CORRECTS.test(around.replace(/\b(?:wait|ag)\b/gi, '')) };
+}
 const NUMBER = '(?:(?:r|[$€£])\\s?)?(?:\\d{1,3}(?:\\s\\d{3})+(?:[.,]\\d{1,2})?|\\d[\\d.,]*)k?';
 // "was 50 not 45": the first number is right. "45 should be 54", "not 45, 54": the second is.
-const FIRST_IS_RIGHT = new RegExp(`^(?:it\\s+|that\\s+)?(?:was\\s+)?(${NUMBER})\\s*,?\\s+not\\s+${NUMBER}$`, 'i');
-const SECOND_IS_RIGHT = new RegExp(`^(?:${NUMBER}\\s+(?:should\\s+be|should\\s+have\\s+been|must\\s+be)|not\\s+${NUMBER}\\s*,?(?:\\s+but)?|change\\s+${NUMBER}\\s+to)\\s+(${NUMBER})$`, 'i');
+const FIRST_IS_RIGHT = new RegExp(`^(?:it\\s+|that\\s+)?(?:was\\s+)?(${NUMBER})\\s*,?\\s+not\\s+(${NUMBER})$`, 'i');
+const SECOND_IS_RIGHT = new RegExp(`^(?:(${NUMBER})\\s+(?:should\\s+be|should\\s+have\\s+been|must\\s+be)|not\\s+(${NUMBER})\\s*,?(?:\\s+but)?|change\\s+(${NUMBER})\\s+to)\\s+(${NUMBER})$`, 'i');
+const PRICE = new RegExp(`^(?:price|cost)\\s*:?\\s*(${NUMBER})$`, 'i');
 const NAMES = /\s*(?:,|&|\+|\band\b|\ben\b)\s*/i;
 
 // "200 of that was gifts", "move 200 to gifts": part of the last amount belongs elsewhere.
@@ -75,8 +113,10 @@ export function readPlace(text, custom) {
 
 const REFUND = /^(?:it was |that was |that's |it's )?(?:a )?refund(?:ed)?$/i;
 const REFUND_OF = new RegExp(`^(?:it was|that was|that's|it's)\\s+(?:a\\s+)?refund\\s+of\\s+(${NUMBER})$`, 'i');
-const isOnly = (said, text) => said.test(String(text).trim().replace(/[.!]+$/, ''));
+const isOnly = (said, text) => said.test(withoutSorry(tidy(text), PLAIN_SOFTENERS).plain);
 export const isUndo = text => isOnly(UNDO, text);
+/** "Undo" itself, and not "delete that". */
+export const saysUndo = text => isOnly(JUST_UNDO, text);
 /** "Undo", "refund": said by itself this is about the last expense, whatever else the word can mean. */
 export const isAboutLast = text => isUndo(text) || isOnly(REFUND, text);
 
@@ -92,9 +132,13 @@ const cueOf = field => FIELD_CUES.find(([pattern]) => pattern.test(field))[1];
 const WRONG = '(?:wrong|incorrect|not\\s+(?:right|correct))';
 const WRONG_FIELD = new RegExp(`^(?:(?:(?:it|that|this)(?:'s|\\s+(?:is|was))\\s+)?(?:(?:in\\s+)?the\\s+)?(?:wrong|incorrect)\\s+(${FIELD})|(?:the\\s+)?(${FIELD})\\s+(?:is\\s+|was\\s+)?${WRONG}|(?:change|edit|fix|correct|update)\\s+(?:the\\s+|its\\s+)?(${FIELD}))$`, 'i');
 const ALL_WRONG = new RegExp(`^(?:(?:(?:it|that|this)(?:'s|\\s+(?:is|was))\\s+)?${WRONG}|change|edit|fix|(?:change|edit|fix|correct|update)\\s+(?:it|that|this|(?:the\\s+)?last(?:\\s+(?:one|expense|entry))?))$`, 'i');
+// "Wrong shop, Checkers": and what it should be.
+const WRONG_IS = new RegExp(`^(?:the\\s+)?(?:wrong|incorrect)\\s+(${FIELD})\\s*[,.:;-]\\s*(?:(?:it|that)\\s+(?:was|is|should\\s+be)\\s+|should\\s+be\\s+)?(.+)$`, 'i');
 // "It was not groceries", "the amount wasn't 50", "not cash".
 const NOT_SO = /^((?:it|that|this|the\s+(?:amount|total|price|date|shop|category))(?:'s|\s+(?:is|was))\s+)?not\s+(.+)$/i;
 const INSTEAD = /^(.+?)(?:,\s+(?:but\s+)?|\s+but\s+|\s+rather\s+)(?:(?:it|that)(?:'s|\s+(?:is|was))\s+|rather\s+)?(.+)$/i;
+// "Checkers not Spar", "tea, not coffee": the first in place of the second.
+const X_NOT_Y = /^(?:(?:it|that)(?:'s|\s+(?:is|was))\s+)?(\D+?)[\s,]+not\s+(\D+)$/i;
 // Which question belongs to what they deny.
 const DENIED = [['total', 'amount'], ['currency', 'amount'], ['category', 'category'], ['paymentMethod', 'payment'], ['accountId', 'payment'], ['merchant', 'shop'], ['date', 'date']];
 
@@ -181,12 +225,19 @@ export function goalDeadline(input, today) {
  *   | { action: 'repeat', recurring: Object } | { action: 'patch', patch: Object }
  *   | { action: 'divide', amount?: number, item?: string, category?: string, isBusiness?: boolean }
  *   | { action: 'claim', person?: string|null, amount?: number, currency?: string, drop?: boolean }
- *   | { action: 'ask', field: string|null }} ask: what it should be, for one field or, without one, for any
+ *   | { action: 'ask', field: string|null } | { action: 'mistake' }}
+ *   ask: what it should be, for one field or, without one, for any. mistake: something has to go, or to change.
+ *   A patch can come with `was`, the values that must be there now ("Checkers not Spar"), with `onlyNow`, when it is only about
+ *   what was logged a moment ago, and with `isSure` ("I mean tea"). In a patch `thing` is the word that said the category:
+ *   it can be another name as well, see namedAfter() in entries.js.
  */
 export function parseCorrection(input, { today, custom = [], accounts = [], replying = false }) {
-  const text = tidy(input);
-  if (!text || text.length > 200) return null;
+  const whole = tidy(input);
+  if (!whole || whole.length > 200) return null;
+  // "Sorry, split with Sam", while "no claim" is something they say.
+  const { plain: text } = withoutSorry(whole, PLAIN_SOFTENERS);
   if (UNDO.test(text)) return { action: 'undo' };
+  if (MISTAKE.test(text)) return { action: 'mistake' };
 
   const patch = value => ({ action: 'patch', patch: value });
   let m;
@@ -274,11 +325,19 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
   }
 
   // ── "was 50 not 45", "45 should be 54" ─────────────────────────────────────
-  const plain = text.replace(SOFTENERS, '');
+  const { plain, corrects } = withoutSorry(whole);
   const right = plain.match(FIRST_IS_RIGHT) || plain.match(SECOND_IS_RIGHT);
-  if (right) return patch(amountPatch(extractAmount(right[1])));
+  if (right) {
+    const [good, bad] = FIRST_IS_RIGHT.test(plain) ? [right[1], right[2]] : [right[4], right[1] || right[2] || right[3]];
+    return { ...patch(amountPatch(extractAmount(good))), was: { total: extractAmount(bad)?.amount } };
+  }
 
   // ── "wrong amount", "it was not groceries" ─────────────────────────────────
+  const context = { today, custom, accounts };
+  if ((m = plain.match(WRONG_IS))) {
+    const change = parseCorrection(`${cueOf(m[1])}${m[2]}`, { ...context, replying: true });
+    if (change) return change;
+  }
   if ((m = plain.match(WRONG_FIELD))) {
     const field = cueOf(m[1] || m[2] || m[3]).replace(/\W+$/, '');
     return { action: 'ask', field: field === 'tip' ? null : field };
@@ -287,30 +346,63 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
   if ((m = plain.match(NOT_SO))) {
     const [, isAbout, what] = m;
     const instead = what.match(INSTEAD);
-    const change = instead && parseCorrection(`it was ${instead[2]}`, { today, custom, accounts });
+    const change = instead ? inPlaceOf(instead[2], instead[1], context) || parseCorrection(`it was ${instead[2]}`, context) : besideEachOther(what, context);
     if (change) return change;
     if (/^(?:a\s+)?refund(?:ed)?$/i.test(what)) return patch({ refund: false });
     if (WORK.test(what)) return patch({ isBusiness: false });
     if (/^(?:income|money in)$/i.test(what)) return patch({ type: 'expense' });
-    const fields = readFields(what, { today, custom, accounts }) || {};
+    const fields = readFields(what, context) || {};
     const field = DENIED.find(([key]) => key in fields)?.[1];
     // By itself "not today" need not be about an expense.
     return field && (isAbout || replying || !['shop', 'date'].includes(field)) ? { action: 'ask', field } : null;
   }
+  if ((m = plain.match(X_NOT_Y))) {
+    const change = inPlaceOf(m[1], m[2], context);
+    if (change) return change;
+  }
 
   // ── "it was 50", "actually 55 at Spar yesterday" ───────────────────────────
-  const said = plain.match(/^(?:it|that|this|the (?:amount|total|price|date))\s*(?:'s|\s(?:was|is|should be|should have been|should've been|cost))\s+(?:actually |really |only |rather )?(.+)$/i)
-    || plain.match(/^(?:was|should be|make it|make that|dit was|i meant|meant)\s+(?:actually |only |rather )?(.+)$/i);
+  if ((m = plain.match(PRICE))) return { ...patch(amountPatch(extractAmount(m[1]))), onlyNow: true };
+  const said = plain.match(IT_WAS) || plain.match(MAKE_IT);
   // "at Vida", sent after "coffee 45".
-  const where = /^(?:at|from|@)\s+\S+(?:\s+\S+){0,3}$/i.test(text) ? text : null;
+  const where = /^(?:at|from|@)\s+\S+(?:\s+\S+){0,3}$/i.test(plain) ? plain : null;
   const bare = plain.replace(LEAD, '');
-  const lead = CORRECTS.test(text) && bare !== text ? bare : null;
-  const rest = said ? said[1] : (lead || where || (replying ? text : null));
+  const lead = bare !== plain ? bare : corrects ? plain : null;
+  const rest = said ? said[1] : (lead || where || (replying ? plain : null));
   if (!rest) return null;
-  const read = readFields(rest, { today, custom, accounts });
-  // "no sugar 12", "actually lunch 80": a thing and its price is a new expense.
-  const newExpense = !said && !replying && read?.total !== undefined && !/^(?:r\s?)?[\d$€£]|^(?:at|from|on|@)\b/i.test(rest);
-  return read && !newExpense ? patch(read) : null;
+  const read = readFields(rest, context);
+  const isSure = corrects === 'sure';
+  // "I mean takkies", "cofee*": it is called something else.
+  if (!read) return isSure && isNameOnly(rest) ? { ...patch({ merchant: shopName(rest) }), onlyNow: true } : null;
+  // "no sugar 12", "actually lunch 80": a thing and its price can be a new expense, see named.js.
+  const isThingWithPrice = !said && !replying && read.total !== undefined && !/^(?:r\s?)?[\d$€£]|^(?:at|from|on|@)\b/i.test(rest);
+  return isThingWithPrice ? null : { ...patch(read), ...(isSure && { isSure }), ...(IS_BILL.test(plain) && { onlyNow: true }) };
+}
+
+/**
+ * "Checkers not Spar", "tea, not coffee": what to change, and in `was` what must be there now. Null when the two are not of one kind.
+ * @param {{ today: string, custom: Object[], accounts: Object[] }} context
+ */
+function inPlaceOf(right, wrong, context) {
+  const [read, was] = [right, wrong].map(said => readFields(said, context));
+  const isName = fields => Boolean(fields?.merchant || fields?.thing);
+  const isAlike = read && was && (Object.keys(read).some(key => key in was) || (isName(read) && isName(was)));
+  if (isAlike) return { action: 'patch', patch: read, was };
+  // "Takkies, not shoes": then it must be called just that now.
+  const name = shopName(wrong);
+  return !read && isNameOnly(right) && isNameOnly(wrong) ? { action: 'patch', patch: { merchant: shopName(right) }, was: { merchant: name } } : null;
+}
+
+/** "Not Spar Checkers", without anything between the two. */
+function besideEachOther(what, context) {
+  const words = what.split(' ');
+  if (words.length < 2 || words.length > 6 || readFields(what, context)) return null;
+  for (let i = 1; i < words.length; i++) {
+    const [wrong, right] = [words.slice(0, i).join(' '), words.slice(i).join(' ')];
+    const change = readFields(wrong, context) && readFields(right, context) && inPlaceOf(right, wrong, context);
+    if (change) return change;
+  }
+  return null;
 }
 
 // ── By its name: "change coffee to 50" ───────────────────────────────────────
@@ -360,7 +452,7 @@ export function readName(text, today) {
 export function parseNamedChange(input, { today, custom = [] }) {
   const whole = tidy(input);
   if (!whole || whole.length > 200 || /\?$/.test(whole)) return null;
-  const text = whole.replace(SOFTENERS, '').replace(/^(?:(?:please|pls|can you|could you)\s+)+/i, '');
+  const text = withoutSorry(whole).plain.replace(/^(?:(?:please|pls|can you|could you)\s+)+/i, '');
   const about = (what, said, certainty) => {
     const read = readName(what, today);
     const isLast = read && !read.name && !read.date && !read.amount;
@@ -431,8 +523,19 @@ export function parseNamedChange(input, { today, custom = [] }) {
 
 /** What parseCorrection() and parseNamedChange() look at. */
 function tidy(input) {
-  return String(input || '').trim().replace(/[.!]+$/, '').replace(/[’`]/g, "'").replace(/\s+/g, ' ').replace(/\b(is|was|were)n'?t\b/gi, '$1 not');
+  return String(input || '').trim().replace(/[.!]+$/, '').replace(/[’`]/g, "'").replace(/\s+/g, ' ').replace(/\b(is|was|were)n'?t\b/gi, '$1 not')
+    .replace(/\b(that|it)s\b/gi, "$1's").replace(/\bshould(?:'?ve| of)\b/gi, 'should have');
 }
+
+// Words for a kind of thing, or for what it was for: "it was a present" leaves the doll its name.
+const KIND = /^(?:food|meals?|drinks?|cloth(?:es|ing)|electronics?|hardware|appliances?|medical|school|gifts?|presents?|donations?|charity|birthdays?|weddings?|funerals?|holidays?|hobby|fun|household)$/i;
+/** Whether a word names a thing ("juice"), and not only its category ("groceries"). */
+const isThing = (text, category) => !KIND.test(text)
+  && ![category.replace(/-/g, ' '), categoryLabel(category)].some(label => normalizeMerchant(label).replace(/s$/, '') === normalizeMerchant(text).replace(/s$/, ''));
+
+// "I mean takkies": a few words that can be what something is called, and nothing they want done.
+const NO_THING = /^(?:it|that|this|them|these|those|there|here|yes|no|not|nothing|something|the|a|an|i|you|he|she|we|they|show|send|give|tell|stop|help|please|thanks?|ok|okay|wait|never|later|now|and|or|but|to|do|does|did|is|was|were|are|can|could|will|would|should|have|has|had|what|why|when|where|who|how|which|my|your|for|with|without)\b/i;
+const isNameOnly = text => /^[\p{L}\p{M}][\p{L}\p{M}'&.-]*(?: [\p{L}\p{M}'&.-]+){0,2}$/u.test(text) && !NO_THING.test(text) && !/ (?:was|is|were|are|do|does|did|not|to|me|you|it)\b/i.test(text);
 
 export const shopName = text => findMerchant(text, { isName: true })?.name || text.charAt(0).toUpperCase() + text.slice(1);
 const amountPatch = money => ({ total: money.amount, ...(money.currency && { currency: money.currency }) });
@@ -441,7 +544,8 @@ const amountPatch = money => ({ total: money.amount, ...(money.currency && { cur
 function readFields(input, { today, custom, accounts }) {
   const fields = {};
   // "50 rand not dollars", "60 for 2": the last words only explain the number.
-  let text = input.trim().replace(/\s+not\s+(?:in\s+)?\S+$/i, '').replace(/\s+for\s+\d{1,2}(?:\s+(?:people|of\s+us))?$/i, '');
+  let text = input.trim().replace(/\s+not\s+(?:in\s+)?\S+$/i, '').replace(/\s+for\s+\d{1,2}(?:\s+(?:people|of\s+us))?$/i, '')
+    .replace(/\s+(?:(?:incl(?:uding|\.)?|with)\s+(?:the\s+|a\s+)?tip|(?:in\s+)?total|altogether|all\s+together|in\s+all)$/i, '');
 
   const { date, rest } = extractDate(text, today);
   if (date) { fields.date = date; text = rest; }
@@ -452,13 +556,15 @@ function readFields(input, { today, custom, accounts }) {
   const money = extractAmount(text);
   if (money) { Object.assign(fields, amountPatch(money)); text = money.rest; }
 
-  text = text.replace(/^(?:for|on|in|and|not \S+)\s+|\s+(?:for|on|and)$/gi, '').trim();
+  const isFor = /^(?:for|on|in|as)\s/i.test(text); // "it was for lunch" says what for, and "it was lunch" what
+  text = text.replace(/^(?:for|on|in|as|and|not \S+)\s+|\s+(?:for|on|and)$/gi, '').trim();
   const place = text.match(/^(?:at|from|@)\s+(?:the\s+)?(.+)$/i);
   if (place) { fields.merchant = shopName(place[1]); text = ''; }
   if (text) {
-    const category = matchCategory(text.replace(/^an?\s+/i, ''), custom, { exact: true });
+    const thing = text.replace(/^(?:an?|some)\s+/i, '');
+    const category = matchCategory(thing, custom, { exact: true });
     const merchant = findMerchant(text, { isName: true });
-    if (category) fields.category = category;
+    if (category) Object.assign(fields, { category, ...(!isFor && isThing(thing, category) && { thing }) });
     else if (merchant && merchant.alias.length >= text.length - 3) fields.merchant = merchant.name;
     else if (/^(?:in )?(?:us )?dollars?$|^usd$/i.test(text)) fields.currency = 'USD';
     else if (/^(?:in )?euros?$|^eur$/i.test(text)) fields.currency = 'EUR';

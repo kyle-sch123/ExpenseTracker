@@ -172,7 +172,7 @@ async function paid(ctx, text) {
   const payment = { currency: said?.currency, date: date || ctx.today, source };
   if (THAT_ONE.test(name) || ALL_OF_THEM.test(name)) {
     if (share) return false; // half of what?
-    if (!isRest) return (await paidReminded(ctx, { ...payment, amount: said?.amount, isAll: ALL_OF_THEM.test(name) })) ?? (said ? false : whichBill(ctx));
+    if (!isRest) return (await paidReminded(ctx, { ...payment, amount: said?.amount, isAll: ALL_OF_THEM.test(name), isBoth: /\bboth\b/i.test(name) })) ?? (said ? false : whichBill(ctx));
     const [begun, ...others] = (await listRecurring(ctx.user)).filter(b => b.paidSoFar > 0);
     return begun && !others.length ? payBills(ctx, [begun], { ...payment, amount: said?.amount }) : false;
   }
@@ -201,11 +201,11 @@ async function paid(ctx, text) {
 
 /**
  * "Paid", "done", "paid it yesterday": about the reminder that went out last.
- * @param {{ isLoose?: boolean, isAll?: boolean }} said - isLoose: words that can be about anything, such as "done";
- *   isAll: "paid both"
+ * @param {{ isLoose?: boolean, isAll?: boolean, isBoth?: boolean }} said - isLoose: words that can be about anything, such as "done";
+ *   isAll: "paid those"; isBoth: "paid both", which is only for two
  * @returns {Promise<true|null>} null when no reminder is waiting for an answer
  */
-async function paidReminded(ctx, { amount, isLoose = false, isAll = false, ...payment } = {}) {
+async function paidReminded(ctx, { amount, isLoose = false, isAll = false, isBoth = false, ...payment } = {}) {
   const { due, paid: logged } = await reminded(ctx.user, ctx.today);
   if (due.length === 1) {
     const [{ bill }] = due;
@@ -219,17 +219,25 @@ async function paidReminded(ctx, { amount, isLoose = false, isAll = false, ...pa
     await ctx.reply(`👍 ${logged.map(b => b.merchant).join(' and ')} ${logged.length > 1 ? 'are' : 'is'} logged as paid already.`, [{ id: 'cmd:bills', title: 'Show bills' }]);
     return true;
   }
-  if (isAll) {
+  if (isAll && (!isBoth || due.length === 2)) {
     await payBills(ctx, due.map(d => d.bill), payment);
     return true;
   }
+  await askWhichPaid(ctx, due);
+  return true;
+}
+
+/** The name of a bill, typed instead of tapped. */
+const byName = bills => bills.slice(0, 20).map(({ merchant }) => ({ id: `say:paid ${merchant.toLowerCase()}`, title: merchant, also: `(?:the |my )?${merchant.toLowerCase().replace(/[^\p{L}\d\s]/gu, '.')}(?: bill)?` }));
+
+/** Several are due: which of them? */
+function askWhichPaid(ctx, due) {
   const titles = due.map(d => cut(`✅ ${d.bill.merchant}`, 20));
-  const all = { id: `bills:paid:${due.map(d => d.bill.id.slice(-8)).join(',')}`, title: due.length === 2 ? '✅ Both' : `✅ All ${due.length}`, also: '(?:both|all)(?: of (?:them|it))?|everything' };
+  const all = { id: `bills:paid:${due.map(d => d.bill.id.slice(-8)).join(',')}`, title: due.length === 2 ? '✅ Both' : `✅ All ${due.length}`, also: `(?:${due.length === 2 ? 'both|' : ''}all)(?: of (?:them|it))?|everything` };
   const each = due.length === 2 && new Set(titles).size === 2 ? due.map((d, i) => ({ id: `bill:paid:${d.bill.id}`, title: titles[i] })) : [{ id: 'cmd:bills', title: 'Show bills' }];
   const total = formatMoney(round2(due.reduce((n, d) => n + d.amount, 0)), due[0].bill.currency);
   const sameMoney = due.every(d => d.bill.currency === due[0].bill.currency);
-  await ctx.ask(`Which did you pay?\n${due.map(d => billLine(d, ctx.today)).join('\n')}${sameMoney ? `\nTogether: ${total}` : ''}\n\n_Or send it like *paid ${due[0].bill.merchant.toLowerCase()}*._`, [...each, all]);
-  return true;
+  return ctx.ask(`Which did you pay?\n${due.map(d => billLine(d, ctx.today)).join('\n')}${sameMoney ? `\nTogether: ${total}` : ''}\n\n_Or send it like *paid ${due[0].bill.merchant.toLowerCase()}*._`, [...each, all], { typed: byName(due.map(d => d.bill)) });
 }
 
 /** "Paid", and no reminder that it can be about. False for someone without bills. */
@@ -237,15 +245,22 @@ async function whichBill(ctx) {
   const bills = (await listRecurring(ctx.user)).filter(b => b.type === 'expense');
   if (!bills.length) return false;
   // The only one that is late or due now is likely the one, so that is one tap.
-  const [now, ...others] = dueBetween(bills, ctx.today, addDays(ctx.today, 2));
-  if (now && !others.length) return ctx.ask(`Do you mean this one?\n${billLine(now, ctx.today)}`, [{ id: `bill:paid:${now.bill.id}`, title: '✅ Paid', isYes: true }, { id: 'cmd:bills', title: 'Show bills' }]);
-  return ctx.reply(`Which bill did you pay? Send it like *paid ${bills[0].merchant.toLowerCase()}*.`, [{ id: 'cmd:bills', title: 'Show bills' }]);
+  const due = dueNow(ctx, bills);
+  if (due.length > 1 && due.length <= MOST_IN_BUTTON) return askWhichPaid(ctx, due);
+  const typed = byName(bills);
+  if (due.length === 1) return ctx.ask(`Do you mean this one?\n${billLine(due[0], ctx.today)}`, [{ id: `bill:paid:${due[0].bill.id}`, title: '✅ Paid', isYes: true }, { id: 'cmd:bills', title: 'Show bills' }], { typed });
+  return ctx.ask(`Which bill did you pay? Send its name, like *${bills[0].merchant.toLowerCase()}*.`, [{ id: 'cmd:bills', title: 'Show bills' }], { typed });
 }
 
-/** "Not yet", after a reminder: nothing changes, and they hear how to say it later. */
+/** What they have to pay about now, or had to already. Each bill once. */
+const dueNow = (ctx, bills) => dueBetween(bills.filter(b => b.type === 'expense'), ctx.today, addDays(ctx.today, 2))
+  .filter((d, i, list) => list.findIndex(o => o.bill.id === d.bill.id) === i);
+
+/** "Not yet", about a bill: nothing changes, and they hear how to say it later. */
 async function notYet(ctx) {
-  const { due } = await reminded(ctx.user, ctx.today);
-  if (!due.length) return false;
+  const { due: told } = await reminded(ctx.user, ctx.today);
+  const due = told.length ? told : dueNow(ctx, await listRecurring(ctx.user));
+  if (!due.length) return ctx.last?.kind === 'asked' ? ctx.reply('👍 OK, I left it as it is.') : false;
   const names = due.map(d => d.bill.merchant);
   return ctx.reply(`👍 OK, ${names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)} stay` : `${names[0]} stays`} on your list. Send *paid ${names[0].toLowerCase()}* when it is done.`);
 }

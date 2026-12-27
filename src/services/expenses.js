@@ -395,7 +395,8 @@ function changePayment(bills, before, data) {
   return { id: known.id, record: plan.record, bill: plan.bill, updates: [update(known, { ...undone, ...plan.data })] };
 }
 
-const categoryOfShop = async (userId, merchant) => (await findRule(userId, merchant))?.category || guessCategory(userId, merchant);
+/** What a shop or a thing is filed under, as they taught it or as it is known. */
+export const categoryOfShop = async (userId, merchant) => (await findRule(userId, merchant))?.category || guessCategory(userId, merchant);
 
 /**
  * Change an entry. Only the fields present in `patch` are touched. A new

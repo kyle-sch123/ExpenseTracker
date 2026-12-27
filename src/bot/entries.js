@@ -11,9 +11,9 @@ import {
   EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryEmoji, categoryLabel, matchCategory,
 } from '../config/categories.js';
 import {
-  createEntries, deleteBatch, deleteEntry, latestEntry, ownEntry, payInFull, resolveReview, updateEntry,
+  categoryOfShop, createEntries, deleteBatch, deleteEntry, latestEntry, ownEntry, payInFull, resolveReview, updateEntry,
 } from '../services/expenses.js';
-import { askWhatToUndo, replyBack, replyRemoved, restorePatch, reverse } from './undo.js';
+import { askToDelete, askWhatToUndo, cancel, replyBack, replyRemoved, restorePatch, reverse } from './undo.js';
 import { listAccounts, withCards } from '../services/accounts.js';
 import { asListed, claimEntry, dropShares, firstName, lastClaimant, nameKey, shareEntry, sharesOf, splitEntry } from '../services/debts.js';
 import { getHousehold, memberName } from '../services/household.js';
@@ -21,7 +21,7 @@ import { divideEntry, joinParts, suggestParts } from '../services/parts.js';
 import { createRecurring, dueAfter, isOnce, listRecurring, rhythm, shiftDue } from '../services/recurring.js';
 import { applyRuleToPast, deleteRule } from '../services/rules.js';
 import { clearSession, getSession, setSession } from '../services/conversationState.js';
-import { merchantKey, normalizeMerchant } from '../config/merchants.js';
+import { findMerchant, merchantKey, normalizeMerchant } from '../config/merchants.js';
 import { inOwnMoney } from './amounts.js';
 import { isUndo, parseCorrection, readPlace, readPromises, shopName } from './corrections.js';
 import { firstDueDate, extractAmount, parseQuickAdd } from './quickAdd.js';
@@ -297,9 +297,23 @@ export async function answerSlip(ctx, { id }, text) {
   if (change?.action === 'patch') { await applyPatch(ctx, id, change.patch); return true; }
   const parsed = parseQuickAdd(text, ctx);
   if (parsed?.length !== 1) return false;
-  const [{ amount, currency, merchant, category, paymentMethod, accountId, note, tags, date }] = parsed;
-  const known = { currency, merchant, category, paymentMethod, accountId, note, addTags: tags.length ? tags : null, date: date === ctx.today ? null : date };
-  await applyPatch(ctx, id, { total: amount, ...Object.fromEntries(Object.entries(known).filter(([, value]) => value)) }, { learn: false });
+  await applyPatch(ctx, id, asPatch(ctx, parsed[0]), { learn: false });
+  return true;
+}
+
+/** A typed expense, as a change to one that is there: only what it says. */
+function asPatch(ctx, { amount, currency, merchant, category, paymentMethod, accountId, note, tags, date, tip, isBusiness, isPrivate }) {
+  const known = { currency, merchant, category, paymentMethod, accountId, note, tip, isBusiness, isPrivate, addTags: tags.length ? tags : null, date: date === ctx.today ? null : date };
+  return { total: amount, ...Object.fromEntries(Object.entries(known).filter(([, value]) => value)) };
+}
+
+/** "Coffee 50*" after "tea 45": the new words take the place of what was there. A shop that was named stays, when it sells that. */
+export async function replaceWith(ctx, entry, said) {
+  const { category, ...patch } = asPatch(ctx, said);
+  const isSameShop = findMerchant(entry.merchant, { isName: true }) && !findMerchant(said.merchant, { isName: true }) && [null, entry.category].includes(said.category);
+  if (isSameShop) delete patch.merchant;
+  else if (merchantKey(said.merchant) !== merchantKey(entry.merchant)) patch.category = category || await categoryOfShop(ctx.user.id, said.merchant) || 'other';
+  await applyPatch(ctx, entry.id, withRefund(entry, patch), { learn: false });
   return true;
 }
 
@@ -494,6 +508,7 @@ export async function notTheirsNote(ctx, named) {
   return owner ? `👪 ${memberName(owner)} logged this one, so only they can change or remove it:\n${entryLine(asSlip(entry), user, today, ctx.custom)}` : null;
 }
 
+const RECENT_MS = 3 * 86_400_000; // for "50 not 45", which can be a few messages back
 const goneText = 'That expense is no longer there.';
 const unknownMessage = "I can't tell which expense that message was about. Send *recent* to see the latest ones, or change it on your dashboard.";
 
@@ -519,7 +534,14 @@ export async function tryCorrection(ctx, text) {
     else await askWhatToUndo(ctx);
     return true;
   }
-  const entry = replied ? replied[0] : (ctx.replyTo ? null : await latestEntry(user));
+  if (change.action === 'mistake' && !ctx.replyTo) {
+    // An expense can also need a change. Whatever else was done goes.
+    await (ABOUT_EXPENSE.has(ctx.last?.kind) ? askWhatToUndo(ctx) : cancel(ctx));
+    return true;
+  }
+  const entry = replied ? replied[0] : ctx.replyTo ? null : await entryFor(ctx, change);
+  if (entry && change.was && !hasBeen(entry, change.was) && isCalled(change.was)) return false;
+  if (!entry && (change.onlyNow || change.was) && !ctx.replyTo) return false;
   if (!entry && change.action !== 'unknown-category') {
     await ctx.reply(ctx.replyTo ? unknownMessage : 'There is no recent expense to change. Reply to one of my messages to pick an older one.');
     return true;
@@ -535,6 +557,10 @@ export async function tryCorrection(ctx, text) {
  */
 export async function applyChange(ctx, entry, change, text) {
   const { user, today, custom } = ctx;
+  if (change.action === 'mistake') {
+    await askToDelete(ctx, entry, 'Remove');
+    return true;
+  }
   if (change.action === 'unknown-category') {
     await ctx.reply(`I don't have a category called "${change.name}". Send *categories* to see them, or *add category ${change.name}* to make it.`);
     return true;
@@ -568,10 +594,41 @@ export async function applyChange(ctx, entry, change, text) {
     return true;
   }
 
-  const patch = withRefund(entry, change.patch);
+  const { thing, ...said } = change.patch;
+  const isRenamed = namedAfter(entry, thing, change, custom);
+  const patch = withRefund(entry, { ...said, ...(isRenamed && { merchant: shopName(thing) }) });
   if (patch.warrantyUntil || patch.returnBy) Object.assign(patch, readPromises(text, today, toYmd(entry.date))); // from the day it was bought
-  await applyPatch(ctx, entry.id, patch);
+  await applyPatch(ctx, entry.id, patch, isRenamed ? { learn: false } : {});
   return true;
+}
+
+const MEAL = /^(?:lunch|dinner|supper|breakfast|brunch|snacks?|take\s?aways?|middagete|aandete|ontbyt)$/i;
+/**
+ * "It was juice" after "milk 35" changes the name, and not only the category. A shop keeps its name, and so does
+ * "Pizza" when it was lunch. "I mean juice" leaves no doubt.
+ */
+function namedAfter({ merchant }, thing, { isSure }, custom) {
+  if (!thing || findMerchant(merchant, { isName: true })) return false;
+  const wasThing = matchCategory(merchant, custom, { exact: true }) || (!/\s/.test(merchant) && matchCategory(merchant, custom)); // also "Cofee"
+  return Boolean(isSure || (wasThing && (MEAL.test(merchant) || !MEAL.test(thing))));
+}
+
+const ABOUT_EXPENSE = new Set(['entries', 'split', 'change', 'back']);
+const isCalled = was => Boolean(was.merchant || was.thing);
+/** Whether an entry has these values: from "checkers not spar" that it is Spar now. */
+const hasBeen = (entry, { thing, category, merchant = thing, total, date, ...others }) => (!merchant || merchantKey(entry.merchant) === merchantKey(merchant))
+  && (Boolean(merchant) || !category || entry.category === category) && (!total || Math.abs(entry.total) === total) && (!date || toYmd(entry.date) === date)
+  && Object.entries(others).every(([key, value]) => entry[key] === value);
+
+/** Which entry a correction is about, when they reply to none. */
+async function entryFor(ctx, { onlyNow, was }) {
+  if (onlyNow) return justNow(ctx);
+  const latest = await latestEntry(ctx.user);
+  if (!was || !latest || hasBeen(latest, was)) return latest;
+  const recent = await prisma.receipt.findMany({
+    where: { userId: ctx.user.id, source: { notIn: ['import', 'recurring'] }, createdAt: { gte: new Date(Date.now() - RECENT_MS) } }, orderBy: { createdAt: 'desc' }, take: 50,
+  });
+  return recent.find(entry => hasBeen(entry, was)) || (isCalled(was) ? null : latest); // how it was paid is often not there
 }
 
 const placeName = ({ category, isBusiness }) => (isBusiness ? 'for work' : categoryLabel(category).toLowerCase());
@@ -860,6 +917,11 @@ export async function handleEntryAction(ctx, id) {
         await clearSession(user.phone);
         await applyChange(ctx, await ownEntry(user, a), parseCorrection(said, { ...ctx, replying: true }), said);
         return true;
+      }
+      case 'is': { // "is:<entry>:coffee 50": these words in its place
+        const [said] = parseQuickAdd(id.slice(action.length + a.length + 2), ctx) || [];
+        await clearSession(user.phone);
+        return Boolean(said) && replaceWith(ctx, await ownEntry(user, a), said);
       }
       case 'share': { // "share:<entry>:<amount>:<who pays it back>"
         const entry = await ownEntry(user, a);

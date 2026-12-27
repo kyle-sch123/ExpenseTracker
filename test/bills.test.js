@@ -637,3 +637,23 @@ test('several bills at once, and questions about one, without asking AI', async 
   assert.doesNotMatch(await say('paid rent and the dentist'), /saved|Counts as/, 'one of them is no bill');
   assert.deepEqual(await paidOut(), [8000, 450]);
 });
+
+test('"paid" asks which bill, and its name is an answer', async () => {
+  const user = await app.user();
+  const talk = (...lines) => app.talk(user, lines);
+  const paid = async () => (await app.prisma.receipt.findMany({ orderBy: { createdAt: 'asc' } })).map(e => e.merchant);
+  await talk(['bill rent 8500 monthly'], ['bill dstv 929 monthly'], ['bill gym 450 monthly'], ['bill netflix 199 monthly']);
+  await app.prisma.recurring.updateMany({ where: { merchant: { in: ['Gym', 'Netflix'] } }, data: { nextDue: new Date(Date.now() + 9 * 86_400_000) } });
+  // Two are due today.
+  await talk(['paid', 'Which did you pay?', 'Rent: R 8,500.00', 'DStv: R 929.00', /^(?![^]*Gym)/], ['not yet', '👍 OK, Rent and DStv stay on your list.'], ['paid'], ['dstv', '*DStv*: *R 929.00*', 'Counts as your DStv bill']);
+  await talk(['paid', 'Do you mean this one?', 'Rent'], ['yes', '*Rent*: *R 8,500.00*', 'Counts as your Rent bill'], ['undo']);
+  await talk(['paid', 'Do you mean this one?'], ['not yet', '👍 OK, Rent stays on your list.'], ['paid', '*Rent*: *R 8,500.00*', 'Counts as your Rent bill']);
+  // Nothing is due now, but it may be paid early.
+  await talk(['paid', 'Which bill did you pay?'], ['not yet', '👍 OK'], ['paid'], ['the gym', '*Gym*: *R 450.00*', 'Counts as your Gym bill'], ['not yet', "I didn't get that"]);
+  assert.deepEqual(await paid(), ['DStv', 'Rent', 'Gym']);
+});
+
+test('"both" is about two bills, and not about three', async () => {
+  const user = await app.user();
+  await app.talk(user, [['bill rent 8500 monthly'], ['bill dstv 929 monthly'], ['bill gym 450 monthly'], ['paid', 'Which did you pay?'], ['both', /^(?![^]*saved)/], ['paid'], ['all of them', '3 saved: R 9,879.00']]);
+});

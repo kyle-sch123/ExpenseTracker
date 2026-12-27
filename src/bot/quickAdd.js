@@ -105,7 +105,7 @@ const NOT_SPENDING = [
   /\bi wish\b|\bwish i\b/i,
   /\b(?:lend|borrow|give|send|pay) me\b|^i need\b|^(?:please\s+)?(?:lend|send)\b/i, // requests
   /^(?:i\s+)?(?:want|plan|hope|would like|will|must|should|have|need|intend|am going|am planning|am trying)\s+to\b/i, // plans
-  /^(?:remind me|don'?t forget|remember to)\b/i,
+  /^(?:remind me|don'?t forget|remember to)\b|\bforgot(?:ten)?\s+to\b/i,
   /^(?:save|saved|saving|budget|goal|limit)\b/i,
   /\b(?:lent|loaned|borrowed|owes?)\b/i, // loans have their own commands
   SECRET,
@@ -991,7 +991,7 @@ function parseSegment(input, context) {
     entry.amount = Math.abs(entry.amount);
   }
 
-  entry.merchant = show(merchant || titleCase(description) || null);
+  entry.merchant = show(merchant || (NO_NAME.test(description) ? null : titleCase(description)) || null);
   // "groceries 250 at Spar": the category already says it.
   const saysNothingNew = [merchant, entry.category?.replace(/-/g, ' '), categoryLabel(entry.category)]
     .some(name => name && normalizeMerchant(name) === normalizeMerchant(description));
@@ -1004,6 +1004,9 @@ function parseSegment(input, context) {
   return entry;
 }
 
+// "The bill was 210", "price 210": what it was for is still to be said.
+const NO_NAME = /^(?:price|cost|bill|damage|amount|slip)$/i;
+
 function removeAlias(text, alias) {
   const words = alias.split(' ').map(escapeRegex).join("[^a-z0-9]+(?:and[^a-z0-9]+|n[^a-z0-9]+)?");
   const loose = new RegExp(`\\b${words}\\b(?:'?s\\b)?`, 'i');
@@ -1014,9 +1017,11 @@ function removeAlias(text, alias) {
   return loose.test(squashed) ? squeeze(squashed.replace(loose, ' ')) : text;
 }
 
+// "Oh, coffee 50", "ja lunch 80": said before what it is about.
+const INTERJECTION = /^(?:(?:oh|ja|yes|yeah|yep|yup|so|hey|ok(?:ay)?|hold\s+on|hang\s+on)\b[\s,!.]*)+(?=\S)/i;
 /** Drop filler words from both ends, keep the ones in the middle. */
 function cleanName(text) {
-  const words = squeeze(text).replace(/^((?:i|we)\s+)?(?:just\s+)?(?:re)?pa(?:id|y)\s+off\s+/i, '').split(' ').filter(Boolean);
+  const words = squeeze(text).replace(INTERJECTION, '').replace(/^((?:i|we)\s+)?(?:just\s+)?(?:re)?pa(?:id|y)\s+off\s+/i, '').split(' ').filter(Boolean);
   while (words.length && FILLER.has(words[0].toLowerCase())) words.shift();
   while (words.length && FILLER.has(words[words.length - 1].toLowerCase())) words.pop();
   return cut(words.join(' ').replace(/^[^\p{L}\d\ue000-\ue009]+|[^\p{L}\d)!'+\ue000-\ue009]+$/gu, ''), 80);
@@ -1133,8 +1138,10 @@ function dated(entries, sharedDate, today) {
 // "hi, coffee 45", "good morning lunch 120", "coffee 45 :)", "please add coffee 45 thanks": politeness is no part of the name.
 const GREETING = /^(?:(?:hi|hey|hello|hallo|howzit|heita|sawubona|molo|dumelang?|good\s+(?:morning|afternoon|evening|day)|goeie\s+(?:m[oô]re|middag|naand))\b(?:\s+there\b)?[\s,!.]*)+(?=\S)/i;
 const SMILEY = /(?<=\s)[:;=]-?[)(DPp]+(?=\s|$)/g;
+// "Oops, forgot to add lunch 80": it is about the lunch. "I forgot to pay the rent 5000" is no payment.
+export const FORGOT = /^(?:(?:oh|oops|sorry|ag|eish|actually|wait|no)[\s,!.]+)*(?:i(?:'ve)?\s+)?(?:(?:also|nearly|almost|completely|totally)\s+)*(?:forgot|forgotten)\s+(?:(?:to\s+(?:add|log|say|mention|send|put\s+in|tell\s+you)(?:\s+about)?|about)\s+)?(?!to\s)(?:(?:the|my|a)\s+)?(?=.*\d)/i;
 const THANKS = /[\s,.!]+(?:thanks|thank\s+you|thanx|thx|dankie|ngiyabonga|please|pls)[\s.!]*$/i;
-export const tidyMessage = text => text.trim().replace(GREETING, '').replace(SMILEY, ' ').replace(THANKS, '').trim();
+export const tidyMessage = text => text.trim().replace(GREETING, '').replace(FORGOT, '').replace(SMILEY, ' ').replace(THANKS, '').trim();
 
 // "domestic worker 350 every tuesday and friday": a bill has one rhythm, so these are two bills.
 const TWO_DAYS = new RegExp(`\\b((?:every|each)\\s+)${WEEKDAY}s?(?:\\s*(?:,|and|&|en)\\s*${WEEKDAY}s?)(?:\\s*(?:,|and|&|en)\\s*${WEEKDAY}s?)?\\b`, 'i');

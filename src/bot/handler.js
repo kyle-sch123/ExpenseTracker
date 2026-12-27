@@ -108,7 +108,8 @@ async function readText(ctx, text, heard) {
   if ((ctx.replyTo || isAboutLast(text)) && await tryCorrection(ctx, text)) return;
   if (await runCommand(ctx, text)) return;
   if (await tryCorrection(ctx, text)) return;
-  if (await changeByName(ctx, text)) return;
+  const instead = await changeByName(ctx, text);
+  if (instead) return instead === true ? undefined : readText(ctx, instead, heard);
 
   const entries = parseQuickAdd(text, ctx);
   // A transcript is read by Gemini, except bills: those need dates our own parser knows best.

@@ -3,13 +3,15 @@
 
 import { diffDays, relativeDay, toYmd } from '../utils/dates.js';
 import { formatMoney } from '../utils/money.js';
+import { cut } from '../utils/text.js';
 import { setSession } from '../services/conversationState.js';
 import { latestEntry } from '../services/expenses.js';
 import { changeBill } from './bills.js';
 import { changePlan } from './commands.js';
-import { parseCorrection, parseNamedChange } from './corrections.js';
-import { applyChange, findNamed, notOnSlip, notTheirsNote, repliedEntries } from './entries.js';
+import { parseCorrection, parseNamedChange, withoutSorry } from './corrections.js';
+import { applyChange, findNamed, justNow, notOnSlip, notTheirsNote, repliedEntries, replaceWith } from './entries.js';
 import { entryLine } from './messages.js';
+import { FORGOT, parseQuickAdd } from './quickAdd.js';
 
 const RECENT_DAYS = 14; // for what sounds like a correction, but need not be one
 const JUST_NOW_DAYS = 3; // "netflix should be 229" is about the payment, and later on about the bill
@@ -49,15 +51,42 @@ async function notThere(ctx, { name, date, amount, said }, change) {
 }
 
 /**
+ * "Sorry, coffee 50", "I mean takkies 900", "coffee 50*": something was typed wrong, and this is what it should be.
+ * @returns {Promise<boolean|string>} a string is what to read in its place, when there is nothing that it corrects
+ */
+async function putRight(ctx, text) {
+  const { plain, corrects, isSorry } = withoutSorry(text.trim());
+  if (!corrects) return false;
+  if (FORGOT.test(plain)) return plain; // so it is new
+  const [said, ...more] = parseQuickAdd(plain, ctx) || [];
+  if (!said?.merchant || said.unsure || said.recurring || more.length) return false;
+  const replied = await repliedEntries(ctx);
+  const last = replied?.length === 1 ? replied[0] : await justNow(ctx);
+  const named = { name: said.merchant, date: null, amount: null };
+  // The coffee of just now, or the one before the taxi.
+  const isIt = by => by && by.by !== 'category' && by;
+  const found = (last && isIt(await findNamed(ctx, named, { among: [last] }))) || (!replied && isIt(await findNamed(ctx, named, { days: 1 })));
+  const entry = found ? found.entry : last;
+  if (!entry || entry.type !== said.type) return plain;
+  if (corrects === 'sure' || found || replied) return replaceWith(ctx, entry, said);
+  if (!isSorry) return plain;
+  await ctx.refuse(`🤔 Should this one be *${said.merchant}* for *${formatMoney(said.amount, said.currency || entry.currency)}*, or is that something new?\n${entryLine(entry, ctx.user, ctx.today, ctx.custom)}`, [
+    { id: cut(`is:${entry.id}:${plain}`, 256), title: '✏️ Change it', also: 'yes|(?:it |that )?should be.*', isYes: true }, { id: cut(`log:${plain}`, 256), title: '➕ Something new', also: 'new|another(?: one)?|both' },
+  ]);
+  return true;
+}
+
+/**
  * Change what is mentioned by its name.
- * @returns {Promise<boolean>} false when the message is about something else, such as a new expense
+ * @returns {Promise<boolean|string>} false when the message is about something else, such as a new expense.
+ *   A string is what to read in its place.
  */
 export async function changeByName(ctx, text) {
   const named = parseNamedChange(text, ctx);
   const change = named && readChange(ctx, named);
   if (!change) {
     // "Change all to 60" is no expense of R 60.
-    if (!/^(?:change|edit|fix|correct|update|set|rename)\s+\D+\s+to\s+(?:r\s?)?\d/i.test(text)) return false;
+    if (!/^(?:change|edit|fix|correct|update|set|rename)\s+\D+\s+to\s+(?:r\s?)?\d/i.test(text)) return putRight(ctx, text);
     await ctx.refuse("🤔 I can't tell which expense you mean, so I changed nothing. Say its name, like *change coffee to 50*, or reply to the message about it.");
     return true;
   }

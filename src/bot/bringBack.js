@@ -8,7 +8,7 @@ import { listOf } from '../utils/text.js';
 import { KEPT_DAYS, listRemoved } from '../services/removed.js';
 import { extractAmount } from './quickAdd.js';
 import { entryLine } from './messages.js';
-import { askWhatToUndo, replyBack, undoLast } from './undo.js';
+import { cancel, isReversible, replyBack } from './undo.js';
 
 const SHOWN = 8;
 const RECENT_MS = 30 * 60_000;
@@ -47,12 +47,8 @@ async function showRemoved(ctx) {
   return ctx.reply(`🗑️ *Removed in the last ${KEPT_DAYS} days*\n\n${removed.map(line).join('\n')}\n\n_Send *bring back ${example ? example.toLowerCase() : 'it'}* to get one back._`);
 }
 
-/** "Cancel", when no question is open: it takes back what was just done, or asks. */
-async function cancel(ctx) {
-  const { last } = ctx;
-  if (last && !['failed', 'asked', 'undone', 'removed', 'final'].includes(last.kind)) return undoLast(ctx, last, 'undo');
-  return last?.kind === 'failed' ? ctx.reply('👍 OK, nothing saved.') : askWhatToUndo(ctx);
-}
+/** "Never mind", when no question is open. */
+const neverMind = ctx => ctx.reply(ctx.last?.kind === 'failed' ? '👍 OK, nothing saved.' : `👍 OK.${isReversible(ctx.last) ? '\n_Send *undo* to take back the last thing you did._' : ''}`);
 
 /** The last removal comes back. When that was a while ago, they may mean something else: then this asks. */
 async function bringLast(ctx) {
@@ -84,6 +80,7 @@ const BACK = [
 
 export const BACK_COMMANDS = [
   [/^cancel$/i, cancel],
+  [/^(?:never\s?mind|nvm|no\s+thanks?|no\s+thank\s+you|leave\s+it|los\s+(?:dit|maar))[.!]*$/i, neverMind],
   ...BACK.map(pattern => [pattern, bringLast]),
   [/^(?:restore|undelete|(?:bring|put|get)\s+back)\s+(.{2,60})$/i, (ctx, m) => bringNamed(ctx, m[1])],
   [/^(?:bring|put|get)\s+(.{2,60}?)\s+back(?:\s+please)?$/i, (ctx, m) => bringNamed(ctx, m[1])],

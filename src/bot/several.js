@@ -135,7 +135,7 @@ async function act(ctx, clause, source) {
     case 'ask': return lookSomethingUp(ctx, clause.text);
     case 'each': return askEach(ctx, clause);
     case 'shares': return saveShared(ctx, clause, source);
-    default: return await runCommand(ctx, clause.text) || (CHANGES.test(clause.text) && changeByName(ctx, clause.text));
+    default: return await runCommand(ctx, clause.text) || (CHANGES.test(clause.text) && await changeByName(ctx, clause.text) === true);
   }
 }
 

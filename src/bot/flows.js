@@ -23,7 +23,7 @@ import { redo } from './bringBack.js';
 import { PAID_CARD, answerCard } from './cards.js';
 import { IS_NO, IS_YES, chosenButton } from './answers.js';
 import { answerTripPurpose, isRoute, leaveNow, ownBudget, runCommand } from './commands.js';
-import { isUndo, parseCorrection, parseNamedChange } from './corrections.js';
+import { isUndo, parseCorrection, parseNamedChange, saysUndo } from './corrections.js';
 import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, shareNote, splitAs } from './entries.js';
 import { changeByName } from './named.js';
 import { plural } from './messages.js';
@@ -207,14 +207,16 @@ async function sameWithAmount(ctx, note, text) {
 }
 
 /** The answer to a question that came with buttons, when it is typed. A string is what to read in its place. */
-async function answerTyped(ctx, { kind, buttons, messageId }, text) {
+async function answerTyped(ctx, { kind, buttons, messageId, last }, text) {
   if (!buttons || (ctx.replyTo && ctx.replyTo !== messageId)) return false;
   const isWaiting = ['failed', 'asked'].includes(kind);
   const button = chosenButton(buttons, text, { isWaiting });
   if (button?.id.startsWith('say:')) return button.id.slice(4);
   if (button) return handleAction(ctx, button.id);
-  if (!isWaiting || !(CLOSES.test(text) || IS_NO.test(text))) return false;
+  // "Not yet" is what they say about a bill (bills.js).
+  if (!isWaiting || !(CLOSES.test(text) || (IS_NO.test(text) && !/^not yet/i.test(text)) || (kind === 'asked' && isUndo(text)))) return false;
   await ctx.reply(CLOSED[kind] || CLOSED.default);
+  if (last) await setSession(ctx.user.phone, 'done', last);
   return true;
 }
 
@@ -260,7 +262,7 @@ export async function continueFlow(ctx, text) {
     return false;
   }
   const { last } = session.data || {}; // a question about an entry keeps what was done before it
-  const isUndone = isUndo(text) && /^undo/i.test(text);
+  const isUndone = saysUndo(text);
   if (last && isUndone && !ctx.replyTo) {
     await undoLast(ctx, last, text);
     return true;
@@ -403,7 +405,7 @@ async function countAnyway(ctx, how, value) {
 
 /** Handle a tapped button or a row chosen from a menu. */
 export async function handleAction(ctx, id) {
-  if (id.startsWith('cmd:')) return await runCommand(ctx, id.slice(4)) || changeByName(ctx, id.slice(4));
+  if (id.startsWith('cmd:')) return await runCommand(ctx, id.slice(4)) || await changeByName(ctx, id.slice(4)) === true;
   if (id.startsWith('adm:')) return handleAdminAction(ctx, id);
   if (id.startsWith('log:')) { // these words, as an expense
     const entries = parseQuickAdd(id.slice(4), ctx);

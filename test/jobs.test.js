@@ -137,7 +137,7 @@ test('"paid" after a reminder of several bills asks which, and after a week it i
   await app.prisma.receipt.deleteMany();
   await app.prisma.recurring.updateMany({ data: { ...tomorrow(), lastPaidAt: null } });
   await app.prisma.notice.updateMany({ data: { sentAt: new Date(Date.now() - 7 * 86_400_000) } });
-  assert.match((await app.say(user, 'paid'))[0].text, /Which bill did you pay\?/);
+  assert.match((await app.say(user, 'paid'))[0].text, /Which did you pay\?\n.*Netflix.*\n.*Gym/, 'they are still due');
   assert.doesNotMatch((await app.say(user, 'done'))[0].text, /Netflix|Gym/);
   await app.prisma.recurring.deleteMany({ where: { merchant: 'Gym' } });
   const [one] = await app.say(user, 'paid it');

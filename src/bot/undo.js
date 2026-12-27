@@ -18,6 +18,7 @@ import { bringBack } from '../services/restore.js';
 import { deleteRule, learnRule } from '../services/rules.js';
 import { deleteTrip } from '../services/trips.js';
 import { updateUser } from '../services/userService.js';
+import { saysUndo } from './corrections.js';
 import { accountLine, cardLines, entryButtons, entryCard, entryLine, owedText, plural } from './messages.js';
 
 const SHOWN = 10; // of what comes back at once
@@ -250,14 +251,24 @@ export async function reverse(ctx, { kind, ...data }, { quiet = false, isDelete 
   return true;
 }
 
+/** Whether "undo" has something to take back. */
+export const isReversible = note => Boolean(note) && !['failed', 'asked', 'undone', 'removed', 'final'].includes(note.kind);
+
 /** Someone said "undo" (or "delete that") straight after an action. */
 export async function undoLast(ctx, note, text) {
-  const isDelete = !/^undo/i.test(text);
+  const isDelete = !saysUndo(text);
   // Nothing came of the last message, or that one took something away, and they want something else to go as well.
   if (['failed', 'asked', 'undone'].includes(note.kind) || (note.kind === 'removed' && isDelete)) return askWhatToUndo(ctx);
   // "Delete that" after a change means the expense, not the change.
   if (note.kind === 'change' && isDelete) return replyRemoved(ctx, await deleteEntry(ctx.user, note.id));
   return reverse(ctx, note, { isDelete });
+}
+
+/** "Cancel", "that was a mistake", when no question is open: it takes back what was just done, or asks. */
+export async function cancel(ctx) {
+  const { last } = ctx;
+  if (isReversible(last)) return undoLast(ctx, last, 'undo');
+  return last?.kind === 'failed' ? ctx.reply('👍 OK, nothing saved.') : askWhatToUndo(ctx);
 }
 
 /** No idea what "undo" is about: show the newest expense and ask. */
@@ -269,5 +280,5 @@ export async function askWhatToUndo(ctx) {
 
 /** Names and amounts are easily mixed up, so this shows which one it is first. */
 export const askToDelete = (ctx, entry, word = 'Delete') => ctx.ask(`${word} this one?\n${entryLine(entry, ctx.user, ctx.today, ctx.custom)}`, [
-  { id: `ed:${entry.id}:delete`, title: `🗑️ ${word}`, also: '(?:delete|remove|scrap|drop)(?: (?:it|that|this))?(?: one)?', isYes: true }, { id: `edit:${entry.id}`, title: '✏️ Edit instead' },
+  { id: `ed:${entry.id}:delete`, title: `🗑️ ${word}`, also: `(?:delete|remove|scrap|drop${word === 'Remove' ? '|undo' : ''})(?: (?:it|that|this))?(?: one)?`, isYes: true }, { id: `edit:${entry.id}`, title: '✏️ Edit instead' },
 ]);

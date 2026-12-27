@@ -68,8 +68,9 @@ export async function dropSlips(entries, { except = [] } = {}) {
 
 /** What can still come back, the last first. */
 export async function listRemoved(user, { take = 50 } = {}) {
-  const kept = await prisma.removed.findMany({ where: { userId: user.id }, orderBy: { createdAt: 'desc' }, take });
-  return kept.map(({ id, createdAt, data: { rows } }) => ({
+  const kept = await prisma.removed.findMany({ where: { userId: user.id }, orderBy: { createdAt: 'desc' }, take: take + 5 });
+  // Taking back a change to a bill leaves a note too, and nothing went.
+  return kept.filter(({ data: { rows } }) => Object.values(rows).some(list => list?.length)).slice(0, take).map(({ id, createdAt, data: { rows } }) => ({
     id, removedAt: createdAt, entries: (rows.receipt || []).map(e => ({ ...e, date: new Date(e.date) })), moved: rows.transfer?.length || 0, bills: rows.recurring || [],
     goal: rows.goal?.[0], category: rows.category?.[0], trip: rows.trip?.[0],
   }));
