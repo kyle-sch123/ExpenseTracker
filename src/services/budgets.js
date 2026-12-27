@@ -147,7 +147,10 @@ export function describeBudget(b, currency, custom = []) {
   const light = b.percent >= 100 ? '🔴' : b.percent >= 80 ? '🟠' : '🟢';
   const emoji = b.category === 'total' ? '💰' : categoryEmoji(b.category, custom);
   const name = `${emoji} *${b.label}*${b.shared ? ' (shared)' : ''}`;
-  if (b.remaining < 0) return `${light} ${name}: over budget by ${money(-b.remaining)} (${money(b.spent)} of ${money(b.limit)})`;
+  if (b.remaining < 0) {
+    const [over, spent, limit] = [-b.remaining, b.spent, b.limit].map(n => formatMoney(n, currency, { decimals: b.remaining > -1 ? 2 : 0 }));
+    return `${light} ${name}: over budget by ${over} (${spent} of ${limit})`;
+  }
   const left = b.daysLeft > 1 ? `, ${money(b.remaining)} left for ${b.daysLeft} days (${money(b.perDay)} a day)` : `, ${money(b.remaining)} left`;
   return `${light} ${name}: ${b.percent}% of ${money(b.limit)} used${left}`;
 }

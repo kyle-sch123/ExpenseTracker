@@ -148,6 +148,16 @@ test('a loan that is on the list of bills gets smaller with each payment', async
   assert.deepEqual([await balances(), await spent()], [{ 'Bank account': 10000, 'Car loan': -100000 }, 0]);
 });
 
+test('a second plan for the same thing says what it replaces', async () => {
+  await talk(
+    ['couch 6000 over 3 months', 'R 6,000.00 in 3 payments'], ['couch 9000 over 6 months', 'It takes the place of the plan you had for it: R 2,000.00 monthly, 3 payments left', '*second couch*'],
+    ['undo', 'Couch is back as it was'], ['bills', '*Couch*: R 2,000.00 monthly', '3 payments left'],
+    ['second couch 9000 over 6 months', 'R 9,000.00 in 6 payments'], ['bills', 'R 3,500 a month'],
+  );
+  const [, bill] = [await talk(['gym 400 monthly']), await talk(['gym 450 monthly', 'was R 400.00 monthly'])];
+  assert.doesNotMatch(bill[0].text, /takes the place/, 'a bill that costs more now is the same bill');
+});
+
 test('instalments: more or less than one, and what is left', async () => {
   await talk(
     ['school fees 18000 in 10 payments', 'R 18,000.00 in 10 payments'],
@@ -208,6 +218,7 @@ test('a loan is money that has to go back', async () => {
     ['took a loan 3000', 'Who is the loan of *R 3,000.00* from?'],
     ['my brother', 'You owe My brother *R 3,000.00*'],
     ['loan 1500 from Sam', 'You owe Sam *R 1,500.00*'],
+    ['took a loan of 700 from FNB', 'You owe FNB *R 700.00*'], ['paid FNB 700 for the loan', 'All settled with FNB'],
   );
   assert.deepEqual([await entries(), await spent()], [[], 0]);
   assert.deepEqual(await balances(), { 'Bank account': 27000 });
@@ -226,6 +237,24 @@ test('what is paid back to somebody, whichever way round it is said', async () =
     ['paid 80 to sam for lunch', '*R 80.00*', '🍽️ Eating out'],
   );
   assert.equal(await spent(), 180);
+});
+
+test('"for lunch" pays back the lunch that was noted, and is something new when it was not', async () => {
+  await talk(
+    ['balance 1000'], ['i owe Kim 100 for the lunch', 'You owe Kim *R 100.00*'],
+    ['paid Kim 60 for lunch', 'Still open with Kim: R 40.00', 'Did you log lunch already?', 'R 940.00'], ['[Count as spent]', '*Lunch*: *R 60.00*', 'Eating out'],
+    ['paid Kim 25 for tyres', '✅ *Kim*: *R 25.00*', 'tyres', 'R 915.00'],
+    ['paid kim for airtime 5', '*R 5.00*', 'Airtime', 'R 910.00'],
+    ['paid kim for lunch 40', 'All settled with Kim', 'R 870.00'],
+    // Exactly what is open is that, whatever they call it. In another currency it is not.
+    ['i owe Kim 30'], ['paid Kim $30 for the food', '✅ *Kim*'], ['sent Kim 30 for the food', 'All settled with Kim'],
+    ['lent Sam 250 for the concert'], ['sam paid me 100 for the concert', 'Still open with Sam: R 150.00'], ['Sam paid me 90 for petrol', '💰 *Sam*: *R 90.00*'],
+    ['Sam paid 150 for the fridge', '*I owe Sam 150 for fridge*'], ['Sam paid me 150 for the fridge', 'All settled with Sam'],
+  );
+  // Only what they owed for something is asked about, and nothing that was logged.
+  for (const [note, paid] of [['i owe Zed 50', 'paid Zed'], ['loan 80 from Zed', 'paid Zed 80 for the loan']]) assert.doesNotMatch((await talk([note], [paid, 'All settled']))[0].text, /Did you log/);
+  await talk(['refund 40 at spar'], ['split with Zed', 'you owe Zed *R 20.00*']);
+  assert.doesNotMatch((await talk(['paid Zed 20', 'All settled']))[0].text, /Did you log/);
 });
 
 test('"my car loan" is the loan, when that is the only one', async () => {
@@ -297,11 +326,28 @@ test('an expense is claimed, changed and taken back afterwards', async () => {
     ['claim 700 from Discovery'], ['[Undo]', 'Khanya Consulting pays back R 800.00'],
     ['claim it back', '*Khanya Consulting* pays back all of it'], ['[Undo]', 'pays back R 800.00'],
     ['not a claim', 'counts as your own spending'], ['undo', 'Khanya Consulting pays back R 800.00'],
-    ['it was 1500', 'Khanya Consulting owes you *R 1,000.00* now'],
+    ['it was 1500', '*R 1,500.00*', 'R 800.00 is paid back by others'],
   );
-  assert.equal(await spent(), 500);
+  assert.equal(await spent(), 700);
   await talk(['claim 5000 from Acme', '⚠️'], ['claim this'], ['never mind'], ['hello']);
   assert.equal(await spent(), 0, '"claim this" is all of it, by whoever paid last');
+});
+
+test('undo puts shares back to the cent, and every reply says what each of them owes', async () => {
+  await talk(
+    ['dinner 200 at Spur'], ['claim 50 from Acme', 'The other R 150.00 counts as spent'], ['split with Bob', 'Bob owes you *R 75.00*'],
+    ['it was 300', 'Bob owes you *R 125.00* now', 'R 175.00 is paid back by others'], ['undo', 'Changed back', 'R 125.00 is paid back by others'],
+    ['it was 40', 'Acme owes you *R 40.00* now', 'All of it'], ['undo', 'R 125.00 is paid back by others'],
+    ['owed', '*Bob* owes you R 75.00', '*Acme* owes you R 50.00'],
+  );
+  assert.equal(await spent(), 75);
+  await talk(
+    ['lunch 300'], ['split with Sam, Alex and Kim', 'Sam, Alex and Kim each owe you *R 75.00*'],
+    ['Sam paid 50'], ['lunch should be 400', 'Sam owes you *R 50.00*, Alex *R 100.00* and Kim *R 100.00* now'],
+  );
+  // What is left of it is what nobody pays back.
+  await talk(['supper 220'], ['split with Sam', '*R 110.00*'], ['claim 50 from Acme', '*R 50.00* of it. The other R 60.00 counts as spent'], ['claim from Acme', '*R 110.00* of it. Nothing of it counts as your spending now']);
+  await talk(['taxi 90 claim 40 from Acme split with Sam', 'Sam owes you *R 25.00*', '*Acme* pays back *R 40.00* of it.']);
 });
 
 test('a claim is sent on as a report', async () => {

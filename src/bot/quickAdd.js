@@ -109,6 +109,8 @@ const NOT_SPENDING = [
   // Corrections of an earlier entry are read in corrections.js. What is left must not become a new expense.
   /^(?:no|nope|nee|not|sorry|oops|actually|i meant|meant|it was|that was|was|should be)\b|\bnot\s+r?\d|\binstead of\b|\bshould (?:be|have been)\b|\bmistake\b|\bwrong\b/i,
   /^(?:change|edit|add|plus)\s+r?\d[\d.,]*(?:\s+(?:to\s+r?\d[\d.,]*|tip))?$/i,
+  // "I didn't pay 500", "lunch wasn't 50"
+  /^(?:(?:i|we|it|that|this|he|she|they|you)\s+)?(?:(?:(?:was|is|were|are|did|do|does|has|have|had|wo|ca|could|would|should)n'?t|cannot)\b|(?:(?:have|had|did|do|will|am|are)\s+)?(?:not|never)\b)|\b(?:was|is|were|are|did|does)n'?t\s+r?\s?[\d$€£]/i,
   /^(?:(?:no|nope|nee|ja|ag|sorry|oops|eish|askies|jammer)[\s,!.]+)+(?:it|that|dit)\s+(?:was|is)\b/i,
 ];
 // Could be spending, could be something else: a second opinion first.
@@ -130,7 +132,7 @@ const FILLER = new Set([
   'at', 'from', 'worth', 'total', 'came', 'about', 'around', 'approx', 'roughly', 'today', 'expense', 'expenses',
   'add', 'log', 'record', 'please', 'pls', 'also', 'then', 'me', 'received', 'receive', 'income', 'earned', 'been',
   'betaal', 'vir', 'gekoop', 'het', 'ek', 'die', "'n", 'refund', 'refunded', 'repaid', 'reimbursed', 'wait', 'gave', 'sent', 'put', 'back',
-  'yoh', 'eish', 'haibo', 'sho', 'ngithenge', 'ngikhokhe', 'took', 'transferred', 'into', 'onto', 'towards', 'actually', 'really',
+  'yoh', 'eish', 'haibo', 'sho', 'ngithenge', 'ngikhokhe', 'took', 'transferred', 'into', 'onto', 'towards', 'actually', 'really', 'already',
 ]);
 
 const MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';

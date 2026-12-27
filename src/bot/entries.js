@@ -5,6 +5,7 @@ import { nanoid } from 'nanoid';
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
+import { listOf } from '../utils/text.js';
 import { addDays, extractDate, formatDay, fromYmd, readDeadline, relativeDay, todayIn, toYmd } from '../utils/dates.js';
 import {
   EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryEmoji, categoryLabel, matchCategory,
@@ -21,7 +22,7 @@ import { applyRuleToPast, deleteRule } from '../services/rules.js';
 import { clearSession, getSession, setSession } from '../services/conversationState.js';
 import { merchantKey, normalizeMerchant } from '../config/merchants.js';
 import { inOwnMoney } from './amounts.js';
-import { parseCorrection, readPlace, readPromises } from './corrections.js';
+import { isUndo, parseCorrection, readPlace, readPromises, shopName } from './corrections.js';
 import { firstDueDate, extractAmount, parseQuickAdd } from './quickAdd.js';
 import { REVIEW_TEXT, accountLine, asSlip, batchCard, billNote, cardLines, dividedCard, entryAmount, entryButtons, entryCard, entryLine, strayNote } from './messages.js';
 
@@ -105,7 +106,7 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
   const { results, alerts } = await createEntries(user, single.map(({ bill, ...input }) => ({ input, bill })), { source, batchId, today });
   const saved = results.map(r => r.entry);
   const claimed = saved.flatMap((entry, i) => (single[i].claimFrom && entry.type === 'expense'
-    ? [claimNote({ person: single[i].claimFrom, amount: entry.paidBack }, entry, user, { isOneOfMany: saved.length > 1 })] : []));
+    ? [claimNote({ person: single[i].claimFrom, amount: entry.paidBack, left: people?.length ? undefined : round2(entry.homeTotal - entry.paidBack) }, entry, user, { isOneOfMany: saved.length > 1 })] : []));
   const notes = [note, claimed.join('\n'), ...results.map(r => billNote(r.bill, today)), ...alerts, ...billNotes];
 
   if (people?.length && saved.length === 1) {
@@ -185,11 +186,14 @@ export async function saveBill(ctx, entry) {
   }, { isNew: single });
   const price = b => `${formatMoney(b.amount, b.currency)} ${rhythm(b)}`;
   const was = bill.earlier?.active && price(bill.earlier) !== price(bill) ? ` (was ${price(bill.earlier)})` : '';
+  // "Couch 6000 over 3 months" twice may be one couch or two.
+  const plan = bill.earlier?.active && bill.earlier.remaining > 1 && bill.remaining > 1 ? bill.earlier : null;
   const last = bill.remaining > 1 && Array.from({ length: bill.remaining - 1 }).reduce(ymd => shiftDue(bill, ymd), toYmd(bill.nextDue));
   const note = [
     `${single ? '🔔' : '🔁'} *${bill.merchant}*: ${price(bill)}${was}`,
     dueNote(ctx, bill),
     last && `${recurring.total ? `That is ${formatMoney(recurring.total, bill.currency)} in` : 'It stops after'} ${bill.remaining} payments, the last one on ${formatDay(last, { today })}.`,
+    plan && `\nIt takes the place of the plan you had for it: ${price(plan)}, ${plan.remaining} payments left. _Is this another one? Send *undo*, and give it its own name, like *second ${bill.merchant.toLowerCase()}*._`,
   ].filter(Boolean).join('\n');
   return { bill, note, buttons: billButtonsFor(bill, { isGuess: recurring.isGuess, isPlan: recurring.isPlan, today }) };
 }
@@ -257,17 +261,29 @@ export async function answerSlip(ctx, { id }, text) {
   return true;
 }
 
-const owes = names => `${names.join(' and ')} ${names.length === 1 ? 'owes' : 'each owe'}`;
-
-export async function splitNote(ctx, entry, people, ways) {
-  const { share, names } = await splitEntry(ctx.user, entry.id, people, ways);
-  await ctx.done('split', { id: entry.id });
-  return `🤝 Split: ${owes(names)} you *${formatMoney(share, ctx.user.currency)}*. Send *owed* to see who owes what.`;
+/** "Sam and Alex each owe you R 100", "Acme owes you R 75 and Bob R 112.50". Of a refund: "you owe Sam and Alex R 50 each" */
+function owedText(shares, currency) {
+  const sum = ({ amount }) => `*${formatMoney(Math.abs(amount), currency)}*`;
+  const isEqual = shares.every(s => s.amount === shares[0].amount);
+  if (shares[0].amount < 0) {
+    return `you owe ${isEqual ? `${listOf(shares.map(s => s.person))} ${sum(shares[0])}${shares.length > 1 ? ' each' : ''}` : listOf(shares.map(s => `${s.person} ${sum(s)}`))}`;
+  }
+  if (isEqual) return `${listOf(shares.map(s => s.person))} ${shares.length === 1 ? 'owes' : 'each owe'} you ${sum(shares[0])}`;
+  return listOf(shares.map((s, i) => `${s.person} ${i ? '' : 'owes you '}${sum(s)}`));
 }
 
-function claimNote({ person, amount }, entry, { currency }, { isOneOfMany = false } = {}) {
-  const own = entry.homeTotal - amount;
-  return `🧾 ${isOneOfMany ? `${entry.merchant}: ` : ''}*${person}* pays back ${own > 0.004 ? `*${formatMoney(amount, currency)}* of it. The other ${formatMoney(own, currency)} counts as spent.` : 'all of it, so it does not count as your spending.'}`;
+export async function splitNote(ctx, entry, people, ways) {
+  const shares = await splitEntry(ctx.user, entry.id, people, ways);
+  await ctx.done('split', { id: entry.id });
+  return `🤝 Split: ${owedText(shares, ctx.user.currency)}. Send *owed* to see who owes what.`;
+}
+
+/** @param {{ person: string, amount: number, left?: number }} claim - left: what still counts as spent; not said when it is not known yet */
+function claimNote({ person, amount, left }, entry, { currency }, { isOneOfMany = false } = {}) {
+  const name = `🧾 ${isOneOfMany ? `${entry.merchant}: ` : ''}*${person}* pays back`;
+  if (entry.homeTotal - amount < 0.005) return `${name} all of it, so it does not count as your spending.`;
+  const own = left === undefined ? '' : left > 0.004 ? ` The other ${formatMoney(left, currency)} counts as spent.` : ' Nothing of it counts as your spending now.';
+  return `${name} *${formatMoney(amount, currency)}* of it.${own}`;
 }
 
 /** Somebody else pays an expense back, all of it or a part. Without a name, whoever did so last time. */
@@ -456,6 +472,10 @@ export async function applyChange(ctx, entry, change, text) {
     await repeatEntry(ctx, entry, change.recurring);
     return true;
   }
+  if (change.action === 'ask') {
+    await (change.field ? askField(ctx, entry, change.field) : showEditMenu(ctx, entry.id));
+    return true;
+  }
   if (change.action === 'claim') {
     await claimFor(ctx, entry, change);
     return true;
@@ -468,8 +488,7 @@ export async function applyChange(ctx, entry, change, text) {
     return true;
   }
 
-  const { refund, ...patch } = change.patch;
-  if (refund) Object.assign(patch, { total: -Math.abs(patch.total ?? entry.total) });
+  const patch = withRefund(entry, change.patch);
   if (patch.warrantyUntil || patch.returnBy) Object.assign(patch, readPromises(text, today, toYmd(entry.date))); // from the day it was bought
   await applyPatch(ctx, entry.id, patch);
   return true;
@@ -477,6 +496,14 @@ export async function applyChange(ctx, entry, change, text) {
 
 const placeName = ({ category, isBusiness }) => (isBusiness ? 'for work' : categoryLabel(category).toLowerCase());
 export const notOnSlip = part => `I can't find "${part.item}" on that slip. Say how much it was, like *150 of that was ${placeName(part)}*.`;
+
+/** Money that came back is below zero, and stays so when only the amount is corrected. `refund` says whether it is. */
+function withRefund(entry, { refund = entry.total < 0, ...patch }) {
+  if (patch.total === undefined && refund === entry.total < 0) return patch;
+  const amount = Math.abs(patch.total ?? entry.total);
+  // "Salary 5000", "that was a refund": then it was not earned either.
+  return refund ? { ...patch, total: -amount, ...(entry.type === 'income' && { type: 'expense' }) } : { ...patch, total: amount };
+}
 
 /** Change an entry and show the result. */
 async function applyPatch(ctx, id, patch, { learn } = {}) {
@@ -492,7 +519,7 @@ async function applyPatch(ctx, id, patch, { learn } = {}) {
   const lesson = learned && `🧠 From now on I file ${learned.merchant} under ${categoryLabel(learned.category)}.`;
   const balances = ['accountId', 'loanId', 'homeTotal'].some(key => before[key] !== entry[key])
     ? await accountNote(user, [before, entry].flatMap(movesOf), toYmd(entry.date)) : null;
-  const split = shares && `🤝 ${owes(shares.names)} you *${formatMoney(shares.share, user.currency)}* now.`;
+  const split = shares?.now.length && `🤝 ${owedText(shares.now, user.currency).replace(/^./, c => c.toUpperCase())} now.`;
   const sentId = await ctx.reply(
     paragraphs(entryCard(entry, { user, today, custom, title: '✏️ *Updated*' }), lesson, billNote(bill, today), split, alerts, balances),
     learned ? [
@@ -505,7 +532,7 @@ async function applyPatch(ctx, id, patch, { learn } = {}) {
     ctx.remember(sentId, [entry]),
     // A slip without an amount cannot go back to having none.
     before.total === 0 ? ctx.done('entries', { batchId: entry.batchId, messageId: sentId })
-      : ctx.done('change', { id, before: earlier, rule: learned && { id: learned.id, previous: learned.previous }, messageId: sentId }),
+      : ctx.done('change', { id, before: earlier, rule: learned && { id: learned.id, previous: learned.previous }, shares: shares?.was, messageId: sentId }),
   ]);
 }
 
@@ -551,13 +578,20 @@ async function rankedCategories(ctx, type) {
 
 const PAGE = 9; // a WhatsApp menu holds ten rows; the last one is "More"
 
+/** Ask something about an entry: the next message goes to answerEdit(). "Undo" still means what was done before the question. */
+async function openEdit(ctx, question) {
+  const session = ctx.last ? null : await getSession(ctx.user.phone);
+  const last = ctx.last || (session?.step === 'done' ? session.data : session?.data.last);
+  await setSession(ctx.user.phone, 'edit', { ...question, ...(last && { last }) });
+}
+
 async function askCategory(ctx, id, page = 0) {
   const entry = await ownEntry(ctx.user, id);
   const keys = await rankedCategories(ctx, entry.type);
   const rows = keys.slice(page * PAGE, (page + 1) * PAGE)
     .map(key => ({ id: `setcat:${id}:${key}`, title: `${categoryEmoji(key, ctx.custom)} ${categoryLabel(key)}` }));
   if (keys.length > (page + 1) * PAGE) rows.push({ id: `cat:${id}:${page + 1}`, title: 'More…' });
-  await setSession(ctx.user.phone, 'edit', { id, field: 'category' });
+  await openEdit(ctx, { id, field: 'category' });
   await ctx.list(`Which category for *${entry.merchant}*? Pick one or type its name.`, 'Categories', rows);
 }
 
@@ -581,7 +615,18 @@ async function showEditMenu(ctx, id) {
       : { id: `ed:${id}:repeat`, title: '🔁 Happens monthly' },
     { id: `ed:${id}:delete`, title: '🗑️ Delete' },
   ];
+  await openEdit(ctx, { id });
   await ctx.list(`What should change?\n${entryLine(entry, ctx.user, ctx.today, ctx.custom)}`, 'Choose', rows);
+}
+
+/** An answer to the menu itself: "the amount", "90", "yesterday", "delete it". "Coffee 45" is a new expense. */
+async function answerMenu(ctx, entry, text) {
+  const field = parseCorrection(`change the ${text.replace(/^the\s+/i, '')}`, ctx);
+  const isNew = parseQuickAdd(text, ctx)?.some(e => e.merchant);
+  const change = field?.action === 'ask' ? field : parseCorrection(text, { ...ctx, replying: !isNew });
+  if (change?.action !== 'undo') return Boolean(change) && applyChange(ctx, entry, change, text);
+  await replyRemoved(ctx, { entries: [await deleteEntry(ctx.user, entry.id)] });
+  return true;
 }
 
 async function chooseEdit(ctx, id, field) {
@@ -591,19 +636,26 @@ async function chooseEdit(ctx, id, field) {
   if (field === 'business') return applyPatch(ctx, id, { isBusiness: !entry.isBusiness });
   if (field === 'private') return applyPatch(ctx, id, { isPrivate: Boolean(entry.householdId) });
   if (field === 'repeat') return repeatEntry(ctx, entry, { frequency: 'monthly' });
-  if (!EDIT_FIELDS[field]) return null;
-  await setSession(user.phone, 'edit', { id, field });
+  return EDIT_FIELDS[field] ? askField(ctx, entry, field) : null;
+}
+
+/** Ask what a field of an entry should be. The answer goes to answerEdit(). */
+async function askField(ctx, entry, field) {
+  if (field === 'category') return askCategory(ctx, entry.id);
+  await openEdit(ctx, { id: entry.id, field });
   const { ask } = EDIT_FIELDS[field];
-  return ctx.reply(field === 'payment' && ctx.accounts.length > 1 ? `${ask} The name of an account works too, like *${ctx.accounts.at(-1).name}*.` : ask);
+  const more = field === 'payment' && ctx.accounts.length > 1 ? ` The name of an account works too, like *${ctx.accounts.at(-1).name}*.` : '';
+  return ctx.reply(`${entryLine(entry, ctx.user, ctx.today, ctx.custom)}\n\n${ask}${more}`);
 }
 
 /** The answer to a question from the edit menu. Returns false when it makes no sense. */
 export async function answerEdit(ctx, { id, field }, text) {
   const { user, today, custom } = ctx;
+  if (!field || isUndo(text)) return answerMenu(ctx, await ownEntry(user, id), text);
   const patches = {
     // "coffee 45" is a new expense, not an answer.
     amount: () => { const m = extractAmount(text); return m && !m.rest.replace(/^(?:it )?(?:was|is|should be)$/i, '') && { total: m.amount, ...(m.currency && { currency: m.currency }) }; },
-    shop: () => ({ merchant: text }),
+    shop: () => ({ merchant: shopName(text) }),
     date: () => { const { date, rest } = extractDate(text, today); return date && !rest && { date }; },
     payment: () => {
       const { paymentMethod, accountId } = parseCorrection(/^(?:from|with|by)\b/i.test(text) ? text : `with ${text}`, { ...ctx, replying: true })?.patch || {};
@@ -638,7 +690,7 @@ export async function answerEdit(ctx, { id, field }, text) {
   }
   if (!patch) return false;
   await clearSession(user.phone);
-  await applyPatch(ctx, id, patch);
+  await applyPatch(ctx, id, field === 'amount' ? withRefund(await ownEntry(user, id), patch) : patch);
   return true;
 }
 
@@ -682,9 +734,10 @@ export async function handleEntryAction(ctx, id) {
       }
       case 'revert': {
         const session = await getSession(user.phone);
-        if (session?.step === 'done' && session.data.kind === 'change' && session.data.id === a) {
+        const note = session?.step === 'done' ? session.data : session?.data.last;
+        if (note?.kind === 'change' && note.id === a) {
           await clearSession(user.phone);
-          return reverse(ctx, session.data);
+          return reverse(ctx, note);
         }
         await ctx.reply("I can't undo that change any more. Tap *Edit* to change it.");
         return true;

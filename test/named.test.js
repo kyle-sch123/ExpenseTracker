@@ -50,6 +50,18 @@ test('"lunch was 90" can be a change or another lunch, so it asks', async () => 
   await talk(['dinner was 200', '✅ *Dinner*: *R 200.00*'], ['dinner was 200', '✅ *Dinner*: *R 200.00*']);
 });
 
+test('something is wrong with it: what it should be is asked', async () => {
+  await talk(
+    ['coffee 45'], ['lunch 120'], ['petrol 800 at shell'],
+    ["lunch wasn't 100", '*Lunch*: R 120.00', 'What was the amount?'], ['130', '*Lunch*: *R 130.00*'],
+    ['the coffee was not cash', '*Coffee*: R 45.00', 'How did you pay?'], ['card', '*Coffee*: *R 45.00*', 'Card'],
+    ['fix the lunch category', 'Which category for *Lunch*?'], ['gifts', '*Lunch*', 'Gifts'],
+    ['edit coffee', 'What should change?', '*Coffee*: R 45.00'], ['no', 'I left it as it is'],
+  );
+  assert.deepEqual((await entries()).sort(), [['Coffee', 45], ['Lunch', 130], ['Shell', 800]]);
+  assert.equal((await all()).find(e => e.merchant === 'Coffee').category, 'dining', '"edit petrol" files nothing under Fuel');
+});
+
 test('what they share, claim or keep for later can be named too', async () => {
   await talk(
     ['dinner 600'], ['uber 240'], ['kettle 400'],

@@ -91,7 +91,7 @@ function renderTools(box, url) {
 
   const search = h('input', {
     class: 'input', id: 'tx-search', type: 'search', value: q.get('search') || '', autocomplete: 'off', enterkeyhint: 'search',
-    placeholder: 'Shop, note, item or #tag', 'aria-label': 'Search transactions',
+    placeholder: 'Shop, item, amount or #tag', 'aria-label': 'Search transactions',
     oninput: () => {
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => setFilters(new URL(location.href), { search: search.value.trim() }), 400);
@@ -191,7 +191,8 @@ function renderList(data, url) {
   const q = url.searchParams;
   const filtered = FILTERS.some(k => q.get(k)) || readPeriod(q, 'all').kind !== 'all';
   const head = h('div', { class: 'tx-summary' },
-    h('p', { role: 'status' }, h('strong', { text: plural(data.total, 'entry', 'entries') }), filtered ? ` · ${periodLabel(readPeriod(q, 'all'))}` : ''),
+    h('p', { role: 'status' }, h('strong', { text: plural(data.total, 'entry', 'entries') }), data.dividedSlips > 0 && ` with ${plural(data.dividedSlips, 'divided slip')}`,
+      filtered && ` · ${periodLabel(readPeriod(q, 'all'))}`),
     h('p', { class: 'row muted' },
       h('span', null, 'Spent ', h('strong', { class: 'num tx-total', text: money(data.spent) })),
       data.received > 0 && h('span', null, 'Received ', h('strong', { class: 'num tx-total', text: money(data.received) })),
@@ -244,9 +245,9 @@ function renderList(data, url) {
             !e.isMine && h('span', { text: memberName(e.userId) }))),
         h('span', { class: 'tx-flags' },
           e.needsReview && e.isMine && h('span', { class: 'badge badge-warn' }, icon('alert', { size: 13 }), e.reviewReasons.includes('duplicate') ? 'Duplicate?' : 'Check'),
-          e.getBack > 0 && h('span', { class: 'badge', title: backText(e) }, icon('undo', { size: 13 }), h('span', { class: 'flag-text', text: backText(e) })),
-          e.isBusiness && h('span', { class: 'badge', title: 'Business' }, icon('briefcase', { size: 13 }), h('span', { class: 'flag-text', text: 'Business' })),
-          app.household && e.isMine && !e.isShared && h('span', { class: 'badge', title: 'Only you can see this' }, icon('lock', { size: 13 }), h('span', { class: 'flag-text', text: 'Private' })),
+          e.getBack > 0 && h('span', { class: 'badge' }, icon('undo', { size: 13 }), backText(e)),
+          e.isBusiness && h('span', { class: 'badge' }, icon('briefcase', { size: 13 }), 'Business'),
+          app.household && e.isMine && !e.isShared && h('span', { class: 'badge', title: 'Only you can see this' }, icon('lock', { size: 13 }), 'Private'),
           e.hasFile && h('span', { class: 'flag-icon', title: 'Has a slip' }, icon('slip', { size: 16, label: 'Has a slip' }))),
         h('span', { class: 'tx-amount' },
           // An expense with a minus is money back (a refund): shown like money in, and named.

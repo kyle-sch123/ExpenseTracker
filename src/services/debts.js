@@ -37,7 +37,17 @@ export const addDebt = inTurn(async (user, { person, amount, note, receiptId, mo
 export const personIn = note => note?.match(/^(?:Lent to|Borrowed from|Paid back) (.+)$/)?.[1] || note?.match(/^(.+) paid back$/)?.[1] || null;
 
 const add = debts => round2(debts.reduce((n, d) => n + d.amount, 0));
-const firstName = name => String(name || '').trim().split(/\s+/)[0].toLowerCase();
+export const firstName = name => String(name || '').trim().split(/\s+/)[0].toLowerCase();
+
+/**
+ * Tells whether a share is paid back by somebody in the household.
+ * @param {{ id: string, name: string|null }[]} [members] - of the household the expense is shared with
+ * @param {string} userId - who paid the expense
+ */
+export function paidAtHome(members, userId) {
+  const housemates = new Set((members || []).filter(m => m.id !== userId && m.name).map(m => firstName(m.name)));
+  return debt => !debt.isClaim && housemates.has(firstName(debt.person));
+}
 
 /**
  * What others pay back, settled or not, is not the owner's spending. The entry
@@ -57,8 +67,7 @@ export async function countShares(receiptIds) {
   // Never more than the expense itself, also after its amount was corrected.
   const within = (value, most) => (most < 0 ? Math.min(0, Math.max(value, most)) : Math.max(0, Math.min(value, most)));
   const counted = new Map(entries.map(({ id, type, homeTotal, userId, debts, household }) => {
-    const housemates = new Set((household?.members || []).filter(m => m.id !== userId && m.name).map(m => firstName(m.name)));
-    const isHome = d => !d.isClaim && housemates.has(firstName(d.person));
+    const isHome = paidAtHome(household?.members, userId);
     const most = type === 'expense' ? homeTotal : 0;
     const paidBack = within(add(debts.filter(d => !isHome(d))), most);
     return [id, { paidBack, paidBackHome: within(add(debts.filter(isHome)), round2(most - paidBack)) }];
@@ -82,7 +91,7 @@ async function sharedEntry(user, id) {
   return entry;
 }
 
-/** Share an expense: each of the others owes an equal part of it. */
+/** Share an expense: each of the others owes an equal part of it. Returns who owes how much now. */
 export const splitEntry = inTurn(async (user, id, people, ways = people.length + 1) => {
   const names = [...new Set(people.map(tidyName).filter(Boolean))];
   if (!names.length) throw new UserError('Who are you splitting with? For example: split with Sam');
@@ -101,7 +110,7 @@ export const splitEntry = inTurn(async (user, id, people, ways = people.length +
     prisma.debt.createMany({ data: open }),
   ]);
   await countShares([entry.id]);
-  return { share, names: open.map(d => d.person) };
+  return open.map(({ person, amount }) => ({ person, amount }));
 });
 
 /** Check who pays something back and how much of it, by default all of it. */
@@ -117,7 +126,7 @@ export function readClaim(user, { person, amount }, most) {
 
 /**
  * Someone else pays an expense back: an employer, a client, the medical aid.
- * Claiming again replaces an open claim, which comes back as `replaced`.
+ * Claiming again replaces an open claim, which comes back as `replaced`. `left` still counts as spent.
  */
 export const claimEntry = inTurn(async (user, id, claim) => {
   const [{ debts: all, ...entry }] = await Promise.all([sharedEntry(user, id), checkRoom(user, 'debt')]);
@@ -128,8 +137,8 @@ export const claimEntry = inTurn(async (user, id, claim) => {
     prisma.debt.deleteMany({ where: { userId: user.id, receiptId: entry.id, isClaim: true, settledAt: null } }),
     prisma.debt.create({ data: { userId: user.id, receiptId: entry.id, isClaim: true, person, amount, note: entry.merchant } }),
   ]);
-  await countShares([entry.id]);
-  return { person, amount, replaced: earlier ? { person: earlier.person, amount: earlier.amount } : null };
+  const { paidBack } = (await countShares([entry.id])).get(entry.id);
+  return { person, amount, left: round2(entry.homeTotal - paidBack), replaced: earlier ? { person: earlier.person, amount: earlier.amount } : null };
 });
 
 /** Take back an open claim, or the open shares of a split. Returns how many there were. */
@@ -147,31 +156,66 @@ export async function lastClaimant(user) {
 }
 
 /** What others pay back of an expense, settled or not. */
-export const sharesOf = (user, receiptId) => prisma.debt.findMany({ where: { userId: user.id, receiptId: String(receiptId) } });
+export const sharesOf = (user, receiptId) => prisma.debt.findMany({ where: { userId: user.id, receiptId: String(receiptId) }, orderBy: { createdAt: 'asc' } });
+
+/**
+ * What everybody pays back once an expense turns out to have cost something else.
+ * Equal shares follow the amount, and so does a claim for all that is left. A claim for a
+ * part of it ("claim 50 from Acme") stays what it was, as far as the new amount allows.
+ * @param {Object[]} debts - in the order they were made
+ * @returns {{ share: Object[], amount: number }[]} the debts of each person, paid or not, and what they come to now
+ */
+function newShares(debts, before, entry) {
+  const people = [...Map.groupBy(debts, d => `${nameKey(d.person)}|${d.isClaim}`).values()];
+  const isAll = Math.abs(before.homeTotal) - Math.abs(add(debts)) < 0.05; // a third of it loses a cent
+  if (isAll) return people.map(share => ({ share, amount: add(share) * entry.homeTotal / before.homeTotal }));
+  // "It was in dollars": then so was the part they pay back.
+  const rate = entry.currency === before.currency ? 1 : (entry.homeTotal / entry.total) / (before.homeTotal / before.total);
+  // What there is to split: all but what was claimed before that.
+  let [was, now, room] = [before.homeTotal, entry.homeTotal, entry.homeTotal];
+  return people.map(share => {
+    const { isClaim } = share[0];
+    const amount = isClaim ? Math.min(add(share) * rate, room) : add(share) * now / was;
+    if (isClaim) [was, now] = [was - add(share), now - amount];
+    room -= amount;
+    return { share, amount };
+  });
+}
 
 /**
  * Keep shares and claims in line when the expense they are for is corrected.
  * @param {Object[]} [all] - from sharesOf(), when they were looked up already
+ * @returns {Promise<null | { now: { person: string, amount: number }[], was: Object[] }>} what changed: what they
+ *   still have to pay back of it, and the debts as they were, for restoreShares()
  */
 export async function rescaleDebts(user, entry, before, all = null) {
   if (['homeTotal', 'type', 'householdId'].every(key => entry[key] === before[key])) return null;
   all ||= await sharesOf(user, entry.id);
   if (!all.length) return null;
-  const factor = entry.homeTotal * before.homeTotal > 0 ? entry.homeTotal / before.homeTotal : 1;
+  const isOther = entry.homeTotal !== before.homeTotal && entry.homeTotal * before.homeTotal > 0;
   // What someone paid already stays, so the rest of their share takes up the difference.
-  const changed = factor === 1 ? [] : [...Map.groupBy(all, d => `${nameKey(d.person)}|${d.isClaim}`).values()].flatMap(share => {
+  const changed = !isOther ? [] : newShares(all, before, entry).flatMap(({ share, amount }) => {
     const open = share.filter(d => !d.settledAt);
-    const left = add(share) * factor - add(share.filter(d => d.settledAt));
-    return open.map(d => ({ ...d, amount: round2(left * d.amount / add(open)) }));
+    const left = amount - add(share.filter(d => d.settledAt));
+    return open.map(was => ({ was, person: was.person, amount: round2(left * was.amount / add(open)) })).filter(d => d.amount !== d.was.amount);
   });
   const isOpen = d => d.amount * entry.homeTotal > 0;
   await prisma.$transaction(changed.map(d => (isOpen(d)
-    ? prisma.debt.update({ where: { id: d.id }, data: { amount: d.amount } })
-    : prisma.debt.delete({ where: { id: d.id } }))));
+    ? prisma.debt.update({ where: { id: d.was.id }, data: { amount: d.amount } })
+    : prisma.debt.delete({ where: { id: d.was.id } }))));
   Object.assign(entry, (await countShares([entry.id])).get(entry.id));
-  const open = changed.filter(isOpen);
-  return open.length ? { share: open[0].amount, names: open.map(d => d.person) } : null;
+  if (!changed.length) return null;
+  const now = [...Map.groupBy(changed.filter(isOpen), d => nameKey(d.person)).values()].map(share => ({ person: share[0].person, amount: add(share) }));
+  return { now, was: changed.map(d => d.was) };
 }
+
+/** Undo what rescaleDebts() did, to the cent: a claim that no longer fitted has its own amount back. Returns what is paid back now. */
+export const restoreShares = inTurn(async (user, receiptId, debts) => {
+  await prisma.$transaction(debts.map(debt => prisma.debt.upsert({
+    where: { id: debt.id }, update: { amount: debt.amount }, create: { ...debt, userId: user.id, receiptId },
+  })));
+  return (await countShares([receiptId])).get(receiptId);
+});
 
 /** Everyone they ever shared something with, the latest first. To suggest names. */
 export async function knownPeople(user) {

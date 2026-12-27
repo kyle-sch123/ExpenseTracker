@@ -369,6 +369,11 @@ for (const [message, name, date] of AHEAD) {
   });
 }
 
+test('what they did not buy is not spending', () => {
+  for (const text of ["I didn't buy coffee 45", 'we never paid 500', 'i have not paid the plumber 500', "lunch wasn't 50", 'it wasnt 50', "haven't paid the 300 yet", 'cannot pay 500']) assert.equal(parse(text), null, text);
+  for (const text of ['forget me not flowers 80', 'lets not cook takeaways 120', 'coffee 45 not cash']) assert.ok(parse(text), text);
+});
+
 test('what was paid for a day ahead, or on a day that has passed, is spending', () => {
   for (const message of ['booked a flight 2500 next friday', 'paid 900 for tickets tomorrow', 'tickets 900 for tomorrow', 'hotel 3200 for 3 jan', 'coffee 45 on friday', 'groceries 800 on the 28th', 'gift 300 on 15 march']) {
     assert.ok(parse(message).every(e => !e.recurring && e.date <= TODAY), message);

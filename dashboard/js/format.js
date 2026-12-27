@@ -49,6 +49,20 @@ export function parseAmount(raw) {
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
 }
 
+/** "Sam", "Sam and Alex", "Sam, Alex and Kim" */
+export const listOf = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join(''));
+
+/** "Sam and Alex each owe you R 100.00 now.", "Acme owes you R 75.00 and Bob R 112.50 now." Of a refund: "You owe Sam and Alex R 50.00 each now." */
+export function owedText(shares, when = '') {
+  const isEqual = shares.every(s => s.amount === shares[0].amount);
+  if (shares[0].amount < 0) {
+    const sum = s => money(-s.amount);
+    return `You owe ${isEqual ? `${listOf(shares.map(s => s.person))} ${sum(shares[0])}${shares.length > 1 ? ' each' : ''}` : listOf(shares.map(s => `${s.person} ${sum(s)}`))}${when}.`;
+  }
+  const names = listOf(shares.map((s, i) => (isEqual ? s.person : `${s.person} ${i ? '' : 'owes you '}${money(s.amount)}`)));
+  return `${names}${isEqual ? ` ${shares.length === 1 ? 'owes' : 'each owe'} you ${money(shares[0].amount)}` : ''}${when}.`;
+}
+
 export const plural = (n, one, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 
 const UNITS = { weekly: 'week', monthly: 'month', yearly: 'year' };

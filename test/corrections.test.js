@@ -53,6 +53,20 @@ const PATCHES = [
   ['return by 15 jan', { returnBy: '2027-01-15' }],
   ['return within 30 days', { returnBy: '2027-01-25' }],
   ['that was a refund', { refund: true }],
+  ['it was a refund of 150', { refund: true, total: 150 }],
+  ['it was not a refund', { refund: false }],
+  ["that wasn't a refund", { refund: false }],
+  ["it's not for work", { isBusiness: false }],
+  ['it was not income', { type: 'expense' }],
+  ['it was a gift', { category: 'gifts' }],
+  // The right one comes with it.
+  ['it was not 50 but 60', { total: 60 }],
+  ["it wasn't groceries, it was gifts", { category: 'gifts' }],
+  ['it was gifts, not groceries', { category: 'gifts' }],
+  ['not cash but card', { paymentMethod: 'Card' }],
+  ['no wait 900', { total: 900 }],
+  ['oops 850 not 900', { total: 850 }],
+  ['nee 870', { total: 870 }],
   ['it was income', { type: 'income' }],
   ['tip was 20', { tip: 20 }],
   // A field name with a cue is a correction; without one it is something bought (below).
@@ -72,6 +86,22 @@ const PATCHES = [
   ['it was 60 for 2', { total: 60 }],
 ];
 for (const [text, want] of PATCHES) test(`"${text}" changes the last entry`, () => assert.deepEqual(patchOf(text), want));
+
+// What it was instead is still to be said.
+const ASKED = {
+  amount: ["it wasn't 50", 'it was not 50', 'not 50', 'wrong amount', 'the amount is wrong', "the total wasn't 50", "that's the wrong price", 'change the amount', 'it was not in dollars'],
+  category: ['it was not a gift', "it's not groceries", 'not groceries', 'wrong category', 'the category is not right', 'change category', 'fix the category', 'sorry, wrong category', 'it is in the wrong category'],
+  payment: ['it was not cash', 'not cash', 'change the payment method'],
+  shop: ['it was not at spar', 'wrong shop', 'change the name'],
+  date: ['it was not yesterday', 'the date is wrong', 'wrong day', 'update the date'],
+  note: ['change the note'],
+  any: ["that's wrong", 'wrong', "it isn't right", 'edit', 'change it', 'fix that', 'edit the last one', 'oops, wrong'],
+};
+for (const [field, texts] of Object.entries(ASKED)) {
+  test(`asked what it should be: ${field}`, () => {
+    for (const text of texts) assert.deepEqual(read(text), { action: 'ask', field: field === 'any' ? null : field }, text);
+  });
+}
 
 const REPLIES = [
   ['tip 20', { tip: 20 }],
@@ -96,6 +126,8 @@ const NOT_CORRECTIONS = [
   // New expenses that start like the name of a field.
   'total 800', 'shop 450', 'store 200', 'name tag 30', 'place mats 150', 'note book 45', 'tip 20', 'cat food 120',
   'wait lunch 80', 'no sugar 12', 'actually lunch 80', 'date night 600',
+  // About something with that name, or about nothing they bought.
+  'edit petrol', 'change groceries', 'fix the gate 300', 'correct', 'not today', 'not at spar', 'not now', 'it was not me', 'change the oil 900', 'it was not for 50 people',
 ];
 for (const text of NOT_CORRECTIONS) test(`"${text}" is not a correction`, () => assert.equal(read(text), null));
 

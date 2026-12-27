@@ -271,7 +271,7 @@ test('budgets, goals, debts, trips and categories', async () => {
   assert.equal(await status(user, 'POST', `/goals/${goal.id}/entries`, { amount: -5000 }), 400);
 
   const entry = await create({ merchant: 'Ocean Basket', amount: 300, category: 'dining' });
-  assert.deepEqual(await api('POST', `/receipts/${entry.id}/split`, { people: ['Sam', 'Thandi'] }), { share: 100, names: ['Sam', 'Thandi'] });
+  assert.deepEqual(await api('POST', `/receipts/${entry.id}/split`, { people: ['Sam', 'Thandi'] }), { shares: [{ person: 'Sam', amount: 100 }, { person: 'Thandi', amount: 100 }] });
   await api('POST', '/debts/settle', { person: 'sam' });
   assert.deepEqual((await api('GET', '/debts')).people.map(p => [p.person, p.amount]), [['Thandi', 100]]);
 
@@ -285,6 +285,34 @@ test('budgets, goals, debts, trips and categories', async () => {
   assert.equal(kids.category, 'kids-school');
   assert.equal((await api('DELETE', '/categories/kids-school?moveTo=gifts')).moved, 1);
   assert.equal((await api('GET', `/receipts/${kids.id}`)).category, 'gifts');
+});
+
+test('a category of their own is added once, and can get another emoji', async () => {
+  const add = body => app.api(user, 'POST', '/categories', body);
+  assert.equal((await add({ name: 'Stokvel' })).status, 201);
+  const again = await add({ name: 'stokvel ' });
+  assert.deepEqual([again.status, again.data.error], [409, '"Stokvel" already exists.']);
+  assert.equal((await add({ name: 'Stokvel', emoji: '🏆' })).status, 201);
+  const own = (await api('GET', '/categories')).categories.filter(c => c.custom);
+  assert.deepEqual(own.map(c => [c.key, c.emoji]), [['stokvel', '🏆']]);
+});
+
+test('search finds an amount: spent or refunded, on the slip or in rand, and the whole of a divided slip', async () => {
+  await create({ merchant: "Nando's", amount: 215 });
+  await create({ merchant: 'Edgars', amount: -215.5 });
+  await create({ merchant: 'Hotel', amount: 40, currency: 'USD' });
+  await create({ merchant: 'Bakery', amount: 21.5, note: 'table 40' });
+  await create({ merchant: 'Rent', amount: 8500 });
+  const makro = await create({ merchant: 'Makro', amount: 850 });
+  await api('POST', `/receipts/${makro.id}/parts`, { parts: [{ amount: 300, category: 'gifts' }] });
+  const found = async search => (await api('GET', `/receipts?search=${encodeURIComponent(search)}`)).entries.map(e => e.merchant).sort().join(' ');
+  for (const [search, merchants] of Object.entries({
+    215: "Edgars Nando's", '215.00': "Nando's", 'R 215,50': 'Edgars', 21.5: 'Bakery', 40: 'Bakery Hotel', $40: 'Hotel', 720: 'Hotel', 850: 'Makro Makro', 300: 'Makro',
+    '8 500': 'Rent', '8,500': 'Rent', R8500: 'Rent', 85: '', '1.2.3': '', '300 rand': '', 0: 'Bakery', // for the note "table 40"
+  })) assert.equal(await found(search), merchants, search);
+  // Each part of a divided slip is an entry, and the list says so.
+  assert.deepEqual([(await api('GET', '/receipts')).total, (await api('GET', '/receipts')).dividedSlips], [7, 1]);
+  assert.equal((await api('GET', '/receipts?search=300')).dividedSlips, 0);
 });
 
 test('rules can fix the past', async () => {

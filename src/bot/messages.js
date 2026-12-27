@@ -3,7 +3,7 @@
 import { settings, dashboardUrl } from '../config/settings.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import { formatDay, relativeDay } from '../utils/dates.js';
-import { cleanName } from '../utils/text.js';
+import { cleanName, listOf } from '../utils/text.js';
 import { categoryEmoji, categoryLabel } from '../config/categories.js';
 import { accountKind } from '../services/accounts.js';
 
@@ -132,10 +132,7 @@ export function batchCard(entries, { user, today, custom }) {
   return `✅ *${entries.length} saved: ${totals}*\n${shown.map(line).join('\n')}${rest}`;
 }
 
-const nameList = names => {
-  const shown = names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more`] : names;
-  return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}` : shown.join('');
-};
+const nameList = names => listOf(names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more`] : names);
 
 /** Lines on a slip that seem to belong elsewhere, as suggestParts() found them. */
 export function strayNote(entry, strays, custom = []) {
@@ -188,7 +185,7 @@ const HELP_TOPICS = [
 *summary* or *last week*: what you spent, by category
 *left*: what you can still spend this month
 *compare*: this month against the one before
-*recent* and *search spar*: find an expense
+*recent*, *search spar*, *search 215*: find an expense
 *price milk*: what you paid for it each time
 *how much on groceries in november?*: ask it in your own words`],
   ['bills', /^(?:bills?|reminders?|subscriptions?|instal+ments?|debit orders?)$/, '🔁 Bills and reminders', 'Rent, subscriptions, instalments', `🔁 *Bills and reminders*
@@ -212,6 +209,7 @@ const HELP_TOPICS = [
 
 *undo*: takes back the last thing
 *it was 50*, *category fuel*, *paid cash*, *that was yesterday*
+*wrong amount*, *it was not groceries*: and I ask what it should be
 *#holiday* adds a tag, *for work* marks it as business
 *200 of that was gifts*: part of it in another category
 *uber is always transport*: and I remember it
@@ -230,7 +228,8 @@ For an older expense, reply to my message about it, or say its name: *change cof
 
 *split with Sam*: straight after an expense
 *lent Sam 200*, *I owe Kim 100*, *Sam paid me back*
-*owed*: who owes what
+*owed*: who owes what, also what the others at home noted
+*paid Kim 100*: what you owe, paid back
 *claim from Acme*: someone pays an expense back
 *claims*: what is still to come
 *household*: share expenses and budgets at home

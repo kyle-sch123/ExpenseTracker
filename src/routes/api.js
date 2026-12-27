@@ -28,7 +28,7 @@ import {
 import { buildPersonalData } from '../services/exporter.js';
 import { contribute, createGoal, deleteGoal, listGoals, updateGoal } from '../services/goals.js';
 import {
-  createHousehold, getHousehold, joinHousehold, leaveHousehold, memberName, removeMember, renameHousehold, renewCode,
+  createHousehold, getHousehold, joinHousehold, leaveHousehold, memberName, owedAtHome, removeMember, renameHousehold, renewCode, repayAtHome,
 } from '../services/household.js';
 import { commitImport, previewCsv, previewTransactions } from '../services/importer.js';
 import { divideEntry, joinParts, suggestParts } from '../services/parts.js';
@@ -172,11 +172,12 @@ router.get('/receipts', route(async req => {
   const { page, limit, skip } = readPage(req.query);
   const filters = readFilters(req.query, req.user);
   const where = buildWhere(req.user, filters);
-  const [entries, groups] = await Promise.all([
+  const [entries, groups, divided] = await Promise.all([
     prisma.receipt.findMany({
       where, include: { debts: true }, orderBy: Object.hasOwn(SORTS, req.query.sort) ? SORTS[req.query.sort] : SORTS.newest, skip, take: limit,
     }),
     prisma.receipt.groupBy({ by: ['type'], where, _sum: { homeTotal: true, paidBack: true, paidBackHome: true }, _count: true }),
+    prisma.receipt.groupBy({ by: ['slipId'], where: { AND: [where, { slipId: { not: null } }] }, _count: true }),
   ]);
   const sums = type => groups.find(g => g.type === type)?._sum || {};
   const total = groups.reduce((n, g) => n + g._count, 0);
@@ -187,6 +188,7 @@ router.get('/receipts', route(async req => {
     spent: round2((sums('expense').homeTotal || 0) - getBack),
     received: round2(sums('income').homeTotal || 0),
     getBack,
+    dividedSlips: divided.filter(slip => slip._count > 1).length, // each part of one is an entry
   };
 }));
 
@@ -211,7 +213,7 @@ const outcome = (req, { entry, duplicate, bill, alerts, learned, shares }) => ({
   ...(duplicate && { duplicate: entryJson(duplicate.entry, req.user) }),
   ...(bill && { bill: billJson(bill) }),
   ...(learned && { learned }),
-  ...(shares && { shares }),
+  ...(shares?.now.length && { shares: shares.now }),
 });
 
 // The dashboard names the category itself, so a learned rule must not overrule it.
@@ -312,7 +314,7 @@ router.delete('/receipts/:id/parts', route(async req => ({ entry: entryJson(awai
 
 router.post('/receipts/:id/split', route(async req => {
   const people = (Array.isArray(req.body?.people) ? req.body.people : []).map(p => String(p)).slice(0, 20);
-  return splitEntry(req.user, req.params.id, people, req.body?.ways ? Number(req.body.ways) : undefined);
+  return { shares: await splitEntry(req.user, req.params.id, people, req.body?.ways ? Number(req.body.ways) : undefined) };
 }));
 
 /** An employer, a client or the medical aid pays this back. */
@@ -432,6 +434,9 @@ router.get('/debts', route(async req => ({
     person: p.person, amount: p.amount, claims: p.claims,
     entries: p.entries.map(({ id, amount, note, receiptId, isClaim, day }) => ({ id, amount, note, receiptId, isClaim, date: day })),
   })),
+  atHome: (await owedAtHome(req.user)).map(({ userId, person, amount, entries }) => ({
+    userId, person, amount, entries: entries.map(({ day, ...e }) => ({ ...e, date: day })),
+  })),
   names: await knownPeople(req.user),
 })));
 router.post('/debts', route(async (req, res) => {
@@ -443,6 +448,12 @@ router.post('/debts', route(async (req, res) => {
 router.post('/debts/settle', route(async req => {
   const { transfer, undo, ...result } = await settleDebt(req.user, req.body?.person, req.body?.amount);
   return { ...result, ...(transfer && { transfer: transferJson(transfer) }) };
+}));
+router.post('/debts/repaid', route(async req => {
+  const repaid = await repayAtHome(req.user, String(req.body?.userId || ''), req.body?.amount);
+  if (!repaid) throw new UserError('There is nothing open with them any more.', { status: 404 });
+  const { person, paid, over, isNew, transfer } = repaid;
+  return { person, paid, over, isNew, ...(transfer && { transfer: transferJson(transfer) }) };
 }));
 router.delete('/debts/:id', route(async req => { await deleteDebt(req.user, req.params.id); }));
 

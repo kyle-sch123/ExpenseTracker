@@ -3,7 +3,7 @@
 // spending: `cost` is what an entry really cost, `homeTotal` what was paid.
 
 import prisma from '../db.js';
-import { formatMoney, round2 } from '../utils/money.js';
+import { formatMoney, parseNumber, round2 } from '../utils/money.js';
 import {
   MONTHS, addDays, addMonths, daysInMonth, diffDays, formatDay, fromYmd, monthRange, toYmd, todayIn,
 } from '../utils/dates.js';
@@ -87,6 +87,7 @@ export function buildWhere(user, filters = {}) {
     const known = findMerchant(search, { isName: true })?.name;
     and.push({
       OR: [
+        ...withAmount(search),
         { merchant: like(search) }, ...(known ? [{ merchant: like(known) }] : []),
         { note: like(search) }, { category: like(String(search).replace(/\s+/g, '-')) },
         { tags: { has: String(search).toLowerCase().replace(/^#/, '') } }, { items: { some: { name: like(search) } } },
@@ -94,6 +95,16 @@ export function buildWhere(user, filters = {}) {
     });
   }
   return { AND: and };
+}
+
+/** "215" → 215.00 up to 215.99, "R 215,50" → that amount, both spent and refunded. In the currency on the slip or their own, and also of a whole slip that was divided. */
+function withAmount(search) {
+  const said = String(search).trim().match(/^(?:r|zar|[$€£])?\s*(\d[\d\s.,]*)$/i)?.[1];
+  const from = said ? parseNumber(said, { dotThousands: true }) : null;
+  if (!from) return [];
+  const to = Number.isInteger(from) && !/[.,]\d{1,2}$/.test(said) ? from + 0.994 : from;
+  const [least, most] = [round2(from) - 0.001, round2(to) + 0.001];
+  return ['total', 'homeTotal', 'slipTotal'].flatMap(field => [{ [field]: { gte: least, lte: most } }, { [field]: { gte: -most, lte: -least } }]);
 }
 
 /** Whether sums are about one person. For a whole household, what a housemate pays back is still spent. */

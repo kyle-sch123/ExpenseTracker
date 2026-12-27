@@ -331,23 +331,34 @@ function goals(url) {
 function owed(url) {
   reload = () => loadInto(region, () => api('/debts'), data => {
     const toYou = data.people.filter(p => p.amount > 0).reduce((n, p) => n + p.amount, 0);
-    const fromYou = data.people.filter(p => p.amount < 0).reduce((n, p) => n - p.amount, 0);
+    const fromYou = data.people.filter(p => p.amount < 0).reduce((n, p) => n - p.amount, 0) + data.atHome.reduce((n, p) => n + p.amount, 0);
     const head = h('div', { class: 'spread' },
       h('div', { class: 'row owed-sum' },
         h('div', null, h('p', { class: 'muted small', text: 'You are owed' }), h('p', { class: 'figure num', text: money(toYou) })),
         h('div', null, h('p', { class: 'muted small', text: 'You owe' }), h('p', { class: 'figure num', text: money(fromYou) }))),
       h('button', { type: 'button', class: 'btn btn-primary', onclick: () => debtForm() }, icon('plus', { size: 18 }), 'Add'));
-    if (!data.people.length) {
+    if (!data.people.length && !data.atHome.length) {
       return [head, h('div', { class: 'card' }, empty({
         title: 'Nobody owes anybody', text: 'Keep track of money you lent or borrowed. You can also split an expense from its own page, and each person’s share lands here.',
         actions: [h('button', { type: 'button', class: 'btn btn-primary', text: 'Add what is owed', onclick: () => debtForm() })],
       }))];
     }
-    return [head, h('div', { class: 'grid grid-2' }, data.people.map(p => {
+    const title = (person, amount) => h('div', { class: 'spread' }, h('h2', { class: 'card-title', text: person }),
+      h('span', { class: 'row' }, h('span', { class: `badge ${amount > 0 ? 'badge-good' : 'badge-warn'}`, text: amount > 0 ? 'Owes you' : 'You owe' }), h('strong', { class: 'num', text: money(Math.abs(amount)) })));
+    return [head, h('div', { class: 'grid grid-2' }, data.atHome.map(p => h('article', { class: 'card stack' },
+      title(p.person, -p.amount),
+      h('ul', { class: 'list' }, p.entries.map(e => h('li', { class: 'list-row' },
+        h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: e.note }),
+          h('span', { class: 'list-sub' }, formatDay(e.date, { today: app.today }), ' · ', h('a', { href: link('/transactions', { entry: e.receiptId }), text: 'the expense' }))),
+        h('span', { class: 'num', text: `−${money(e.amount)}` })))),
+      h('p', { class: 'small muted', text: `${p.person} noted this, so ${p.person} ticks it off.` }),
+      h('div', { class: 'row' }, actionButton('I paid it all back', async () => {
+        const r = await api('/debts/repaid', { method: 'POST', body: { userId: p.userId } });
+        toast(r.isNew ? `Noted. ${r.person} is asked to tick it off.` : `You noted that already today. ${r.person} still has to tick it off.`);
+      }, { iconName: 'check' })))), data.people.map(p => {
       const theyOwe = p.amount > 0;
       return h('article', { class: 'card stack' },
-        h('div', { class: 'spread' }, h('h2', { class: 'card-title', text: p.person }),
-          h('span', { class: 'row' }, h('span', { class: `badge ${theyOwe ? 'badge-good' : 'badge-warn'}`, text: theyOwe ? 'Owes you' : 'You owe' }), h('strong', { class: 'num', text: money(Math.abs(p.amount)) }))),
+        title(p.person, p.amount),
         h('ul', { class: 'list' }, p.entries.map(e => h('li', { class: 'list-row' },
           h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: e.note || (e.amount > 0 ? 'Lent' : 'Borrowed') }),
             h('span', { class: 'list-sub' }, formatDay(e.date, { today: app.today }), e.receiptId && [' · ', h('a', { href: link('/transactions', { entry: e.receiptId }), text: 'the expense' })], e.isClaim && ' · pays it back')),

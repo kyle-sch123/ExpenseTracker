@@ -281,8 +281,8 @@ async function addToSavings(ctx, name, text) {
   return said?.amount && !said.rest ? record(ctx, ctx.accounts, { ...sum(said), date, to: account }) : false;
 }
 
-/** "took 500 out of savings" goes to the main account; "took 50 from my wallet for taxi" is spending. */
-const tookOut = (ctx, text) => (/\bfor\b/i.test(text) ? false : moved(ctx, text));
+/** "took 500 out of savings" goes to the main account; "took 50 from my wallet for taxi" is spending, and "took a loan from Capitec" a debt. */
+const tookOut = (ctx, text) => (/\bfor\b|\bloan\b.*\sfrom\s/i.test(text) ? false : moved(ctx, text));
 
 /** "paid 2000 on my credit card", when that is an account: what was bought with it already counted. */
 async function paidOff(ctx, text) {

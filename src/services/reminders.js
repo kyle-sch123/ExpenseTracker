@@ -5,6 +5,7 @@ import { categoryEmoji } from '../config/categories.js';
 import { addDays, diffDays, formatDay } from '../utils/dates.js';
 import { formatMoney } from '../utils/money.js';
 import { listAccounts, withCards } from './accounts.js';
+import { nameKey, openDebts } from './debts.js';
 import { dueBetween, isBillFor, isOnce, listRecurring } from './recurring.js';
 
 // The end of an id tells the bills of one person apart, and lets 27 of them fit in a button.
@@ -88,6 +89,10 @@ export async function renew(user, notice, today) {
     const isNamed = d => notice.body.includes(formatDay(d.date, { today: d.date, weekday: true }));
     const due = [...Map.groupBy(dueSoon(billsInButton(await listRecurring(user), ids), day), d => d.bill.id).values()].map(dates => dates.find(isNamed) || dates[0]);
     return due.length ? { ...notice, ...billReminder(due, day) } : null;
+  }
+  if (about === 'repaid') {
+    const name = notice.buttons[0].id.split(':').slice(2).join(':');
+    return (await openDebts(user)).some(p => p.amount > 0 && nameKey(p.person) === nameKey(name)) ? notice : null;
   }
   return notice;
 }

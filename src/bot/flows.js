@@ -23,7 +23,7 @@ import { leaveNow, ownBudget, runCommand } from './commands.js';
 import { isUndo, parseCorrection, parseNamedChange } from './corrections.js';
 import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, splitNote } from './entries.js';
 import { plural } from './messages.js';
-import { answerLender } from './people.js';
+import { answerLender, gotBack } from './people.js';
 import { reverse, undoLast } from './undo.js';
 import { extractAmount, findAmount, looksLikeQuestion, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
 
@@ -217,7 +217,7 @@ export async function continueFlow(ctx, text) {
     const paid = text.match(/^paid\s+(.+)$/i)?.[1].toLowerCase(); // "bill credit card 3000", "paid credit card"
     const isPayment = PAID_CARD.test(text) || (paid && session.data.said?.toLowerCase().includes(paid));
     const failed = session.data.kind === 'failed';
-    if ((failed || REDO.has(session.data.kind)) && session.data.said && !ctx.replyTo && !isPayment && parseCorrection(text, ctx)?.action === 'patch') {
+    if ((failed || REDO.has(session.data.kind)) && session.data.said && !ctx.replyTo && !isPayment && ['patch', 'ask'].includes(parseCorrection(text, ctx)?.action)) {
       await setSession(ctx.user.phone, 'done', session.data);
       const again = failed ? 'Nothing was saved, so please send all of it again.' : 'Send *undo*, and then all of it again the right way.';
       await ctx.reply(`Do you mean *${session.data.said}*? ${again}\n_To change an expense, reply to the message about it._`);
@@ -225,8 +225,16 @@ export async function continueFlow(ctx, text) {
     }
     return false;
   }
+  const { last } = session.data || {}; // a question about an entry keeps what was done before it
+  const isUndone = isUndo(text) && /^undo/i.test(text);
+  if (last && isUndone && !ctx.replyTo) {
+    await undoLast(ctx, last, text);
+    return true;
+  }
+  ctx.last = last;
   const step = STEPS[session.step];
-  if (!step || LEAVES_FLOW.test(text) || IS_COMMAND.test(text)) return false;
+  const deletesIt = session.step === 'edit' && isUndo(text) && !isUndone; // what they are changing
+  if (!step || (!deletesIt && (LEAVES_FLOW.test(text) || IS_COMMAND.test(text)))) return false;
   const data = session.data || {};
   const open = session.step !== 'how-much' || data.asked; // a lookup is not a question
   const isAnswer = session.step === 'card' && /^nothing$/i.test(text); // is owed on it
@@ -378,6 +386,7 @@ export async function handleAction(ctx, id) {
       }
       case 'acct': await handleAccountAction(ctx, action, value); return true;
       case 'count': await countAnyway(ctx, action, value); return true;
+      case 'repaid': await gotBack(ctx, action, value); return true;
       case 'claim': { // the undo button: "drop:<entry>", or "back:<entry>:<amount>:<person>" for the claim it replaced
         const [entryId, amount, ...name] = value.split(':');
         await clearSession(ctx.user.phone);

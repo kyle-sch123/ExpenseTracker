@@ -46,16 +46,18 @@ export async function isValidCategory(userId, key) {
 export const addCategory = inTurn(async (userId, name, { emoji, color } = {}) => {
   const key = categoryKey(name);
   if (!key) throw new UserError('Please give the category a name.');
-  if (builtInCategory(key)) throw new UserError(`"${categoryLabel(key)}" already exists.`, { status: 409 });
-  const count = (await customCategories(userId)).length;
-  if (count >= 40) throw new UserError('You can have up to 40 of your own categories.');
+  const own = await customCategories(userId);
+  const isKnown = own.some(c => c.name === key);
+  if (builtInCategory(key) || (isKnown && !emoji && !color)) throw new UserError(`"${categoryLabel(key)}" already exists.`, { status: 409 });
+  const count = own.length;
+  if (count >= 40 && !isKnown) throw new UserError('You can have up to 40 of your own categories.');
   const data = {
     emoji: emoji || '🏷️',
     color: /^#[0-9a-f]{6}$/i.test(color || '') ? color : PALETTE[count % PALETTE.length],
   };
   const category = await prisma.category.upsert({
     where: { userId_name: { userId, name: key } },
-    update: emoji || color ? data : {},
+    update: data,
     create: { userId, name: key, ...data },
   });
   forget();

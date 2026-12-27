@@ -3,7 +3,7 @@
 import { h, icon, replace, uid } from '../dom.js';
 import { api } from '../api.js';
 import { app, category, categoriesOf, memberName } from '../store.js';
-import { billText, currencyOptions, money, parseAmount, plural } from '../format.js';
+import { billText, currencyOptions, money, owedText, parseAmount, plural } from '../format.js';
 import { formatDay } from '../dates.js';
 import { suggestNames } from '../people.js';
 import { navigate } from '../router.js';
@@ -252,6 +252,7 @@ function editForm(entry, { dialog, changed }) {
     set('currency', f.currency.value, entry.currency);
     set('date', f.date.value, entry.date);
     set('category', f.category.value, entry.category);
+    if (out.merchant && entry.category !== 'other') out.category = f.category.value; // the one they see stays, also with another shop
     set('paymentMethod', f.paymentMethod.value || null, entry.paymentMethod);
     if (f.account) set('accountId', f.account.value || null, entry.accountId || null);
     set('note', f.note.value || null, entry.note);
@@ -274,7 +275,7 @@ function editForm(entry, { dialog, changed }) {
       saved = true;
       dialog.close();
       const { learned, shares } = result;
-      toast(['Saved.', learned && `${learned.merchant} goes under ${category(learned.category).label} from now on.`, billText(result.bill), shares && `${owes(shares.names)} you ${money(shares.share)} now.`].filter(Boolean).join(' '),
+      toast(['Saved.', learned && `${learned.merchant} goes under ${category(learned.category).label} from now on.`, billText(result.bill), shares && owedText(shares, ' now')].filter(Boolean).join(' '),
         learned ? { action: 'Undo the rule', onAction: () => forget(learned) } : {});
       for (const text of result.alerts || []) setTimeout(() => toast(text.replace(/^\S+\s/, ''), { kind: 'error', seconds: 9 }), 600);
       changed();
@@ -431,8 +432,6 @@ function partsBox(entry, { open, isBlocked, onDivided, onJoined }) {
 
 // ── Split with people ────────────────────────────────────────────────────────
 
-const owes = names => `${names.join(' and ')} ${names.length === 1 ? 'owes' : 'each owe'}`;
-
 /**
  * Money that comes back: friends who owe a share, or someone who pays it back (an employer,
  * a client, the medical aid). What comes back is not counted as the person's own spending.
@@ -503,7 +502,7 @@ function splitBox(first, changed) {
       const result = await api(`/receipts/${entry.id}/split`, { method: 'POST', body: { people: people.value.split(',').map(t => t.trim()).filter(Boolean) } });
       await fresh();
       people.input.value = '';
-      toast(`${owes(result.names)} you ${cash(result.share)}.`);
+      toast(owedText(result.shares));
     });
   });
   for (const [input, button] of [[who.input, claim], [howMuch.input, claim], [people.input, split]]) {

@@ -372,6 +372,8 @@ function changePayment(bills, before, data) {
   return { id: known.id, record: plan.record, bill: plan.bill, updates: [update(known, { ...undone, ...plan.data })] };
 }
 
+const categoryOfShop = async (userId, merchant) => (await findRule(userId, merchant))?.category || guessCategory(userId, merchant);
+
 /**
  * Change an entry. Only the fields present in `patch` are touched. A new
  * category is remembered for the shop unless `learn` is false.
@@ -402,11 +404,10 @@ export const updateEntry = inTurn(async (user, id, patch, { learn = true, today 
   if (has('category')) {
     if (!(await isValidCategory(user.id, patch.category))) throw new UserError('That category does not exist.');
     data.category = String(patch.category);
-  } else if (data.merchant && before.category === 'other' && (data.type ?? before.type) === 'expense') {
-    // Now that the shop is known, file it properly.
-    const rule = await findRule(user.id, data.merchant);
-    const guess = rule?.category || await guessCategory(user.id, data.merchant);
-    if (guess) data.category = guess;
+  } else if (data.merchant && (data.type ?? before.type) === 'expense') {
+    // Another shop sells other things, so a category that came with the old one goes with it.
+    const [old, next] = await Promise.all([before.merchant, data.merchant].map(name => categoryOfShop(user.id, name)));
+    if (next && [old, 'other'].includes(before.category)) data.category = next;
   }
   if (has('subtotal')) data.subtotal = optionalAmount(patch.subtotal, 'subtotal');
   if (has('tax')) data.tax = optionalAmount(patch.tax, 'VAT amount');

@@ -507,7 +507,26 @@ test('"my brother" and "the bank" are people one can owe', async () => {
   assert.equal((await entries()).length, 0);
 });
 
-test('a payment settles a debt only in the right direction and without "for"', async () => {
+test('the dashboard, however they ask for it', async () => {
+  for (const ask of ['dashboard', 'my dashboard', 'open the dashboard', 'send me the link', 'show my website']) assert.match(await say(ask), /Your private dashboard/, ask);
+});
+
+test('who paid for it: they ask when it was somebody else, and "just" is nobody', async () => {
+  for (const [text, saved] of Object.entries({
+    'just paid for lunch 150': 'Lunch150', 'also paid for parking 20': 'Parking20', 'already paid for petrol 300': 'Petrol300', 'yesterday paid for lunch 90': 'Lunch90', 'then paid 40 for bread': 'Bread40',
+  })) { await say(text); assert.equal((await amounts()).at(-1), saved, text); }
+  const before = (await amounts()).length;
+  const [asked] = await app.say(user, 'my brother paid 500 for the fridge');
+  assert.match(asked.text, /\*I owe My brother 500 for fridge\*[\s\S]*\*fridge 500\*/);
+  assert.equal((await amounts()).length, before);
+  const tap = title => app.tap(user, asked.buttons.find(b => b.title.includes(title)).id);
+  assert.match((await tap('I owe'))[0].text, /You owe My brother \*R 500\.00\*/);
+  assert.match((await tap('My own'))[0].text, /\*Fridge\*: \*R 500\.00\*/);
+  for (const text of ['just lent Sam 200', 'I have lent 50 to Sam', 'we also owe Kim 90']) assert.match(await say(text), /Noted/, text);
+  assert.match(await say('already paid kim 90'), /All settled with Kim/);
+});
+
+test('a payment settles a debt only in the right direction, and not for something else', async () => {
   await say('lent Sam 200');
   await say('paid Sam 300 for the tyres');
   assert.deepEqual(await amounts(), ['Sam300']);
@@ -557,6 +576,87 @@ test('corrections with both numbers change the last expense', async () => {
     assert.equal((await only()).total, total, text);
   }
   assert.equal(app.state.aiRequests.length, 0);
+});
+
+test('a refund stays one when its amount is corrected, until they say that it was none', async () => {
+  await say('refund 100 at spar');
+  assert.match(await say('it was 200'), /\*Spar\*: \*-R 200\.00\*/);
+  assert.match(await say('it was not a refund'), /\*Spar\*: \*R 200\.00\*[\s\S]*Groceries/);
+  await say('undo');
+  assert.equal((await only()).total, -200);
+  assert.match(await say('it was a refund of 150'), /-R 150\.00/);
+  const [menu] = await app.say(user, 'edit');
+  await app.tap(user, button(menu, 'Amount'));
+  await say('175');
+  assert.equal((await only()).total, -175);
+  await say('salary 5000');
+  assert.match(await say('that was a refund'), /-R 5,000\.00/);
+  const last = (await entries()).pop();
+  assert.deepEqual([last.type, last.category], ['expense', 'other'], 'nor is it earned');
+});
+
+test('"not that" asks what it was, and files nothing under what it was not', async () => {
+  await say('spar 100');
+  const asks = async (text, question, answer, want) => {
+    assert.match(await say(text), question, text);
+    await say(answer);
+    const { total, category, paymentMethod, merchant } = await only();
+    assert.deepEqual({ total, category, paymentMethod, merchant }, { total: 100, category: 'groceries', paymentMethod: null, merchant: 'Spar', ...want }, text);
+    await say('undo');
+  };
+  await asks('it was not a gift', /Which category for \*Spar\*/, 'clothes', { category: 'shopping' });
+  await asks("it wasn't 50", /\*Spar\*: R 100\.00[\s\S]*What was the amount/, '70', { total: 70 });
+  await asks('it was not cash', /How did you pay/, 'card', { paymentMethod: 'Card' });
+  await asks('wrong shop', /What is the shop/, 'the corner cafe', { merchant: 'The corner cafe', category: 'dining' });
+  assert.match(await say("that's wrong"), /What should change\?\n.*Spar/);
+  for (const text of ["I didn't buy coffee 45", 'we never paid 500', 'i have not paid the plumber 500', "supper wasn't 80"]) {
+    app.state.aiAnswers.push(heard({ intent: 'other' }));
+    await say(text);
+  }
+  assert.deepEqual(await amounts(), ['Spar100']);
+  await say('budget groceries 3000');
+  assert.match(await say("that's wrong"), /Do you mean \*budget groceries 3000\*/);
+});
+
+test('the edit menu can be answered in words, and "undo" still means what was done before it', async () => {
+  const menu = async () => (await app.say(user, 'edit coffee'))[0];
+  await say('coffee 45');
+  await say('lunch 80');
+  const coffee = () => app.prisma.receipt.findFirst({ where: { merchant: 'Coffee' } });
+  await menu();
+  assert.match(await say('50'), /\*Coffee\*: \*R 50\.00\*/);
+  await menu();
+  assert.match(await say('the amount'), /\*Coffee\*[\s\S]*What was the amount/);
+  assert.match(await say('undo'), /Changed back[\s\S]*\*Coffee\*: \*R 45\.00\*/, 'the change before the question');
+  await menu();
+  assert.match(await say('it was yesterday'), /\*Coffee\*[\s\S]*Yesterday/);
+  await menu();
+  assert.match(await say('never mind'), /left it as it is/);
+  await menu();
+  await say('tea 20'); // a new one
+  assert.deepEqual([(await coffee()).total, await amounts()], [45, ['Coffee45', 'Lunch80', 'Tea20']]);
+  await menu();
+  assert.match(await say('today'), /Today/i, 'a question in between is answered');
+  assert.match(await say('undo'), /Removed.*Tea/s, 'and what was done last is taken back');
+  const [updated] = await app.say(user, 'lunch should be 90');
+  await app.tap(user, button(updated, 'Edit'));
+  assert.match((await app.tap(user, button(updated, 'Undo')))[0].text, /Changed back[\s\S]*R 80\.00/);
+  await menu();
+  await say('the note');
+  assert.match(await say('delete it'), /Removed.*Coffee/s);
+  assert.deepEqual(await amounts(), ['Lunch80']);
+});
+
+test('another shop, another category, unless they chose the one it has', async () => {
+  await say('spar 100');
+  await say('it was at engen');
+  assert.deepEqual([(await only()).merchant, (await only()).category], ['Engen', 'gas']);
+  await say('undo');
+  assert.deepEqual([(await only()).merchant, (await only()).category], ['Spar', 'groceries']);
+  await say('gift 200 at spar');
+  await say('it was at engen');
+  const last = (await entries()).pop();
+  assert.deepEqual([last.merchant, last.category], ['Engen', 'gifts']);
 });
 
 test('an amount with a minus is what was spent, and "refund" by itself is about the last expense', async () => {

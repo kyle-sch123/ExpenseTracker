@@ -13,7 +13,9 @@ import { matchCategory } from '../config/categories.js';
 import { extractAmount, extractFrequency, extractPayment, takeAccount, takePrivate, takePromises } from './quickAdd.js';
 
 const UNDO = /^(?:undo|undo (?:that|last|it)|(?:delete|remove|scrap|cancel|erase) (?:that|this|it|(?:the |my )?last(?: one| expense| entry)?)|delete|remove|verwyder|kanselleer dit)$/i;
-const LEAD = /^(?:no|nope|sorry|oops|ag|actually|correction|fix|change|edit)\b[\s,:]*(?:that|it|last)?\s*(?:to|was|is|should be)?\s*/i;
+// "Actually 55", "change it to 60", "fix 60". Not "edit petrol", which is about an expense with that name.
+const LEAD = /^(?:(?:no|nope|sorry|oops|ag|actually|correction)\b[\s,:]*(?:that|it|last)?\s*(?:to|was|is|should be)?|(?:fix|change|edit)\b[\s,:]*(?:(?:that|it|last)\s+)?(?:(?:to|should be)\b|(?=(?:r\s?|[$€£])?\d)))\s*/i;
+const CORRECTS = /^(?:no|nope|nee|sorry|oops|ag|actually|wait|correction|fix|change|edit)\b/i;
 // "ag sorry it was 54", "nee dit was 50": politeness in front of the correction itself.
 const SOFTENERS = /^(?:(?:no(?!\s+name\b)|nope|nee|ja|sorry|oops|ag|eish|askies|jammer|wait|oh|hold on|hang on)\b[\s,!.]*)+(?=\S)/i;
 const NUMBER = '(?:(?:r|[$€£])\\s?)?(?:\\d{1,3}(?:\\s\\d{3})+(?:[.,]\\d{1,2})?|\\d[\\d.,]*)k?';
@@ -71,10 +73,29 @@ export function readPlace(text, custom) {
 }
 
 const REFUND = /^(?:it was |that was |that's |it's )?(?:a )?refund(?:ed)?$/i;
+const REFUND_OF = new RegExp(`^(?:it was|that was|that's|it's)\\s+(?:a\\s+)?refund\\s+of\\s+(${NUMBER})$`, 'i');
 const isOnly = (said, text) => said.test(String(text).trim().replace(/[.!]+$/, ''));
 export const isUndo = text => isOnly(UNDO, text);
 /** "Undo", "refund": said by itself this is about the last expense, whatever else the word can mean. */
 export const isAboutLast = text => isUndo(text) || isOnly(REFUND, text);
+
+const FIELD = '(?:category|date|day|amount|price|total|cost|shop|store|place|name|notes?|payment(?:\\s+method)?|tip)';
+// Each field, in the words that parseCorrection() reads.
+const FIELD_CUES = [
+  [/^cat/i, 'category '], [/^da/i, 'date '], [/^(?:amount|price|total|cost)/i, 'amount '], [/^(?:shop|store|place|name)/i, 'shop: '],
+  [/^note/i, 'note: '], [/^payment/i, 'payment '], [/^tip/i, 'tip: '],
+];
+const cueOf = field => FIELD_CUES.find(([pattern]) => pattern.test(field))[1];
+
+// Something is not right, and what it should be is still to be said: "wrong amount", "the date is wrong", "change the category".
+const WRONG = '(?:wrong|incorrect|not\\s+(?:right|correct))';
+const WRONG_FIELD = new RegExp(`^(?:(?:(?:it|that|this)(?:'s|\\s+(?:is|was))\\s+)?(?:(?:in\\s+)?the\\s+)?(?:wrong|incorrect)\\s+(${FIELD})|(?:the\\s+)?(${FIELD})\\s+(?:is\\s+|was\\s+)?${WRONG}|(?:change|edit|fix|correct|update)\\s+(?:the\\s+|its\\s+)?(${FIELD}))$`, 'i');
+const ALL_WRONG = new RegExp(`^(?:(?:(?:it|that|this)(?:'s|\\s+(?:is|was))\\s+)?${WRONG}|change|edit|fix|(?:change|edit|fix|correct|update)\\s+(?:it|that|this|(?:the\\s+)?last(?:\\s+(?:one|expense|entry))?))$`, 'i');
+// "It was not groceries", "the amount wasn't 50", "not cash".
+const NOT_SO = /^((?:it|that|this|the\s+(?:amount|total|price|date|shop|category))(?:'s|\s+(?:is|was))\s+)?not\s+(.+)$/i;
+const INSTEAD = /^(.+?)(?:,\s+(?:but\s+)?|\s+but\s+|\s+rather\s+)(?:(?:it|that)(?:'s|\s+(?:is|was))\s+|rather\s+)?(.+)$/i;
+// Which question belongs to what they deny.
+const DENIED = [['total', 'amount'], ['currency', 'amount'], ['category', 'category'], ['paymentMethod', 'payment'], ['accountId', 'payment'], ['merchant', 'shop'], ['date', 'date']];
 
 const EVENLY = /[\s,(]+(?:50\s*[/-]\s*50|equally|evenly|half(?:[\s-]+half)?|halves|please|pls)\b\)?/gi;
 
@@ -142,7 +163,8 @@ export function goalDeadline(input, today) {
  * @returns {null | { action: 'undo' } | { action: 'split', people: string[], ways?: number, share?: number }
  *   | { action: 'repeat', recurring: Object } | { action: 'patch', patch: Object }
  *   | { action: 'divide', amount?: number, item?: string, category?: string, isBusiness?: boolean }
- *   | { action: 'claim', person?: string|null, amount?: number, currency?: string, drop?: boolean }}
+ *   | { action: 'claim', person?: string|null, amount?: number, currency?: string, drop?: boolean }
+ *   | { action: 'ask', field: string|null }} ask: what it should be, for one field or, without one, for any
  */
 export function parseCorrection(input, { today, custom = [], accounts = [], replying = false }) {
   const text = tidy(input);
@@ -199,6 +221,7 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
   const promises = readPromises(text, today);
   if (promises) return Object.keys(promises).length ? patch(promises) : null;
   if (REFUND.test(text)) return patch({ refund: true });
+  if ((m = text.match(REFUND_OF))) return patch({ refund: true, ...amountPatch(extractAmount(m[1])) });
   if (/^(?:it was |that was |that's |it's )?(?:income|money in)$/i.test(text)) return patch({ type: 'income' });
   if (/^(?:it was |that was |that's |it's )?(?:an expense|expense not income|money out)$/i.test(text)) return patch({ type: 'expense' });
   // "tip 20", "shop 450", "total 800" and "cat food 120" are things people buy.
@@ -235,12 +258,33 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
   const right = plain.match(FIRST_IS_RIGHT) || plain.match(SECOND_IS_RIGHT);
   if (right) return patch(amountPatch(extractAmount(right[1])));
 
+  // ── "wrong amount", "it was not groceries" ─────────────────────────────────
+  if ((m = plain.match(WRONG_FIELD))) {
+    const field = cueOf(m[1] || m[2] || m[3]).replace(/\W+$/, '');
+    return { action: 'ask', field: field === 'tip' ? null : field };
+  }
+  if (ALL_WRONG.test(plain)) return { action: 'ask', field: null };
+  if ((m = plain.match(NOT_SO))) {
+    const [, isAbout, what] = m;
+    const instead = what.match(INSTEAD);
+    const change = instead && parseCorrection(`it was ${instead[2]}`, { today, custom, accounts });
+    if (change) return change;
+    if (/^(?:a\s+)?refund(?:ed)?$/i.test(what)) return patch({ refund: false });
+    if (WORK.test(what)) return patch({ isBusiness: false });
+    if (/^(?:income|money in)$/i.test(what)) return patch({ type: 'expense' });
+    const fields = readFields(what, { today, custom, accounts }) || {};
+    const field = DENIED.find(([key]) => key in fields)?.[1];
+    // By itself "not today" need not be about an expense.
+    return field && (isAbout || replying || !['shop', 'date'].includes(field)) ? { action: 'ask', field } : null;
+  }
+
   // ── "it was 50", "actually 55 at Spar yesterday" ───────────────────────────
   const said = plain.match(/^(?:it|that|this|the (?:amount|total|price|date))\s*(?:'s|\s(?:was|is|should be|should have been|should've been|cost))\s+(?:actually |really |only |rather )?(.+)$/i)
     || plain.match(/^(?:was|should be|make it|make that|dit was|i meant|meant)\s+(?:actually |only |rather )?(.+)$/i);
   // "at Vida", sent after "coffee 45".
   const where = /^(?:at|from|@)\s+\S+(?:\s+\S+){0,3}$/i.test(text) ? text : null;
-  const lead = LEAD.test(text) && /^(?:no|nope|sorry|oops|ag|actually|wait|correction|fix|change|edit)\b/i.test(text) ? text.replace(LEAD, '') : null;
+  const bare = plain.replace(LEAD, '');
+  const lead = CORRECTS.test(text) && bare !== text ? bare : null;
   const rest = said ? said[1] : (lead || where || (replying ? text : null));
   if (!rest) return null;
   const read = readFields(rest, { today, custom, accounts });
@@ -253,12 +297,6 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
 
 const THE = '(?:(?:the|my|our|that|this|last|latest|previous)(?:\\s+|$))*';
 const THING = '(?:one|expense|entry|purchase|slip|receipt|transaction|payment)';
-const FIELD = '(?:category|date|day|amount|price|total|cost|shop|store|place|name|notes?|payment(?:\\s+method)?|tip)';
-// Each field, in the words that parseCorrection() reads.
-const FIELD_CUES = [
-  [/^cat/i, 'category '], [/^da/i, 'date '], [/^(?:amount|price|total|cost)/i, 'amount '], [/^(?:shop|store|place|name)/i, 'shop: '],
-  [/^note/i, 'note: '], [/^payment/i, 'payment '], [/^tip/i, 'tip: '],
-];
 const FIELD_OF = new RegExp(`^${THE}(${FIELD})(?:\\s+(?:of|for|on)\\s+(.+))?$`, 'i'); // "the category", "category of lunch"
 const OF_FIELD = new RegExp(`^(.+?)(?:'s)?\\s+(${FIELD})$`, 'i'); // "lunch category", "spar's date"
 const NO_NAME = /^(?:i|we|you|he|she|they|it|there|these|those|some(?:one|body|thing)|every(?:one|body|thing)|nothing|anything|all|things?|stuff|what|which|who|where|when|why|how|limit|reminders?|summary|currency|language|time ?zone|link|password|pin)\b/i;
@@ -308,16 +346,18 @@ export function parseNamedChange(input, { today, custom = [] }) {
     const isLast = read && !read.name && !read.date && !read.amount;
     return read && { ...read, said, certainty: isLast ? 'sure' : certainty };
   };
-  /** The same for "the date of lunch", "lunch's price" and "the category": only that field changes. */
+  /** "the date of lunch", "lunch's price", "the category" → what it is about, and which field of it */
+  const fieldOf = what => {
+    const of = what.match(FIELD_OF);
+    const last = of ? null : what.match(OF_FIELD);
+    return of ? { name: of[2] || 'it', key: of[1] } : last ? { name: last[1], key: last[2] } : { name: what };
+  };
+  /** The same as about(), but only that field changes. */
   const aboutField = (what, said, certainty) => {
     // "The rent payment should be 8500" is about the rent, and "the lunch payment was cash" about how it was paid.
     const isPayment = /\bpayment$/i.test(what) && extractAmount(said);
-    const of = isPayment ? null : what.match(FIELD_OF);
-    const field = of ? { name: of[2] || 'it', key: of[1] } : null;
-    const last = isPayment || of ? null : what.match(OF_FIELD);
-    const { name, key } = field || (last ? { name: last[1], key: last[2] } : { name: what });
-    const cue = key ? FIELD_CUES.find(([pattern]) => pattern.test(key))[1] : '';
-    return about(name, `${cue}${said}`, certainty);
+    const { name, key } = isPayment ? { name: what } : fieldOf(what);
+    return about(name, `${key ? cueOf(key) : ''}${said}`, certainty);
   };
   let m;
 
@@ -355,22 +395,26 @@ export function parseNamedChange(input, { today, custom = [] }) {
   }
   if ((m = text.match(WAS))) {
     const isKnown = new RegExp(`\\b${THING}\\b`, 'i').test(m[1]) && new RegExp(`^${THE}(?:.+\\s)?one\\b`, 'i').test(m[1]);
-    const certainty = isKnown ? 'sure' : m[2] || text !== whole || !extractAmount(m[3]) ? 'likely' : 'maybe';
+    const certainty = isKnown ? 'sure' : m[2] || text !== whole || /^not\s/i.test(m[3]) || !extractAmount(m[3]) ? 'likely' : 'maybe';
     return m[1].match(FIELD_OF)?.[2] ? aboutField(m[1], m[3], certainty) : about(m[1], m[3], certainty);
   }
   if ((m = text.match(CHANGE))) {
     const read = about(m[1], m[2], 'maybe');
     return read && { ...read, isAsked: true };
   }
+  if ((m = text.match(/^(?:change|edit|fix|correct|update)\s+(\D+)$/i))) {
+    const { name, key } = fieldOf(m[1]);
+    return about(name, `change ${key ? `the ${key}` : 'it'}`, 'likely'); // to what is still to be asked
+  }
   return null;
 }
 
 /** What parseCorrection() and parseNamedChange() look at. */
 function tidy(input) {
-  return String(input || '').trim().replace(/[.!]+$/, '').replace(/[’`]/g, "'").replace(/\s+/g, ' ');
+  return String(input || '').trim().replace(/[.!]+$/, '').replace(/[’`]/g, "'").replace(/\s+/g, ' ').replace(/\b(is|was|were)n'?t\b/gi, '$1 not');
 }
 
-const shopName = text => findMerchant(text, { isName: true })?.name || text.charAt(0).toUpperCase() + text.slice(1);
+export const shopName = text => findMerchant(text, { isName: true })?.name || text.charAt(0).toUpperCase() + text.slice(1);
 const amountPatch = money => ({ total: money.amount, ...(money.currency && { currency: money.currency }) });
 
 /** Read any mix of amount, date, shop, payment and category. Null when words are left over. */
@@ -392,7 +436,7 @@ function readFields(input, { today, custom, accounts }) {
   const place = text.match(/^(?:at|from|@)\s+(?:the\s+)?(.+)$/i);
   if (place) { fields.merchant = shopName(place[1]); text = ''; }
   if (text) {
-    const category = matchCategory(text, custom, { exact: true });
+    const category = matchCategory(text.replace(/^an?\s+/i, ''), custom, { exact: true });
     const merchant = findMerchant(text, { isName: true });
     if (category) fields.category = category;
     else if (merchant && merchant.alias.length >= text.length - 3) fields.merchant = merchant.name;

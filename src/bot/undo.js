@@ -7,9 +7,10 @@ import { formatMoney } from '../utils/money.js';
 import { toYmd } from '../utils/dates.js';
 import { removeBudget, setBudget } from '../services/budgets.js';
 import { deleteAccount, deleteTransfer, listAccounts, restoreBalance, updateAccount, withCards } from '../services/accounts.js';
-import { claimEntry, deleteDebt, dropShares, reopenDebts } from '../services/debts.js';
+import { claimEntry, deleteDebt, dropShares, reopenDebts, restoreShares } from '../services/debts.js';
 import { deleteBatch, deleteEntry, latestEntry, updateEntry } from '../services/expenses.js';
 import { contribute, deleteGoal } from '../services/goals.js';
+import { dropQuestion } from '../services/household.js';
 import { joinParts } from '../services/parts.js';
 import { deleteRecurring, restoreRecurring } from '../services/recurring.js';
 import { deleteRule, learnRule } from '../services/rules.js';
@@ -59,9 +60,10 @@ const REVERSE = {
     const removed = await deleteBatch(ctx.user, batchId);
     return [removedText(ctx, removed), bills.length && await reverseBills(ctx.user, bills)].filter(Boolean).join('\n') || null;
   },
-  async change(ctx, { id, before, rule }) {
+  async change(ctx, { id, before, rule, shares }) {
     const { user, today, custom } = ctx;
     const { entry } = await updateEntry(user, id, before, { learn: false, today });
+    if (shares) Object.assign(entry, await restoreShares(user, id, shares));
     if (rule?.previous) await learnRule(user.id, entry.merchant, rule.previous);
     else if (rule) await deleteRule(user.id, rule.id);
     return entryCard(entry, { user, today, custom, title: '↩️ *Changed back*' });
@@ -98,8 +100,9 @@ const REVERSE = {
     await dropTransfer(ctx.user, transfer);
     return '↩️ Taken off the list.';
   },
-  async settle(ctx, { person, undo, transfer }) {
+  async settle(ctx, { person, undo, transfer, notice }) {
     await reopenDebts(ctx.user, undo);
+    if (notice) await dropQuestion(notice);
     await dropTransfer(ctx.user, transfer);
     return `↩️ Open again with ${person}. Send *owed* to see the list.`;
   },

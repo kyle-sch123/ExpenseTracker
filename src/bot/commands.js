@@ -75,7 +75,7 @@ async function summary(ctx, period, view) {
   const percent = old > 0 ? Math.round((sums.spent - old) / old * 100) : null;
   const versus = kind === 'month' ? (previous.partial ? 'the same days last month' : 'the month before') : 'the period before';
   const categories = byCategory(entries);
-  const lines = categories.slice(0, 8).map(c => `${categoryEmoji(c.key, custom)} ${c.label}: ${money(ctx, c.total)} (${c.share}%)`);
+  const lines = categories.slice(0, 8).map(c => `${categoryEmoji(c.key, custom)} ${c.label}: ${money(ctx, c.total)}${c.total > 0 ? ` (${c.share}%)` : ''}`);
   if (categories.length > 8) lines.push(`…and ${categories.length - 8} more`);
   const tight = period.label === 'this month' ? budgets.filter(b => b.percent >= 80).slice(0, 3) : [];
   // Not for a whole household: the bills of the others are theirs.
@@ -86,7 +86,7 @@ async function summary(ctx, period, view) {
   return ctx.reply([
     `📊 *${title}*`,
     [
-      `Spent: *${money(ctx, sums.spent)}* in ${plural(sums.count, 'expense')}`,
+      sums.spent < 0 ? `*${money(ctx, -sums.spent)} more came back* than you spent` : `Spent: *${money(ctx, sums.spent)}* in ${plural(sums.count, 'expense')}`,
       percent !== null && `${percent > 0 ? '▲' : percent < 0 ? '▼' : '='} ${Math.abs(percent)}% against ${versus}`,
       sums.income > 0 && `Received: ${money(ctx, sums.income)}`,
       sums.getBack > 0 && `Not counted: ${money(ctx, sums.getBack)} that others pay back`,
@@ -116,7 +116,7 @@ async function recent(ctx, count = 5) {
 }
 
 async function search(ctx, term) {
-  if (term.length < 2) return ctx.reply('Please give me at least two letters, for example *search spar*.');
+  if (term.length < 2) return ctx.reply('Please give me at least two letters or digits, for example *search spar*.');
   const entries = await loadEntries(ctx.user, { search: term });
   if (!entries.length) return ctx.reply(`🔍 Nothing found for "${term}".`);
   const { spent } = totals(entries);
@@ -521,8 +521,8 @@ async function tax(ctx, text) {
       t.travel.km > 0 && `🚗 Travel: ${t.travel.km} km, worth ${formatMoney(t.travel.value)}${t.travel.isRateMissing ? `. ${RATE_NOTE}` : ''}`,
     ].filter(Boolean).join('\n'),
     [
-      t.withoutSlip && `⚠️ ${t.withoutSlip} of these have no slip attached.`,
-      t.withoutInvoice && `⚠️ ${t.withoutInvoice} above ${formatMoney(t.fullInvoiceAbove, 'ZAR', { decimals: 0 })} lack a VAT or invoice number.`,
+      t.withoutSlip && `⚠️ ${t.withoutSlip} of these ${t.withoutSlip === 1 ? 'has' : 'have'} no slip attached.`,
+      t.withoutInvoice && `⚠️ ${t.withoutInvoice} above ${formatMoney(t.fullInvoiceAbove, 'ZAR', { decimals: 0 })} ${t.withoutInvoice === 1 ? 'lacks' : 'lack'} a VAT or invoice number.`,
     ].filter(Boolean).join('\n'),
     'Reply *for work* or *tax medical* to an expense to include it. SARS wants records kept for 5 years.',
   ].filter(Boolean).join('\n\n'), [{ id: `cmd:export for tax ${year}`, title: '📤 Excel' }, { id: `cmd:report for tax ${year}`, title: '📄 PDF' }]);
@@ -815,7 +815,7 @@ const COMMANDS = [
   [/^(?:warranty|warranties|returns)$/i, warranties],
   [/^import$/i, ctx => ctx.reply('📥 Send me your bank statement here as a *PDF* or *CSV* file, or upload it on your dashboard. I show you what I found before anything is saved.')],
 
-  [/^(?:dashboard|link|website|web)$/i, ctx => ctx.link('🌐 Your private dashboard. Anyone with this link can see your expenses, so keep it to yourself.', 'Open dashboard', dashboardUrl(ctx.user))],
+  [/^(?:(?:my|the|open|show|send|give|me)\s+)*(?:dashboard|link|website|web)$/i, ctx => ctx.link('🌐 Your private dashboard. Anyone with this link can see your expenses, so keep it to yourself.', 'Open dashboard', dashboardUrl(ctx.user))],
   [/^(?:reset|new|change)\s+(?:dashboard\s+)?link$/i, async ctx => {
     const user = await resetToken(ctx.user);
     return ctx.link('🔒 Here is your new dashboard link. The old one no longer works.', 'Open dashboard', dashboardUrl(user));

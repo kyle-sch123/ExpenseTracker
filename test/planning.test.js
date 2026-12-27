@@ -33,6 +33,14 @@ test('a budget warns once at 80% and once at 100%', async () => {
   assert.doesNotMatch(await say('groceries 10'), /🟠|🔴/);
 });
 
+test('over by a few cents is said in cents', async () => {
+  await say('budget dining 100');
+  await say('lunch 50.03');
+  assert.match(await say('dinner 50.03'), /over budget by R 0\.06 \(R 100\.06 of R 100\.00\)/);
+  assert.match(await say('coffee 20'), /Coffee/);
+  assert.match(await say('budgets'), /over budget by R 20 \(R 120 of R 100\)/);
+});
+
 test('jumping past 100% gives one warning, not two', async () => {
   await say('budget groceries 1000');
   const text = await say('groceries 1500');
@@ -212,6 +220,21 @@ test('the tax overview adds up what was kept for tax', async () => {
   const text = await say('tax');
   assert.match(text, /R 500/);
   assert.match(text, /R 600/);
+  assert.match(text, /2 of these have no slip attached/);
+});
+
+test('one expense for work without a slip is one', async () => {
+  await say('laptop 6000 for work');
+  assert.match(await say('tax'), /1 of these has no slip attached\.\n⚠️ 1 above R 5,000 lacks a VAT or invoice number/);
+});
+
+test('a time in which more came back than was spent', async () => {
+  await say('refund 200 at spar');
+  await say('lunch 180');
+  const text = await say('this week');
+  assert.match(text, /\*R 20\.00 more came back\* than you spent/);
+  assert.match(text, /Eating out: R 180\.00/);
+  assert.match(text, /Groceries: -R 200\.00$/m);
 });
 
 // ── Household ────────────────────────────────────────────────────────────────

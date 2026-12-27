@@ -98,6 +98,8 @@ a.figure:hover { text-decoration-color: var(--accent-text); }
 .tx-sub > span + span::before { content: ' · '; }
 .tx-flags { grid-area: flags; display: flex; flex-wrap: wrap; gap: 5px; align-items: center; color: var(--text-2); }
 .tx-flags:empty { display: none; }
+.tx-flags .badge { white-space: normal; overflow-wrap: anywhere; }
+.tx-flags svg { flex: none; }
 .tx-amount { grid-area: amount; display: grid; justify-items: end; text-align: right; align-self: start; }
 .is-in { color: var(--accent-text); }
 .is-bad { color: var(--danger); }
@@ -109,7 +111,6 @@ a.figure:hover { text-decoration-color: var(--accent-text); }
   .tx-amount { align-self: center; }
   .tx-flags { justify-content: flex-end; }
 }
-@media (max-width: 767.98px) { .flag-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } }
 .pager { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--border); }
 
 /* The holder sticks, not the bar: a sticky box only travels inside its parent, and the bar's parent is as small as the bar. */

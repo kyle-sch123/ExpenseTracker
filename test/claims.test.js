@@ -4,6 +4,7 @@ import { test, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
 import { startApp } from './helpers/app.js';
+import { pdfTexts } from './helpers/pdf.js';
 
 const app = await startApp();
 
@@ -126,10 +127,85 @@ test('a share of friends is theirs, a share of a housemate stays in the family',
   assert.equal((await spent()).spent, 500, 'after leaving, a former housemate owes like anyone else');
 });
 
+test('what a housemate noted is there for both of them, and paying it back is no new spending', async () => {
+  const thandi = await partner();
+  const { deliverNotices } = await import('../src/services/notifications.js');
+  const at10 = new Date(new Date().setUTCHours(8, 0, 0, 0));
+  const notices = async () => {
+    await app.prisma.user.update({ where: { id: user.id }, data: { lastInboundAt: at10 } });
+    const before = app.state.sent.length;
+    await deliverNotices(await app.prisma.user.findUnique({ where: { id: user.id } }), { now: at10 });
+    return app.state.sent.slice(before);
+  };
+  await call('POST', '/accounts', { name: 'FNB', balance: 1000 }, thandi);
+  await app.talk(user, [['dinner 600'], ['split with thandi']]);
+  await app.talk(user, [['private gift 100'], ['split with Thandi', 'Thandi owes you *R 50.00*']]);
+  await app.talk(user, [['laptop 900'], ['claim from Thandi']]); // no longer spent by anyone, so it counts once Thandi pays
+
+  // Only what they can see, and nobody else in the house sees it as theirs.
+  await app.talk(thandi, [['owed', 'You owe *Sam* R 300.00 (Dinner)', '*paid Sam*']]);
+  assert.deepEqual((await call('GET', '/debts', undefined, thandi)).atHome.map(p => [p.person, p.amount, p.entries.map(e => e.note)]), [['Sam', 300, ['Dinner']]]);
+  assert.deepEqual((await call('GET', '/debts')).atHome, []);
+
+  await app.talk(thandi, [
+    ['paid Sam 200', '*R 200.00* paid back to Sam', 'no new spending, because Dinner counted already', 'ask Sam to tick it off', 'R 800.00'],
+    ['paid sam 200', 'You told me that already today'],
+    ['undo', 'Open again with Sam'], ['balance', 'R 1,000.00'],
+    ['paid Sam 350', '*R 300.00* paid back to Sam', '*R 50.00 more* than was open', 'R 650.00'],
+  ]);
+  assert.equal((await spent('all', thandi)).spent, 600);
+  const [question, ...more] = await notices();
+  assert.deepEqual([question.text, more], ['🤝 *Thandi Nkosi* says they paid you back *R 300.00*. Did you get it?', []], 'what was taken back is not asked');
+  const yes = question.buttons.find(b => b.title.includes('Yes')).id;
+  assert.match((await app.tap(user, yes))[0].text, /Noted R 300\.00\. Still open with Thandi: R 950\.00/);
+  await app.talk(user, [['settle Thandi', 'All settled']]);
+  assert.match((await app.tap(user, yes))[0].text, /Thandi owes you nothing any more/);
+  await app.talk(thandi, [['owed', 'Nobody owes anybody'], ['paid Sam 70', '*Sam*: *R 70.00*']]);
+
+  // For what is open, or for something else.
+  await app.talk(user, [['rent 9000 split with Thandi', 'R 4,500.00']]);
+  await app.talk(thandi, [
+    ['paid Sam 1000 for the rent', '*R 1,000.00* paid back to Sam'], ['paid Sam 4500 for the house', '*R 4,500.00* paid back to Sam'],
+    ['paid Sam 80 for a haircut', '✅ *Sam*: *R 80.00*'],
+  ]);
+  await app.talk(user, [['Thandi paid 4500 for rent', 'All settled']]);
+  await app.prisma.notice.deleteMany();
+
+  // The same from the dashboard. Ticked off before it could be asked, there is nothing to ask.
+  await app.talk(user, [['groceries 500'], ['split with Thandi']]);
+  const { userId } = (await call('GET', '/debts', undefined, thandi)).atHome[0];
+  assert.deepEqual([await call('POST', '/debts/repaid', { userId }, thandi), await call('POST', '/debts/repaid', { userId }, thandi)].map(r => [r.person, r.paid, r.isNew, r.transfer?.amount]),
+    [['Sam', 250, true, 250], ['Sam', 250, false, undefined]]);
+  const answers = await app.say(user, 'Thandi paid');
+  assert.match(answers[0].text, /All settled/);
+  assert.deepEqual([answers.length, await notices()], [1, []]);
+  assert.match(await refused('POST', '/debts/repaid', { userId }, thandi), /nothing open/);
+});
+
+test('two housemates with the same first name are told apart', async () => {
+  await partner();
+  const join = name => app.user({ name, householdId: user.householdId });
+  const [jones, smith] = [await join('Kim Jones'), await join('Kim Smith')];
+  const dinner = await add();
+  await call('POST', `/receipts/${dinner.id}/split`, { people: ['Kim', 'Kim S', 'Kimberley'] });
+  const owed = async who => (await call('GET', '/debts', undefined, who)).atHome.map(p => p.amount);
+  assert.deepEqual([await owed(jones), await owed(smith)], [[], [250]]);
+});
+
+test('a refund that is shared goes the other way', async () => {
+  await app.talk(user, [
+    ['refund 100 at spar'], ['split with Alex', 'you owe Alex *R 50.00*.'], ['it was 80', 'You owe Alex *R 40.00* now'],
+    ['split with Alex and Kim', 'you owe Alex and Kim *R 26.67* each'], ['owed', 'You owe *Alex* R 26.67'],
+  ]);
+});
+
 test('a claim follows what happens to the expense', async () => {
-  const entry = await add({ claimFrom: 'Acme', claimAmount: 500 });
-  const { shares } = await call('PATCH', `/receipts/${entry.id}`, { total: 2000 });
-  assert.deepEqual([shares, (await spent()).spent], [{ share: 1000, names: ['Acme'] }, 1000]);
+  const entry = await add({ claimFrom: 'Acme' });
+  const { shares } = await call('PATCH', `/receipts/${entry.id}`, { total: 1500 });
+  assert.deepEqual([shares, (await spent()).spent], [[{ person: 'Acme', amount: 1500 }], 0], 'all of it stays all of it');
+  await call('POST', `/receipts/${entry.id}/claim`, { person: 'Acme', amount: 1000 });
+  assert.equal((await call('PATCH', `/receipts/${entry.id}`, { total: 2000 })).shares, undefined, 'and a part of it stays that part');
+  assert.equal((await spent()).spent, 1000);
   await call('PATCH', `/receipts/${entry.id}`, { type: 'income' });
   assert.deepEqual([(await spent()).spent, (await spent()).income], [0, 2000], 'money in is counted in full');
   await call('PATCH', `/receipts/${entry.id}`, { type: 'expense', category: 'travel' });
@@ -151,6 +227,71 @@ test('a claim follows what happens to the expense', async () => {
   assert.equal((await spent()).spent, 1000);
   await call('DELETE', `/receipts/${whole.id}`);
   assert.deepEqual([(await call('GET', '/debts')).people, (await spent()).spent], [[], 0]);
+});
+
+test('a corrected amount: a claim for a part of it stays, and a split follows what is left', async () => {
+  const change = async (entry, patch) => (await call('PATCH', `/receipts/${entry.id}`, patch)).shares;
+  const debts = async entry => Object.fromEntries((await call('GET', `/receipts/${entry.id}`)).debts.map(d => [d.person, d.amount]));
+  const dinner = await add({ amount: 200, claimFrom: 'Acme', claimAmount: 50 });
+  await call('POST', `/receipts/${dinner.id}/split`, { people: ['Pete'] });
+  assert.deepEqual(await change(dinner, { total: 300 }), [{ person: 'Pete', amount: 125 }]);
+  assert.deepEqual([await debts(dinner), (await spent()).spent], [{ Acme: 50, Pete: 125 }, 125]);
+  assert.deepEqual(await change(dinner, { total: 40 }), [{ person: 'Acme', amount: 40 }], 'never more than it cost');
+  assert.deepEqual([await debts(dinner), (await spent()).spent], [{ Acme: 40 }, 0]);
+
+  // The split came first, so the claim takes what is left of it.
+  const hotel = await add({ amount: 300 });
+  await call('POST', `/receipts/${hotel.id}/split`, { people: ['Pete', 'Zanele'] });
+  await claim(hotel, 'Acme', 60);
+  assert.deepEqual(await change(hotel, { total: 120 }), [{ person: 'Pete', amount: 40 }, { person: 'Zanele', amount: 40 }, { person: 'Acme', amount: 40 }]);
+  assert.deepEqual(await change(hotel, { total: 240 }), [{ person: 'Pete', amount: 80 }, { person: 'Zanele', amount: 80 }, { person: 'Acme', amount: 80 }], 'all of it stays all of it');
+
+  // "It was in dollars" goes for the part as well.
+  const taxi = await add({ amount: 100, claimFrom: 'Acme', claimAmount: 25 });
+  assert.deepEqual(await change(taxi, { currency: 'USD' }), [{ person: 'Acme', amount: 450 }]);
+  assert.deepEqual(await change(taxi, { merchant: 'Taxi to the airport' }), undefined);
+});
+
+test('a household report has the totals of the dashboard, and a tax report only their own', async () => {
+  const thandi = await partner();
+  const dinner = await add({ merchant: 'Spur', category: 'dining', amount: 400, taxCategory: 'medical' });
+  await call('POST', `/receipts/${dinner.id}/split`, { people: ['Thandi', 'Pete'], ways: 4 });
+  await add({ merchant: 'Checkers', amount: 600 }, thandi);
+  const read = async (body, who) => {
+    const { url } = await call('POST', '/exports', body, who);
+    return Buffer.from(await (await fetch(app.base + url)).arrayBuffer());
+  };
+  const facts = async (body, who = user) => {
+    const texts = pdfTexts(await read({ format: 'pdf', month, ...body }, who));
+    return Object.fromEntries(['Spent', 'Paid back by others'].map(label => [label, texts[texts.indexOf(label) + 1]]).filter(([label]) => texts.includes(label)));
+  };
+  assert.deepEqual([(await spent('all')).spent, (await spent('me')).spent], [900, 200]);
+  assert.deepEqual(await facts(), { Spent: 'R 900.00', 'Paid back by others': 'R 100.00' });
+  assert.deepEqual(await facts({}, thandi), { Spent: 'R 900.00', 'Paid back by others': 'R 100.00' });
+  assert.deepEqual(await facts({ view: 'me' }), { Spent: 'R 200.00', 'Paid back by others': 'R 200.00' });
+  const texts = pdfTexts(await read({ format: 'pdf', month }, user));
+  assert.ok(texts.some(t => t.startsWith('Sam and Thandi Nkosi')) && texts.includes('Checkers (Thandi)'), 'whose expenses these are');
+
+  // Who pays back what: Thandi's share is still spent by the household.
+  assert.match((await read({ format: 'csv', month }, user)).toString(), /Spur.*,Pete,100(\.00)?\r?\n/);
+  assert.match((await read({ format: 'csv', month, view: 'me' }, user)).toString(), /Spur.*"Thandi, Pete",200(\.00)?\r?\n/);
+  assert.doesNotMatch((await read({ format: 'csv', month }, thandi)).toString(), /Pete/);
+  assert.match((await read({ format: 'csv', month, tax: true }, user)).toString(), /Spur.*"Thandi, Pete",200(\.00)?\r?\n/);
+  const sheets = unzipSync(new Uint8Array(await read({ format: 'xlsx', month }, user)));
+  const xml = Object.entries(sheets).filter(([name]) => /sheet\d+\.xml$/.test(name)).map(([, data]) => Buffer.from(data).toString());
+  assert.match(xml[1], />900</, 'their own cost, by category');
+  assert.match(xml.at(-1), />200</, 'for tax, also what a housemate pays back is not their cost');
+});
+
+test('an amount in another currency is there in full, in every report', async () => {
+  await add({ merchant: 'Hotel Adlon', category: 'travel', amount: 12345.67, currency: 'EUR', claimFrom: 'Acme' });
+  await add({ merchant: 'Freelance', type: 'income', category: 'freelance', amount: 98765.43, currency: 'USD' });
+  for (const body of [{ month }, { owedBy: 'Acme' }]) {
+    const texts = pdfTexts((await download({ format: 'pdf', ...body })).buffer);
+    assert.ok(texts.some(t => t.includes('(€12,345.67)')), JSON.stringify(texts));
+    assert.ok(!texts.some(t => t.endsWith('…')), JSON.stringify(texts));
+    if (body.month) assert.ok(texts.some(t => t.includes('($98,765.43)')));
+  }
 });
 
 test('a settled claim survives dividing, joining and a corrected amount', async () => {

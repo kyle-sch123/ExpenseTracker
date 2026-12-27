@@ -4,6 +4,16 @@
 import path from 'node:path';
 import { PrismaClient } from '@prisma/client';
 
+/** Postgres refuses while anyone else is connected, such as its own clean-up. That is gone in a moment. */
+async function patiently(work) {
+  for (let tries = 1; ; tries++) {
+    try { return await work(); } catch (err) {
+      if (tries === 6 || !/being accessed by other users|denied to terminate process/.test(err.message)) throw err;
+      await new Promise(resolve => setTimeout(resolve, 100 * tries));
+    }
+  }
+}
+
 /** Copy the empty, migrated database and point the app at the copy. */
 export async function ownDatabase() {
   const url = new URL(process.env.DATABASE_URL); // may lead through a connection pooler, as in production
@@ -13,17 +23,9 @@ export async function ownDatabase() {
   const copy = `${original}_${path.basename(process.argv[1]).replace(/\W.*$/, '').toLowerCase()}`;
   direct.pathname = '/postgres';
   const server = new PrismaClient({ datasourceUrl: direct.href });
-  const drop = () => server.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${copy}" WITH (FORCE)`);
+  const drop = () => patiently(() => server.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${copy}" WITH (FORCE)`));
   await drop();
-  // Postgres refuses to copy while anyone is connected to the original, such as its own clean-up.
-  for (let tries = 1; ; tries++) {
-    try {
-      await server.$executeRawUnsafe(`CREATE DATABASE "${copy}" TEMPLATE "${original}"`);
-      break;
-    } catch (err) {
-      if (tries === 4 || !/being accessed by other users/.test(err.message)) throw err;
-    }
-  }
+  await patiently(() => server.$executeRawUnsafe(`CREATE DATABASE "${copy}" TEMPLATE "${original}"`));
   url.pathname = `/${copy}`;
   direct.pathname = `/${copy}`;
   process.env.DATABASE_URL = url.href;
