@@ -271,6 +271,13 @@ const PHRASES = [
   ['tv 300 weekly for 6 months', { amount: 300, recurring: { frequency: 'weekly', remaining: 26 } }],
   ['insurance 900 quarterly for 2 years', { recurring: { frequency: 'monthly', interval: 3, remaining: 8 } }],
   ['licence 700 yearly on 29 february', { recurring: { frequency: 'yearly', date: '2027-02-28', day: 29 } }],
+  ['insurance 400 monthly for a year', { amount: 400, recurring: { frequency: 'monthly', day: null, remaining: 12 } }],
+  // Until a day
+  ['gym 500 monthly until june', { amount: 500, merchant: 'Gym', recurring: { frequency: 'monthly', day: null, until: '2027-06-30' } }],
+  ['gym 500 monthly on the 1st until 15 june', { recurring: { frequency: 'monthly', day: 1, until: '2027-06-15' } }],
+  ['dstv 900 every month till the end of march', { merchant: 'DStv', recurring: { frequency: 'monthly', day: null, until: '2027-03-31' } }],
+  ['soccer 250 weekly, ends 15 march', { recurring: { frequency: 'weekly', until: '2027-03-15' } }],
+  ['cleaner 350 weekly on fridays', { amount: 350, category: 'home', recurring: { frequency: 'weekly', weekday: 'friday' } }],
 
   // Somebody else pays it back
   ['flight 3500, claim from Acme', { amount: 3500, merchant: 'Flight', claimFrom: 'Acme' }],

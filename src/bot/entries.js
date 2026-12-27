@@ -17,13 +17,13 @@ import { askToDelete, askWhatToUndo, cancel, replyBack, replyRemoved, restorePat
 import { listAccounts, withCards } from '../services/accounts.js';
 import { asListed, claimEntry, dropShares, firstName, lastClaimant, nameKey, shareEntry, sharesOf, splitEntry } from '../services/debts.js';
 import { getHousehold, memberName } from '../services/household.js';
-import { divideEntry, joinParts, suggestParts } from '../services/parts.js';
+import { divideEntry, joinParts, slipParts, suggestParts } from '../services/parts.js';
 import { createRecurring, dueAfter, isOnce, listRecurring, rhythm, shiftDue } from '../services/recurring.js';
 import { applyRuleToPast, deleteRule } from '../services/rules.js';
 import { clearSession, getSession, setSession } from '../services/conversationState.js';
 import { findMerchant, merchantKey, normalizeMerchant } from '../config/merchants.js';
 import { inOwnMoney } from './amounts.js';
-import { isUndo, parseCorrection, readPlace, readPromises, shopName } from './corrections.js';
+import { isUndo, parseCorrection, parseNamedChange, readPlace, readPromises, shopName } from './corrections.js';
 import { firstDueDate, extractAmount, parseQuickAdd } from './quickAdd.js';
 import { REVIEW_TEXT, accountLine, asSlip, batchCard, billNote, cardLines, dividedCard, entryAmount, entryButtons, entryCard, entryLine, owedText, strayNote } from './messages.js';
 
@@ -162,7 +162,7 @@ export async function saveEntries(ctx, entries, { source = 'text', share = null,
 // "Paid by card" and "paid every month" say how and how often, and not that it was paid.
 const WAS_PAID = /\bpaid\b(?!\s+(?:by|with|via|per|from|using|in|on|out|into|to|back|every|each|monthly|weekly|yearly|annually)\b)/i;
 /** Whether a new bill was said together with a payment of it, on a day that is here already. */
-const wasPaidToo = (ctx, { recurring }) => WAS_PAID.test(ctx.said || '') && !recurring.isPlan && (recurring.remaining ?? null) === null && !(recurring.date > ctx.today);
+const wasPaidToo = (ctx, { recurring }) => WAS_PAID.test(ctx.said || '') && !recurring.isPlan && !recurring.total && recurring.remaining !== 1 && !(recurring.date > ctx.today);
 
 const billButtonsFor = (bill, { isGuess, isPlan, today }) => [
   // What was not said may also be meant the other way. That is one tap away.
@@ -205,6 +205,13 @@ export function knownNote(ctx, bill, amount) {
   };
 }
 
+/** When a bill ends by itself: how many payments, and the day of the last one. */
+function endNote(bill, { total }, today) {
+  if (!(bill.remaining > 1)) return null;
+  const last = Array.from({ length: bill.remaining - 1 }).reduce(ymd => shiftDue(bill, ymd), toYmd(bill.nextDue));
+  return `${total ? `That is ${formatMoney(total, bill.currency)} in` : 'It stops after'} ${bill.remaining} payments, the last one on ${formatDay(last, { today })}.`;
+}
+
 /** Create a bill from "netflix 199 monthly on the 5th". */
 export async function saveBill(ctx, entry) {
   const { user, today } = ctx;
@@ -215,18 +222,17 @@ export async function saveBill(ctx, entry) {
   const bill = await createRecurring(user, {
     type: entry.type || 'expense', merchant: billName(entry), amount: Math.abs(entry.amount), currency: entry.currency || user.currency,
     ...(entry.category && { category: entry.category }), paymentMethod: entry.paymentMethod,
-    frequency: recurring.frequency, interval: recurring.interval || 1, remaining: recurring.remaining ?? null, total: recurring.total,
+    frequency: recurring.frequency, interval: recurring.interval || 1, remaining: recurring.remaining ?? null, until: recurring.until, total: recurring.total,
     ...(nextDue && { nextDue }), ...(recurring.day && { anchorDay: recurring.day }),
   }, { isNew: single });
   const price = b => `${formatMoney(b.amount, b.currency)} ${rhythm(b)}`;
   const was = bill.earlier?.active && price(bill.earlier) !== price(bill) ? ` (was ${price(bill.earlier)})` : '';
   // "Couch 6000 over 3 months" twice may be one couch or two.
   const plan = bill.earlier?.active && bill.earlier.remaining > 1 && bill.remaining > 1 ? bill.earlier : null;
-  const last = bill.remaining > 1 && Array.from({ length: bill.remaining - 1 }).reduce(ymd => shiftDue(bill, ymd), toYmd(bill.nextDue));
   const note = [
     `${single ? '🔔' : '🔁'} *${bill.merchant}*: ${price(bill)}${was}`,
     dueNote(ctx, bill),
-    last && `${recurring.total ? `That is ${formatMoney(recurring.total, bill.currency)} in` : 'It stops after'} ${bill.remaining} payments, the last one on ${formatDay(last, { today })}.`,
+    endNote(bill, recurring, today),
     plan && `\nIt takes the place of the plan you had for it: ${price(plan)}, ${plan.remaining} payments left. _Is this another one? Send *undo*, and give it its own name, like *second ${bill.merchant.toLowerCase()}*._`,
   ].filter(Boolean).join('\n');
   return { bill, note, buttons: billButtonsFor(bill, { isGuess: recurring.isGuess, isPlan: recurring.isPlan, today }) };
@@ -241,14 +247,14 @@ export async function replyWithSlip(ctx, result, extraIds = []) {
     ]);
   }
   if (result.kind === 'unread') return askAboutSlip(ctx, result, extraIds);
-  const { duplicate, bill, alerts, ask } = result;
+  const { duplicate, bill, alerts, ask, isFromCaption } = result;
   const done = ask ? await followCaption(ctx, result.entry, ask).catch(err => {
     if (err instanceof UserError) return { note: err.message };
     throw err;
   }) : {};
   const entry = done.entry || result.entry;
   const card = done.card || entryCard(entry, { user, today, custom });
-  const notes = [done.note, billNote(bill, today), ...alerts];
+  const notes = [isFromCaption && "📸 I can't read slips right now, so this is what you wrote with it. The photo is saved.", done.note, billNote(bill, today), ...alerts];
   let buttons = entryButtons(entry);
   let warning;
   if (duplicate) {
@@ -314,7 +320,7 @@ export async function replaceWith(ctx, entry, said) {
   const isSameShop = findMerchant(entry.merchant, { isName: true }) && !findMerchant(said.merchant, { isName: true }) && [null, entry.category].includes(said.category);
   if (isSameShop) delete patch.merchant;
   else if (merchantKey(said.merchant) !== merchantKey(entry.merchant)) patch.category = category || await categoryOfShop(ctx.user.id, said.merchant) || 'other';
-  await applyPatch(ctx, entry.id, withRefund(entry, patch), { learn: false });
+  await priceSlip(ctx, entry, patch) || await applyPatch(ctx, entry.id, withRefund(entry, patch), { learn: false });
   return true;
 }
 
@@ -405,11 +411,42 @@ function readPart(entry, { amount, item, ...place }) {
   return found.length ? { parts: [{ items: found.map(i => i.id), ...place }] } : null;
 }
 
+/**
+ * "Milk was 38", of a list that they typed, like "checkers: bread 20, milk 35". The whole of it changes along.
+ * @param {string|null} text - the message, to ask first whether it is something new. Null when there is no doubt
+ * @returns {Promise<boolean>} false when it was not on that list
+ */
+export async function priceItem(ctx, { id }, name, amount, text = null) {
+  const entry = await ownEntry(ctx.user, id);
+  const items = entry.items || [];
+  const isList = ['text', 'voice'].includes(entry.source) && !entry.slipId && items.length > 1 && round2(items.reduce((n, i) => n + i.total, 0)) === Math.abs(entry.total);
+  const wanted = bare(name);
+  const [item, ...more] = isList ? items.filter(i => ` ${normalizeMerchant(i.name).split(' ').map(bare).join(' ')} `.includes(` ${wanted} `)) : [];
+  if (!item || more.length || !(amount > 0)) return false;
+  if (text) {
+    const line = entryLine(entry, ctx.user, ctx.today, ctx.custom);
+    const price = formatMoney(item.total, entry.currency);
+    const isNew = { id: cut(`log:${text}`, 256), title: '➕ Something new', also: 'new|another(?: one)?|both' };
+    await (item.total === amount
+      ? ctx.refuse(`👍 *${item.name}* is on this list already, for ${price}:\n${line}\n\nWas there more?`, [{ ...isNew, isYes: true }, { id: 'never-mind', title: 'No, the same', also: '(?:it (?:is|was) )?the same(?: one)?', isNo: true }])
+      : ctx.refuse(`🤔 *${item.name}* was ${price} on this list. Should it be *${formatMoney(amount, entry.currency)}*, or is that something new?\n${line}`, [
+        { id: cut(`item:${id}:${amount}:${name}`, 256), title: '✏️ Change it', also: 'yes|(?:it |that )?should be.*', isYes: true }, isNew,
+      ]));
+    return true;
+  }
+  const now = items.map(i => (i === item ? { ...i, total: amount, unitPrice: null } : i));
+  await applyPatch(ctx, id, withRefund(entry, { total: round2(now.reduce((n, i) => n + i.total, 0)), items: now }), {
+    also: async after => ({ text: `${item.name}: *${formatMoney(amount, after.currency)}*` }),
+  });
+  return true;
+}
+
 /** Do that, and show the result. False when there is nothing to do it with. */
 async function divideAs(ctx, entry, said) {
-  const read = readPart(await ownEntry(ctx.user, entry.id), said);
+  const { share, ...part } = said;
+  const read = readPart(await ownEntry(ctx.user, entry.id), part);
   if (read?.patch) await applyPatch(ctx, entry.id, read.patch);
-  if (read?.parts) await divide(ctx, entry.id, read.parts);
+  if (read?.parts) await divide(ctx, entry.id, read.parts, { share });
   return Boolean(read);
 }
 
@@ -422,7 +459,8 @@ async function followCaption(ctx, entry, { action, ...said }) {
     if (!person) return { note: '🧾 Who pays it back? Send for example *claim from Acme*.' };
     return { note: claimNote(await claimEntry(user, entry.id, { person, amount: said.amount }), entry, user) };
   }
-  const read = readPart(entry, said);
+  const { share, percent, ...part } = said;
+  const read = readPart(entry, { ...part, ...((share || percent) && { amount: round2(Math.abs(entry.total) * (share || percent / 100)) }) });
   if (read?.patch) return { entry: (await updateEntry(user, entry.id, read.patch, { today, learn: false })).entry };
   if (!read) return { note: `I can't find "${said.item}" on this slip, so I did not divide it.` };
   const { entry: left, parts } = await divideEntry(user, entry.id, read.parts, { today });
@@ -430,14 +468,15 @@ async function followCaption(ctx, entry, { action, ...said }) {
 }
 
 /** Move parts of an entry to other categories and show what goes where. */
-async function divide(ctx, id, input) {
+async function divide(ctx, id, input, { share } = {}) {
   const { entry, parts, alerts } = await divideEntry(ctx.user, id, input, { today: ctx.today });
   const ids = parts.map(p => p.id);
   const undo = `join:${entry.id}:${ids.join(',')}`;
-  const sentId = await ctx.reply(paragraphs(dividedCard(entry, parts, ctx), alerts), [
+  const [main, ...others] = await slipParts(ctx.user, entry); // also what went elsewhere before this
+  const sentId = await ctx.reply(paragraphs(dividedCard(main, others, ctx), alerts), [
     { id: undo.length <= 256 ? undo : `join:${entry.id}`, title: '↩️ Undo' }, { id: `edit:${entry.id}`, title: '✏️ Edit' },
   ]);
-  await Promise.all([ctx.remember(sentId, [entry]), ctx.done('parts', { id: entry.id, about: entry.id, parts: ids, messageId: sentId })]);
+  await Promise.all([ctx.remember(sentId, [entry]), ctx.done('parts', { id: entry.id, about: entry.id, parts: ids, share, messageId: sentId })]);
 }
 
 // ── Finding the entry someone means ──────────────────────────────────────────
@@ -452,7 +491,7 @@ export async function repliedEntries(ctx) {
 }
 
 /** A slip that was divided is one purchase. */
-function purchases(entries) {
+export function purchases(entries) {
   const whole = entries.filter(e => !e.slipId || e.slipId === e.id);
   return whole.length ? whole : entries.slice(0, 1);
 }
@@ -466,12 +505,13 @@ async function lastOne(ctx) {
   return (about && await prisma.receipt.findFirst({ where: { id: about, userId: ctx.user.id } })) || latestEntry(ctx.user);
 }
 
-/** Every purchase that they reply to, or that the last message saved: "coffee 45, lunch 120". */
+/** Every purchase that they reply to, or that the last message saved or changed: "coffee 45, lunch 120", "both were for work". */
 export async function savedTogether(ctx) {
   const replied = await repliedEntries(ctx);
-  const { kind, batchId } = lastNote(ctx) || {};
-  if (replied || ctx.replyTo || kind !== 'entries' || !batchId) return purchases(replied || []);
-  return purchases(await prisma.receipt.findMany({ where: { userId: ctx.user.id, batchId }, orderBy: { createdAt: 'asc' } }));
+  const { kind, batchId, ids } = lastNote(ctx) || {};
+  const where = kind === 'entries' && batchId ? { batchId } : ['several', 'undone'].includes(kind) && ids ? { id: { in: ids } } : null; // also when the last change was undone
+  if (replied || ctx.replyTo || !where) return purchases(replied || []);
+  return purchases(await prisma.receipt.findMany({ where: { ...where, userId: ctx.user.id }, orderBy: { createdAt: 'asc' } }));
 }
 
 /** The expense that "Sam owes me half" is about: the one they reply to, or else the one they sent just now. */
@@ -480,7 +520,7 @@ export async function justNow(ctx) {
   if (replied) return more.length || replied.type !== 'expense' ? null : replied;
   const note = lastNote(ctx);
   const last = note?.kind === 'undone' && !note.about ? null : note;
-  if (ctx.replyTo || (last && !['entries', 'split', 'change', 'back', 'undone'].includes(last.kind))) return null;
+  if (ctx.replyTo || (last && !last.about && !['entries', 'split', 'change', 'back', 'undone'].includes(last.kind))) return null;
   const entry = await lastOne(ctx);
   return entry?.type === 'expense' && (last?.about || Date.now() - entry.createdAt < (last ? 24 * 60 : 10) * 60_000) ? entry : null;
 }
@@ -540,6 +580,33 @@ const unknownMessage = "I can't tell which expense that message was about. Send 
 
 // ── Corrections ──────────────────────────────────────────────────────────────
 
+/** "Should this one be that, or is that something new?" */
+export async function askIfNew(ctx, entry, said, text) {
+  const { user, today, custom } = ctx;
+  await ctx.refuse(`🤔 Should this one be *${said.merchant}* for *${formatMoney(said.amount, said.currency || entry.currency)}*, or is that something new?\n${entryLine(asSlip(entry), user, today, custom)}`, [
+    { id: cut(`is:${entry.id}:${text}`, 256), title: '✏️ Change it', also: 'yes|(?:it |that )?should be.*', isYes: true }, { id: cut(`log:${text}`, 256), title: '➕ Something new', also: 'new|another(?: one)?|both' },
+  ]);
+  return true;
+}
+
+/**
+ * "Petrol 600", as an answer to the message about something. It changes what has that name or that price. Otherwise it need not be
+ * about it: a message is easily swiped by accident, or just to write.
+ * @param {Object|null} change - what parseCorrection() made of it. Null when it says more, like a new expense does.
+ * @returns {Promise<boolean|null>} false when it is something new, null when there is no thing with a price in it
+ */
+async function answerWithThing(ctx, replied, change, text) {
+  const [said, ...more] = parseQuickAdd(text, ctx) || [];
+  if (!said?.merchant || said.unsure || said.recurring || more.length) return null;
+  const all = purchases(replied);
+  const found = await findNamed(ctx, { name: said.merchant, date: null, amount: null }, { among: all });
+  const ofPrice = all.filter(e => Math.abs(asSlip(e).total) === said.amount);
+  const isIt = found && found.by !== 'category';
+  if (isIt && change) return applyChange(ctx, found.entry, change, text);
+  if (isIt || ofPrice.length === 1) return replaceWith(ctx, isIt ? found.entry : ofPrice[0], said);
+  return Boolean(change) && all.length === 1 && all[0].type === said.type && askIfNew(ctx, all[0], said, text);
+}
+
 /**
  * Apply a message such as "it was 50" to an earlier entry.
  * @returns {Promise<boolean>} false when the message is not a correction
@@ -548,7 +615,15 @@ export async function tryCorrection(ctx, text) {
   const { user } = ctx;
   const replied = await repliedEntries(ctx);
   const change = parseCorrection(text, { ...ctx, replying: Boolean(replied) });
+  if (replied && (!change || (change.isLoose && change.patch.total))) {
+    const answered = await answerWithThing(ctx, replied, change, text);
+    if (answered !== null) return answered;
+  }
   if (!change) return false;
+  // "Tag petrol durban" is about the petrol, when there is some.
+  const named = !ctx.replyTo && change.patch?.addTags?.length > 1 && parseNamedChange(text, ctx);
+  const found = named && await findNamed(ctx, named, { days: 14 });
+  if (found && found.by !== 'category') return applyChange(ctx, found.entry, parseCorrection(named.said, ctx), named.said);
 
   const together = ['undo', 'mistake', 'unknown-category'].includes(change.action) ? [] : await savedTogether(ctx);
   if (together.length > 1) {
@@ -557,7 +632,8 @@ export async function tryCorrection(ctx, text) {
     if (!change.was || replied) return askWhichOf(ctx, together, text, { change });
   }
   if (change.action === 'undo') {
-    if (replied) await replyRemoved(ctx, replied.length === 1 ? await deleteEntry(user, replied[0].id) : await deleteBatch(user, replied[0].batchId));
+    if (replied?.length === 1) await removeEntry(ctx, replied[0]);
+    else if (replied) await replyRemoved(ctx, await deleteBatch(user, replied[0].batchId));
     else if (ctx.replyTo) await ctx.reply(unknownMessage);
     else await askWhatToUndo(ctx);
     return true;
@@ -581,7 +657,8 @@ const MOST_CHOICES = 10; // in one menu
 const MAX_ROW_ID = 200; // characters behind a line of a menu
 // What can be true of everything in one message. Each thing has its own price and name.
 const OF_ALL = new Set(['date', 'isBusiness', 'isPrivate', 'paymentMethod', 'accountId', 'addTags', 'category', 'taxCategory']);
-const canBeAll = ({ action, patch, people, shares }) => (action === 'patch' && Object.keys(patch).every(key => OF_ALL.has(key))) || (action === 'split' && people.length > 0 && !shares);
+export const canBeAll = ({ action, patch, people, shares, person, amount, drop }) => (action === 'patch' && Object.keys(patch).every(key => OF_ALL.has(key)))
+  || (action === 'split' && people.length > 0 && !shares) || (action === 'claim' && Boolean(person) && !amount && !drop);
 
 /**
  * "It was 130" after "coffee 45, lunch 120": which of them, or all?
@@ -609,33 +686,143 @@ const inWords = ({ date, paymentMethod, category, isBusiness, isPrivate, addTags
   addTags?.map(tag => `#${tag.replace(/^#/, '')}`).join(' '),
 ].filter(Boolean).join(' · ');
 
-/** The same change to everything in one message, with one answer and one "undo". */
-async function changeAll(ctx, entries, { action, patch, ...split }) {
-  const { user, today, custom } = ctx;
+const ALONE = '🔒 *Only you see your expenses*, as long as you are not in a household.';
+const capital = text => text.replace(/^./, c => c.toUpperCase());
+
+/** Make several changes without a word: gives what was done, to answer and undo it as one. */
+async function quietly(ctx, work) {
   const list = [];
-  const each = { ...ctx, last: null, reply: async () => null, remember: async () => {}, done: async (kind, { messageId, ...data }) => { list.push({ kind, ...data }); } };
-  for (const entry of entries) await (action === 'split' ? splitAs(each, entry, split) : applyPatch(each, entry.id, patch, { learn: false }));
-  if (!list.length) return ctx.reply('👍 *It says that already*');
+  await work({ ...ctx, last: null, reply: async () => null, remember: async () => {}, done: async (kind, { messageId, ...data }) => { list.push({ kind, ...data }); } });
+  return list;
+}
+
+const changeOne = (ctx, entry, { action, patch, ...others }) => (action === 'split' ? splitAs(ctx, entry, others)
+  : action === 'claim' ? claimFor(ctx, entry, others) : applyPatch(ctx, entry.id, patch, { learn: false }));
+
+async function replySeveral(ctx, text, entries, list, buttons = []) {
+  const key = nanoid(8);
+  const id = await ctx.reply(text, [{ id: `several:${key}`, title: '↩️ Undo' }, ...buttons]);
+  const ids = entries.map(e => e.id);
+  await Promise.all([ctx.remember(id, entries), ctx.done('several', { key, list, ids, ...(ids.length === 1 && { about: ids[0] }), messageId: id })]);
+  return id;
+}
+
+/** The same change to several entries, with one answer and one "undo". */
+export async function changeAll(ctx, entries, change) {
+  const { user, today, custom } = ctx;
+  const { action, patch } = change;
+  const list = await quietly(ctx, async quiet => { for (const entry of entries) await changeOne(quiet, entry, change); });
+  if (!list.length) return ctx.reply(patch && 'isPrivate' in patch && !user.householdId ? ALONE : '👍 *It says that already*');
   const now = await prisma.receipt.findMany({ where: { id: { in: entries.map(e => e.id) } }, orderBy: { createdAt: 'asc' } });
   const lines = await Promise.all(now.map(async entry => {
-    const open = action === 'split' ? (await sharesOf(user, entry.id)).filter(d => !d.settledAt && !d.isClaim) : [];
-    return [entryLine(entry, user, today, custom), open.length && `   🤝 ${owedText(open, user.currency).replace(/^./, c => c.toUpperCase())}`].filter(Boolean).join('\n');
+    const open = action === 'patch' ? [] : (await sharesOf(user, entry.id)).filter(d => !d.settledAt && d.isClaim === (action === 'claim'));
+    if (!open.length) return entryLine(entry, user, today, custom);
+    return `${entryLine(entry, user, today, custom)}\n   ${action === 'claim' ? `🧾 *${open[0].person}* pays it back` : `🤝 ${capital(owedText(open, user.currency))}`}`;
   }));
-  const key = nanoid(8);
-  const words = action === 'split' ? '' : inWords(patch, ctx);
-  const id = await ctx.reply(`✏️ *Updated ${now.length === 2 ? 'both' : `all ${now.length}`}*${words && `: ${words}`}\n${lines.join('\n')}`, [{ id: `several:${key}`, title: '↩️ Undo' }]);
-  await Promise.all([ctx.remember(id, now), ctx.done('several', { key, list, messageId: id })]);
-  return id;
+  const words = action === 'patch' ? inWords(patch, ctx) : '';
+  return replySeveral(ctx, `✏️ *Updated ${now.length === 2 ? 'both' : `all ${now.length}`}*${words && `: ${words}`}\n${lines.join('\n')}`, now, list);
+}
+
+// ── A slip that was divided ──────────────────────────────────────────────────
+
+const OF_EACH_PART = new Set(['isBusiness', 'taxCategory']);
+const sumOf = entries => round2(entries.reduce((n, e) => n + Math.abs(e.total), 0));
+
+/** What a divided slip is after a change, with who shares it. */
+async function replyWithParts(ctx, entry, list, { isClaim = false } = {}) {
+  const [main, ...others] = await slipParts(ctx.user, entry);
+  if (!list.length) return ctx.reply('👍 *It says that already*');
+  const open = [main, ...others].flatMap(p => p.debts).filter(d => !d.settledAt && d.isClaim === isClaim);
+  const each = [...Map.groupBy(open, d => d.person).values()].map(ds => ({ ...ds[0], amount: round2(ds.reduce((n, d) => n + d.amount, 0)) }));
+  const shared = each.length && (isClaim ? `🧾 *${each[0].person}* pays all of it back.` : `🤝 Split: ${owedText(each, ctx.user.currency)}. Send *owed* to see who owes what.`);
+  return replySeveral(ctx, paragraphs(dividedCard(main, others, ctx), shared), [main], list, [{ id: `edit:${main.id}`, title: '✏️ Edit' }]);
+}
+
+/** All of a divided slip came to this. Its main part makes up the difference, unless the other one was "half" of it. */
+async function changeWhole(ctx, entry, amount, patch = {}) {
+  const [main, ...others] = await slipParts(ctx.user, entry);
+  const { kind, about, share } = lastNote(ctx) || {};
+  const isShare = kind === 'parts' && about === main.id && share && others.length === 1;
+  const other = isShare ? round2(amount * share) : sumOf(others);
+  const list = await quietly(ctx, async quiet => {
+    if (isShare) await applyPatch(quiet, others[0].id, withRefund(others[0], { total: other }));
+    await applyPatch(quiet, main.id, withRefund(main, { ...patch, total: round2(amount - other) }));
+  });
+  return replyWithParts(ctx, main, list);
+}
+
+/** One part came to this, and the rest of the slip to more or less. */
+async function changePart(ctx, part, amount, patch = {}) {
+  const parts = await slipParts(ctx.user, part);
+  const [main] = parts;
+  const left = round2(sumOf(parts) - sumOf(parts.filter(p => p.id !== part.id && p !== main)) - amount);
+  if (!(left > 0)) return ctx.reply(`⚠️ The whole slip is ${formatMoney(sumOf(parts), main.currency)}, so a part of it can't be ${formatMoney(amount, main.currency)}.`);
+  const list = await quietly(ctx, async quiet => {
+    await applyPatch(quiet, part.id, withRefund(part, { ...patch, total: amount }));
+    await applyPatch(quiet, main.id, withRefund(main, { total: left }));
+  });
+  return replyWithParts(ctx, main, list);
+}
+
+/**
+ * "It was 700" is about all of a slip that was divided over several categories, and "it was 40" about the small part of it.
+ * @param {{ isWorkedOut?: boolean }} options - see applyChange()
+ * @returns {Promise<boolean>} false when it was not divided, or when this is not about the price
+ */
+async function priceSlip(ctx, entry, { total: said, currency, ...patch }, { isWorkedOut } = {}) {
+  const isPrice = said > 0 && [undefined, null, entry.currency].includes(currency) && !('refund' in patch);
+  const parts = entry.slipId && isPrice ? await slipParts(ctx.user, entry) : [];
+  if (parts.length < 2) return false;
+  const [main, ...others] = parts;
+  const money = n => formatMoney(n, main.currency);
+  const isMore = !hasBeen(entry, patch); // more than a new price
+  if (isWorkedOut) await replyWithParts(ctx, main, await quietly(ctx, quiet => applyPatch(quiet, entry.id, withRefund(entry, { ...patch, total: said }))));
+  else if (entry.id !== main.id) await changePart(ctx, entry, said, patch);
+  else if (said >= sumOf(parts) || (isMore && said > sumOf(others))) await changeWhole(ctx, main, said, patch);
+  else if (isMore) {
+    await ctx.ask(`⚠️ ${money(sumOf(others))} of *${main.merchant}* went somewhere else, so all of it can't be *${money(said)}*. Put it together again first?\n${dividedCard(main, others, ctx)}`, [
+      { id: `join:${main.id}`, title: '➕ Put together', also: '(?:put|bring) (?:it|them) (?:back )?together(?: again)?|join.*', isYes: true }, { id: 'never-mind', title: 'Leave it', isNo: true },
+    ]);
+  } else if (others.length === 1 && said <= sumOf(others)) await changePart(ctx, others[0], said); // "50 of it was chips", "it was 40"
+  else {
+    const name = p => cut(`${categoryEmoji(p.category, ctx.custom)} ${categoryLabel(p.category)}${p.isBusiness ? ' 💼' : ''}`, 20);
+    await ctx.ask(`🤔 Was *${money(said)}* all of it, or one part?\n${dividedCard(main, others, ctx)}`, [
+      ...(said > sumOf(others) ? [{ id: `whole:${main.id}:${said}`, title: 'All of it', also: '(?:the )?(?:whole|total|slip|everything|all)(?: (?:slip|thing|lot))?' }] : []),
+      ...others.map(p => ({ id: `part:${p.id}:${said}`, title: name(p) })),
+    ]);
+  }
+  return true;
+}
+
+/**
+ * "Split with Sam", "claim from Acme" and "for work" are about every part of a slip that was divided.
+ * @returns {Promise<boolean>} false when it was not divided, or when this is about one part
+ */
+async function changeParts(ctx, entry, change) {
+  const { action, patch } = change;
+  const isForAll = action === 'patch' ? Object.keys(patch).every(key => OF_EACH_PART.has(key)) : canBeAll(change);
+  const parts = entry.slipId && isForAll ? await slipParts(ctx.user, entry) : [];
+  if (parts.length < 2) return false;
+  const list = await quietly(ctx, async quiet => { for (const part of parts) await changeOne(quiet, part, change); });
+  await replyWithParts(ctx, entry, list, { isClaim: action === 'claim' });
+  return true;
+}
+
+/** Remove an entry that they can see. Of a slip that was divided: all of it, or only a part? */
+async function removeEntry(ctx, entry) {
+  const isWhole = entry.slipId === entry.id && (await slipParts(ctx.user, entry)).length > 1;
+  await (isWhole ? askToDelete(ctx, entry) : replyRemoved(ctx, await deleteEntry(ctx.user, entry.id)));
 }
 
 /**
  * Do what someone said about an entry.
- * @param {Object} change - from parseCorrection()
+ * @param {Object} change - from parseCorrection(). isWorkedOut: the new amount is for this entry, also when it is a part of a slip
  * @param {string} text - the words it was read from
  * @returns {Promise<boolean>} false when it is about a part of the slip that is not there
  */
 export async function applyChange(ctx, entry, change, text) {
   const { user, today, custom } = ctx;
+  if (entry && await changeParts(ctx, entry, change)) return true;
   if (change.action === 'mistake') {
     await askToDelete(ctx, entry, 'Remove');
     return true;
@@ -665,6 +852,13 @@ export async function applyChange(ctx, entry, change, text) {
     await claimFor(ctx, entry, change);
     return true;
   }
+  if (change.action === 'tax') {
+    await ctx.ask(`🗂️ What do you keep *${entry.merchant}* for, for your tax?`, [
+      { id: `as:${entry.id}:for work`, title: '💼 For work', also: '(?:my |the )?(?:work|business|job)' }, { id: `as:${entry.id}:tax medical`, title: '🩺 Medical', also: 'health|doctor|medicine' },
+      { id: `as:${entry.id}:tax donation`, title: '🎁 Donation', also: 'charity' },
+    ], { typed: ['home office', 'retirement', 'travel'].map(kind => ({ id: `as:${entry.id}:tax ${kind}`, title: kind })) });
+    return true;
+  }
   if (change.action === 'divide') {
     const { action, ...part } = change;
     if (await divideAs(ctx, entry, part)) return true;
@@ -675,9 +869,9 @@ export async function applyChange(ctx, entry, change, text) {
 
   const { thing, ...said } = change.patch;
   const isRenamed = namedAfter(entry, thing, change, custom);
-  const patch = withRefund(entry, { ...said, ...(isRenamed && { merchant: shopName(thing) }) });
+  const patch = { ...said, ...(isRenamed && { merchant: shopName(thing) }) };
   if (patch.warrantyUntil || patch.returnBy) Object.assign(patch, readPromises(text, today, toYmd(entry.date))); // from the day it was bought
-  await applyPatch(ctx, entry.id, patch, isRenamed ? { learn: false } : {});
+  await priceSlip(ctx, entry, patch, change) || await applyPatch(ctx, entry.id, withRefund(entry, patch), isRenamed ? { learn: false } : {});
   return true;
 }
 
@@ -729,12 +923,13 @@ function withRefund(entry, { refund = entry.total < 0, ...patch }) {
 export async function applyPatch(ctx, id, patch, { learn, also } = {}) {
   const { user, today, custom } = ctx;
   const { entry, before, learned, bill, shares, alerts } = await updateEntry(user, id, patch, { today, learn });
+  const parts = entry.slipId && entry.id === entry.slipId ? await slipParts(user, entry) : undefined;
   const earlier = restorePatch(before, entry);
   if (!Object.keys(earlier).length && !before.needsReview) {
     if (ctx.last) await setSession(user.phone, 'done', ctx.last); // "undo" still means what came before this
-    const isAlone = 'isPrivate' in patch && !user.householdId;
-    const title = isAlone ? '🔒 *Only you see your expenses*, as long as you are not in a household.' : '👍 *It says that already*';
-    return ctx.remember(await ctx.reply(entryCard(entry, { user, today, custom, title }), entryButtons(entry).slice(1)), [entry]);
+    const account = 'accountId' in patch && ctx.accounts.find(a => a.id === entry.accountId);
+    const title = 'isPrivate' in patch && !user.householdId ? ALONE : account ? `👍 *It is on ${account.name} already*` : '👍 *It says that already*';
+    return ctx.remember(await ctx.reply(entryCard(entry, { user, today, custom, title, parts }), entryButtons(entry).slice(1)), [entry]);
   }
   const more = await also?.(entry);
   const lesson = learned && `🧠 From now on I file ${learned.merchant} under ${categoryLabel(learned.category)}.`;
@@ -742,7 +937,7 @@ export async function applyPatch(ctx, id, patch, { learn, also } = {}) {
     ? await accountNote(user, [before, entry].flatMap(movesOf), toYmd(entry.date)) : null;
   const split = shares?.now.length && `🤝 ${owedText(shares.now, user.currency).replace(/^./, c => c.toUpperCase())} now.`;
   const sentId = await ctx.reply(
-    paragraphs(entryCard(entry, { user, today, custom, title: '✏️ *Updated*' }), more?.text, lesson, billNote(bill, today), split, alerts, balances),
+    paragraphs(entryCard(entry, { user, today, custom, title: '✏️ *Updated*', parts }), more?.text, lesson, billNote(bill, today), split, alerts, balances),
     learned ? [
       { id: `past:${learned.id}`, title: 'Fix older ones too' },
       { id: `norule:${learned.id}`, title: 'Only this one' },
@@ -765,7 +960,9 @@ async function billFrom(ctx, entry, recurring) {
   const said = firstDueDate(recurring, ctx.today);
   const bill = await createRecurring(ctx.user, {
     type: entry.type, merchant: billName(entry), amount: Math.abs(entry.total), currency: entry.currency,
-    category: entry.category, paymentMethod: entry.paymentMethod, ...spec, remaining: recurring.remaining ?? null,
+    category: entry.category, paymentMethod: entry.paymentMethod, ...spec,
+    // "For 12 months": this was the first of them.
+    remaining: recurring.remaining > 1 ? recurring.remaining - 1 : null, until: recurring.until,
     // The 1st that comes in a few days was paid with this; the next one is a month on.
     nextDue: said ? dueAfter(spec, paidOn, said) : shiftDue(spec, paidOn),
   });
@@ -773,7 +970,8 @@ async function billFrom(ctx, entry, recurring) {
     prisma.receipt.update({ where: { id: entry.id }, data: { recurringId: bill.id } }),
     prisma.recurring.update({ where: { id: bill.id }, data: { lastPaidAt: entry.date } }),
   ]);
-  const note = `🔁 *${bill.merchant}* is now a bill: ${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)}. Next one: ${formatDay(bill.nextDue, { today: ctx.today })}.${ctx.user.reminders && bill.type === 'expense' ? ' I will remind you the day before.' : ''}`;
+  const ends = endNote(bill, recurring, ctx.today);
+  const note = `🔁 *${bill.merchant}* is now a bill: ${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)}. Next one: ${formatDay(bill.nextDue, { today: ctx.today })}.${ctx.user.reminders && bill.type === 'expense' ? ' I will remind you the day before.' : ''}${ends ? `\n${ends}` : ''}`;
   return { bill, note };
 }
 
@@ -838,7 +1036,7 @@ async function showEditMenu(ctx, id) {
     { id: `ed:${id}:delete`, title: '🗑️ Delete' },
   ];
   await openEdit(ctx, { id });
-  await ctx.list(`What should change?\n${entryLine(entry, ctx.user, ctx.today, ctx.custom)}`, 'Choose', rows);
+  await ctx.list(`What should change?\n${entryLine(entry.slipId === entry.id ? asSlip(entry) : entry, ctx.user, ctx.today, ctx.custom)}`, 'Choose', rows);
 }
 
 /** An answer to the menu itself: "the amount", "90", "yesterday", "delete it". "Coffee 45" is a new expense. */
@@ -847,14 +1045,14 @@ async function answerMenu(ctx, entry, text) {
   const isNew = parseQuickAdd(text, ctx)?.some(e => e.merchant);
   const change = field?.action === 'ask' ? field : parseCorrection(text, { ...ctx, replying: !isNew });
   if (change?.action !== 'undo') return Boolean(change) && applyChange(ctx, entry, change, text);
-  await replyRemoved(ctx, await deleteEntry(ctx.user, entry.id));
+  await removeEntry(ctx, entry);
   return true;
 }
 
 async function chooseEdit(ctx, id, field) {
   const { user } = ctx;
   const entry = await ownEntry(user, id);
-  if (field === 'delete') return replyRemoved(ctx, await deleteEntry(user, id));
+  if (field === 'delete') return removeEntry(ctx, entry);
   if (field === 'business') return applyPatch(ctx, id, { isBusiness: !entry.isBusiness });
   if (field === 'private') return applyPatch(ctx, id, { isPrivate: Boolean(entry.householdId) });
   if (field === 'repeat') return repeatEntry(ctx, entry, { frequency: 'monthly' });
@@ -867,7 +1065,7 @@ async function askField(ctx, entry, field) {
   await openEdit(ctx, { id: entry.id, field });
   const { ask } = EDIT_FIELDS[field];
   const more = field === 'payment' && ctx.accounts.length > 1 ? ` The name of an account works too, like *${ctx.accounts.at(-1).name}*.` : '';
-  return ctx.reply(`${entryLine(entry, ctx.user, ctx.today, ctx.custom)}\n\n${ask}${more}`);
+  return ctx.reply(`${entryLine(entry.slipId === entry.id ? asSlip(entry) : entry, ctx.user, ctx.today, ctx.custom)}\n\n${ask}${more}`);
 }
 
 /** The answer to a question from the edit menu. Returns false when it makes no sense. */
@@ -923,7 +1121,8 @@ export async function answerEdit(ctx, { id, field }, text) {
   }
   if (!patch) return false;
   await clearSession(user.phone);
-  await applyPatch(ctx, id, field === 'amount' ? withRefund(await ownEntry(user, id), patch) : patch);
+  const entry = await ownEntry(user, id);
+  await priceSlip(ctx, entry, patch) || await applyPatch(ctx, id, withRefund(entry, patch));
   return true;
 }
 
@@ -996,10 +1195,20 @@ export async function handleEntryAction(ctx, id) {
         await ctx.reply(`↩️ Together again.\n${entryLine(entry, user, ctx.today, ctx.custom)}`);
         return true;
       }
+      case 'item': { // "milk was 38", about the milk on a list
+        await clearSession(user.phone);
+        return priceItem(ctx, { id: a }, id.split(':').slice(3).join(':'), Number(b));
+      }
       case 'as': { // "lunch was 90", about the lunch that is there
         const said = id.slice(action.length + a.length + 2);
         await clearSession(user.phone);
         await applyChange(ctx, await ownEntry(user, a), parseCorrection(said, { ...ctx, replying: true }), said);
+        return true;
+      }
+      case 'whole': // "whole:<entry>:700", of a divided slip
+      case 'part': {
+        await clearSession(user.phone);
+        await (action === 'whole' ? changeWhole : changePart)(ctx, await ownEntry(user, a), Number(b));
         return true;
       }
       case 'all': { // "all:<batch>:it was yesterday"

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { goalDeadline, parseCorrection, parseNamedChange, readName, readPeople } from '../src/bot/corrections.js';
+import { goalDeadline, parseCorrection, parseNamedChange, readHowPaid, readName, readPeople } from '../src/bot/corrections.js';
 import { readDeadline } from '../src/utils/dates.js';
 
 const TODAY = '2026-12-26';
@@ -109,7 +109,6 @@ const REPLIES = [
   ['R50', { total: 50, currency: 'ZAR' }],
   ['fuel', { category: 'gas' }],
   ['yesterday', { date: '2026-12-25' }],
-  ['cash', { paymentMethod: 'Cash' }],
   ['checkers', { merchant: 'Checkers' }],
   ['usd', { currency: 'USD' }],
 ];
@@ -190,6 +189,18 @@ test('which account it came from', () => {
   })) assert.deepEqual(patchOf(text, { accounts }), want, text);
   assert.deepEqual(patchOf('from savings'), { merchant: 'Savings' });
   assert.equal(read('paid savings', { accounts }), null, 'that is where it went');
+});
+
+test('how it was paid, and nothing else', () => {
+  const accounts = [{ id: 'a', name: 'FNB' }, { id: 'b', name: 'Savings' }];
+  const how = text => readHowPaid(text, { today: TODAY, accounts });
+  for (const [text, want] of Object.entries({
+    cash: { paymentMethod: 'Cash' }, card: { paymentMethod: 'Card' }, eft: { paymentMethod: 'EFT' }, 'with card': { paymentMethod: 'Card' }, 'i paid cash': { paymentMethod: 'Cash' }, 'i used my card': { paymentMethod: 'Card' },
+    swiped: { paymentMethod: 'Card' }, 'i tapped my phone': { paymentMethod: 'Card' }, 'paid cash yesterday': { paymentMethod: 'Cash', date: '2026-12-25' },
+    'on fnb': { accountId: 'a' }, 'put it on fnb': { accountId: 'a' }, 'paid with fnb': { accountId: 'a' }, 'from savings': { accountId: 'b' }, 'paid it out of my savings': { accountId: 'b' },
+  })) assert.deepEqual(how(text), want, text);
+  for (const text of ['savings', 'paid savings', 'cash 200', 'cash flow', 'card for mom', 'paid', 'yesterday', 'coffee']) assert.equal(how(text), null, text);
+  assert.deepEqual(read('cash'), { action: 'patch', patch: { paymentMethod: 'Cash' }, onlyNow: true }); // about what they sent just now, or nothing
 });
 
 test('repeats', () => {
@@ -284,4 +295,15 @@ test('what names an expense, and what does not', () => {
   assert.deepEqual(name('tv 8000'), ['tv', 8000, null]);
   assert.deepEqual(name('the 45 one'), ['', 45, null]);
   assert.deepEqual(name('the last one'), ['', null, null]);
+});
+
+test('tags, bills and tax in other words', () => {
+  const says = (text, expected) => assert.deepEqual(read(text), expected, text);
+  for (const text of ['tag it durban', 'tag as durban', 'tag it with durban', 'tag durban', 'tag: durban']) says(text, { action: 'patch', patch: { addTags: ['durban'] } });
+  for (const text of ['make it a monthly bill', 'monthly bill', "it's a monthly payment", 'that is monthly']) says(text, { action: 'repeat', recurring: { frequency: 'monthly', day: null } });
+  for (const text of ['make it a bill', "it's a debit order", 'make it recurring']) says(text, { action: 'repeat', recurring: { frequency: 'monthly' } });
+  says("it's an annual payment", { action: 'repeat', recurring: { frequency: 'yearly' } });
+  for (const text of ['for tax', 'for my taxes', 'keep it for tax', 'tax deductible', 'claim from sars', 'claim it from tax']) says(text, { action: 'tax' });
+  says('claim from Acme', { action: 'claim', person: 'Acme' });
+  says('tax medical', { action: 'patch', patch: { taxCategory: 'medical' } });
 });

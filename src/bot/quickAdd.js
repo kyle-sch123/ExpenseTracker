@@ -5,7 +5,7 @@
 // is clearly not spending gives null; one that could be read two ways gets
 // `unsure`, and the handler then asks Gemini first.
 
-import { SPAN_OF_TIME, addDays, extractDate, findAhead, findDate, nearestMonthDay, readDeadline } from '../utils/dates.js';
+import { SPAN_OF_TIME, addDays, addMonths, extractDate, findAhead, findDate, nearestMonthDay, readDeadline } from '../utils/dates.js';
 import { parseNumber, round2 } from '../utils/money.js';
 import { wordsToDigits } from '../utils/numberWords.js';
 import { cut } from '../utils/text.js';
@@ -166,6 +166,8 @@ const FREQUENCY_RULES = [
   [/(?<!\b(?:by|before|until|till)\s+(?:the\s+)?)(?:\b(?:(?:on|at)\s+)?(?:the\s+)?(?:last\s+day|end)\s+of\s+(?:the\s+|every\s+|each\s+)?month\b|\b(?:(?:at|on)\s+)?month[- ]?end\b)/i, () => ({ frequency: 'monthly', day: 31 })],
   [new RegExp(`\\b(?:every|each)\\s+${COUNT}\\s+${WEEKDAY}\\b`, 'i'), m => every('weekly', count(m[1]), { weekday: m[2].toLowerCase() })],
   [new RegExp(`\\b(?:every|each)\\s+${COUNT}\\s+(week|month|year)s?\\b`, 'i'), m => every(BASE[m[2].toLowerCase()], count(m[1]))],
+  // "weekly on fridays", "every week on friday" and just "on fridays"
+  [new RegExp(`\\b(?:(?:weekly|(?:every|each|once\\s+a)\\s+week)\\s+(?:on\\s+)?(?:a\\s+)?${WEEKDAY}s?|on\\s+${WEEKDAY}s)\\b`, 'i'), m => ({ frequency: 'weekly', weekday: (m[1] || m[2]).toLowerCase() })],
   [/\b(?:fortnightly|bi-?weekly|every\s+fortnight|twice\s+(?:a|per)\s+month|twice\s+monthly)\b/i, () => every('weekly', 2)],
   [/\b(?:quarterly|termly|(?:every|each|per|a)\s+(?:quarter|term))\b/i, () => every('monthly', 3)],
   [/\b(?:twice\s+(?:a|per)\s+year|twice\s+yearly|half[- ]yearly|bi-?annual(?:ly)?|semi-?annual(?:ly)?)\b/i, () => every('monthly', 6)],
@@ -176,10 +178,10 @@ const FREQUENCY_RULES = [
   [/\b(?:every|each)\s+(?:month\s+)?(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:\s+(?:of\s+)?(?:the\s+|every\s+|each\s+)?month)?\b(?!\s*(?:day|week|month|year))/i, m => ({ frequency: 'monthly', day: Number(m[1]) })],
   [/\b(?:on\s+)?the\s+(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(?:every|each)\s+month\b/i, m => ({ frequency: 'monthly', day: Number(m[1]) })],
   // "pm" only straight after the amount: "rent 8000 pm". After "at 6" it is a time, which is removed before this.
-  [/(?:\b(?:every\s+month|each\s+month|monthly|per\s+month|a\s+month|p\/m)|\/\s?month|(?<=\d\s?)pm)\b(?!\s+ago\b)(?:\s+on\s+the\s+(\d{1,2})(?:st|nd|rd|th)?)?/i, m => ({ frequency: 'monthly', day: m[1] ? Number(m[1]) : null })],
+  [/(?:\b(?:every\s+month|each\s+month|monthly|per\s+month|(?<!\b(?:for|over)\s+)a\s+month|p\/m)|\/\s?month|(?<=\d\s?)pm)\b(?!\s+ago\b)(?:\s+on\s+the\s+(\d{1,2})(?:st|nd|rd|th)?)?/i, m => ({ frequency: 'monthly', day: m[1] ? Number(m[1]) : null })],
   [new RegExp(`\\b(?:every|each)\\s+${WEEKDAY}\\b`, 'i'), m => ({ frequency: 'weekly', weekday: m[1].toLowerCase() })],
-  [/\b(?:every\s+week|each\s+week|weekly|per\s+week|a\s+week|p\/w)\b(?!\s+ago\b)/i, () => ({ frequency: 'weekly' })],
-  [/\b(?:every\s+year|each\s+year|yearly|annually|per\s+year|a\s+year|per\s+annum|p\.?a\.?|p\/a)\b(?!\s+ago\b)/i, () => ({ frequency: 'yearly' })],
+  [/\b(?:every\s+week|each\s+week|weekly|per\s+week|(?<!\b(?:for|over)\s+)a\s+week|p\/w)\b(?!\s+ago\b)/i, () => ({ frequency: 'weekly' })],
+  [/\b(?:every\s+year|each\s+year|yearly|annually|per\s+year|(?<!\b(?:for|over)\s+)a\s+year|per\s+annum|p\.?a\.?|p\/a)\b(?!\s+ago\b)/i, () => ({ frequency: 'yearly' })],
 ];
 const FREQUENCY_WORDS = /\b(?:monthly|every\s+month|each\s+month|per\s+month|a\s+month|p\/m)\b/i;
 
@@ -203,6 +205,31 @@ function extractFirstDue(text, today) {
   if (!month) return { date: null, rest: text };
   const { date } = extractDate(`1 ${month[1]} ${month[2] || ''}`, today, { future: true });
   return { date, day: 1, rest: squeeze(plain.replace(month[0], ' ')) };
+}
+
+// "gym 500 monthly until June", "ends in December 2027", "till the end of the year": when a bill stops.
+const LASTS_UNTIL = /(?:^|[\s,]+)(?:until|till?|up\s+to|(?:and\s+|it\s+|which\s+)?(?:ends|ending))\s+(?:in\s+|on\s+)?(?:the\s+)?/i;
+const WHOLE_MONTH = new RegExp(`^(?:end\\s+of\\s+)?(?:next\\s+)?(${MONTH})(?:\\s+(\\d{4}))?(?![\\w'-]|\\s+\\d{1,2}(?:st|nd|rd|th)?\\b(?!\\s*rand))`, 'i');
+const ITS_WEEKDAY = new RegExp(`^${WEEKDAY}\\s+(?=(?:the\\s+)?\\d)`, 'i'); // "Friday 15 January"
+const YEAR_END = /^(?:end\s+of\s+(?:the|this)\s+year|year[- ]end)\b/i;
+
+/** The last day of a bill, taken out of the text: { until: null } when it says none. */
+function takeUntil(text, today) {
+  const m = text.match(LASTS_UNTIL);
+  let after = m ? text.slice(m.index + m[0].length).replace(ITS_WEEKDAY, '') : '';
+  let until = null;
+  const month = after.match(WHOLE_MONTH);
+  const year = after.match(YEAR_END);
+  if (year) [until, after] = [`${today.slice(0, 4)}-12-31`, after.slice(year[0].length)];
+  else if (month) {
+    const { date } = extractDate(`1 ${month[1]} ${month[2] || ''}`, addDays(`${today.slice(0, 7)}-01`, -1), { future: true });
+    until = date && addDays(addMonths(date, 1), -1);
+    after = after.slice(month[0].length);
+  } else {
+    const { date, index, found } = findDate(after, today, { future: true });
+    if (date && index === 0) [until, after] = [date, after.slice(found.length)];
+  }
+  return until >= today ? { until, rest: squeeze(`${text.slice(0, m.index)} ${after}`) } : { until: null, rest: text };
 }
 
 // "once off", "just once", "a one-time payment"
@@ -289,7 +316,7 @@ function partsOfYear(spoken, spread) {
 }
 
 const MONTHS_IN = { week: 12 / 52, month: 1, year: 12 };
-const INSTALMENTS = /\b(?:for|over)\s+(\d{1,3})\s*(week|month|year|payment|instal?ment|time)s?\b|\b(\d{1,3})\s*(payment|instal?ment|time)s?\b|(?<!\S)[x×]\s?(\d{1,3})(?:\s*(week|month|year|payment|instal?ment|time)s?)?(?![\d.,\p{L}])/iu;
+const INSTALMENTS = /\b(?:for|over)\s+(\d{1,3}|an?|one)\s*(week|month|year|payment|instal?ment|time)s?\b|\b(\d{1,3})\s*(payment|instal?ment|time)s?\b|(?<!\S)[x×]\s?(\d{1,3})(?:\s*(week|month|year|payment|instal?ment|time)s?)?(?![\d.,\p{L}])/iu;
 const TIMES = /(\d+(?:[.,]\d{1,2})?)\s*[x×]\s*(\d+(?:[.,]\d{1,2})?)(?![\d.,])/i;
 
 /** "for 12 months", "x 24", "6 payments", "12 x 500": how many payments a bill has. */
@@ -306,7 +333,7 @@ function takeInstalments(text, { frequency, interval = 1 }) {
   }
   const m = text.match(INSTALMENTS);
   if (!m) return { remaining: null, rest: text };
-  const n = Number(m[1] || m[3] || m[5]);
+  const n = Number(m[1] || m[3] || m[5]) || 1; // "for a year"
   const unit = (m[2] || m[4] || m[6] || '').toLowerCase();
   // "weekly for 6 months" is 26 payments; "every 3 months for a year" is 4.
   const each = { weekly: MONTHS_IN.week, monthly: 1, yearly: 12 }[frequency] * interval;
@@ -483,7 +510,7 @@ export function readMoney(input) {
   const tipped = !percentTip && tokens.length > 1 ? tokens.findIndex(isTip) : -1;
   const [plainTip] = tipped >= 0 ? tokens.splice(tipped, 1) : [];
   if (plainTip) cuts.push([plainTip.index, plainTip.end]);
-  const tipIncluded = [percentTip, plainTip].some(t => t && /\bincl\w*\.?\s+(?:a\s+|the\s+)?(?:tip\s+(?:of\s+)?)?$/i.test(before(t)));
+  const tipIncluded = [percentTip, plainTip].some(t => t && /(?<!\bnot\s+)\bincl\w*\.?\s+(?:a\s+|the\s+)?(?:tip\s+(?:of\s+)?)?$/i.test(before(t)));
 
   // "2 coffees 90", "90 for 2 coffees": a small number in front of a word counts things.
   if (tokens.length > 1) {
@@ -510,8 +537,8 @@ export function readMoney(input) {
 
   let rest = text;
   for (const [from, to] of [...cuts, [best.index, best.end]].sort((a, b) => b[0] - a[0])) rest = `${rest.slice(0, from)} ${rest.slice(to)}`;
-  rest = rest.replace(/\b(?:incl\w*\.?|with)\s+(?:the\s+)?tip\b\s*$/i, ' ');
-  if (tip) rest = rest.replace(/(?:\b(?:incl\w*\.?|plus|and|with)\s+|\+\s*)?(?:a\s+)?\btip\b(?:\s+of\b)?/i, ' ');
+  rest = rest.replace(/[\s,(]*\b(?:(?:(?:not\s+)?incl\w*\.?|excl\w*\.?|with|without|before|no)\s+(?:the\s+|a\s+)?tip|tip\s+(?:not\s+incl\w*|excluded|included))\b[)\s]*$/i, ' ');
+  if (tip) rest = rest.replace(/(?:\b(?:(?:not\s+)?incl\w*\.?|excl\w*\.?|plus|and|with|without|before)\s+|\+\s*)?(?:a\s+|the\s+)?\btip\b(?:\s+of\b)?/i, ' ');
   return {
     amount: round2(best.value + (tip && !tipIncluded ? tip : 0)),
     sign: best.sign,
@@ -702,6 +729,34 @@ export function extractFrequency(input) {
   return null;
 }
 
+/**
+ * What comes with "monthly": how many payments, or until when, on which day, and from when.
+ * @param {Object} frequency - from extractFrequency()
+ * @param {{ remaining: number|null, rest: string }} [instalments] - when that was read already
+ * @returns {{ recurring: Object, rest: string, isOnDay: boolean }}
+ */
+function readBillDates({ rest: others, ...spec }, today, instalments) {
+  const { until, rest } = takeUntil(others, today);
+  const times = instalments || takeInstalments(rest, spec);
+  const due = spec.frequency === 'monthly' && !spec.day ? takeBillDay(instalments ? rest : times.rest) : { day: null, rest: instalments ? rest : times.rest };
+  if (due.day) spec.day = due.day;
+  const first = extractFirstDue(due.rest, today);
+  return {
+    recurring: { ...spec, ...(times.remaining && { remaining: times.remaining }), ...(until && !times.remaining && { until }), ...(first.date && { date: first.date, ...(!spec.day && { day: first.day }) }) },
+    rest: first.rest, isOnDay: Boolean(due.day),
+  };
+}
+
+const NO_RHYTHM = /\b(?:please|pls|now|too|also|as\s+well|from\s+now(?:\s+on)?|always|again)\b|[.,!]/gi;
+
+/** "Monthly on the 1st until June", when that is all it says: how a bill comes back. Null for anything else. */
+export function readRhythm(text, today) {
+  const frequency = extractFrequency(text);
+  if (!frequency || frequency.times) return null;
+  const { recurring, rest } = readBillDates(frequency, today);
+  return rest.replace(NO_RHYTHM, '').trim() ? null : recurring;
+}
+
 // ── One expense ──────────────────────────────────────────────────────────────
 
 const TAX_REFUND = /\b(?:tax|sars|paye|uif)\s+(?:refund|return)\b|\b(?:refund|back)\s+from\s+sars\b|^sars\s+(?:paid|gave|sent|repaid|refunded)\s(?:.*\s)?(?:me|us|back)\b/i;
@@ -868,19 +923,11 @@ function parseSegment(input, context) {
     entry.recurring = plan.recurring;
     text = plan.rest;
   } else if (frequency) {
-    const { rest, times, ...spec } = year ? { ...year.rhythm, rest: year.rest } : frequency;
-    const instalments = year ? { remaining: year.remaining, rest } : spread ? { remaining: spread.times, rest } : takeInstalments(rest, spec);
-    const due = spec.frequency === 'monthly' && !spec.day ? takeBillDay(instalments.rest) : { day: null, rest: instalments.rest };
-    if (due.day) spec.day = due.day;
-    const first = extractFirstDue(due.rest, today);
-    const remaining = isOnce || (once && !spoken && !due.day && first.date) ? 1 : instalments.remaining;
-    entry.recurring = {
-      ...spec,
-      ...(remaining && { remaining }),
-      ...(first.date && { date: first.date, ...(!spec.day && { day: first.day }) }),
-      ...(!spoken && !isOnce && { isGuess: true }),
-    };
-    text = first.rest;
+    const { times, ...spec } = year ? { ...year.rhythm, rest: year.rest } : frequency;
+    const { recurring, rest, isOnDay } = readBillDates(spec, today, year || (spread && { remaining: spread.times }));
+    const isSingle = isOnce || (once && !spoken && !isOnDay && recurring.date);
+    entry.recurring = { ...recurring, ...(isSingle && { remaining: 1 }), ...(!spoken && !isOnce && { isGuess: true }) };
+    text = rest;
   } else {
     const dated = findDate(text, today);
     // "for 3 Jan" and days still to come say what it is for, not when it was paid.

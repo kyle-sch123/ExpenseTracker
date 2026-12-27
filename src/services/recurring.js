@@ -36,6 +36,13 @@ export function shiftDue({ frequency, interval = 1, anchorDay }, ymd, step = 1) 
   return addMonths(ymd, (frequency === 'yearly' ? 12 : 1) * interval * step, anchorDay);
 }
 
+/** How many payments there are from one due date up to the last day of a bill. */
+function paymentsUntil(spec, first, until) {
+  let count = 1;
+  for (let due = shiftDue(spec, first); due <= until && count < 600; due = shiftDue(spec, due)) count++;
+  return count;
+}
+
 /** A single payment, such as the plumber on Friday: one is left, and none came before it. */
 export const isOnce = ({ remaining, lastPaidAt }) => remaining === 1 && !lastPaidAt;
 
@@ -116,7 +123,7 @@ function billKey(name) {
 
 /**
  * Add a bill, or update the one with the same name. `earlier` is how that one was.
- * @param {Object} input - `total` is the price of something that is paid off in instalments
+ * @param {Object} input - `total` is the price of something that is paid off in instalments, `until` the last day of a bill that ends
  * @param {{ isNew?: boolean }} [options] - isNew: it is meant as another bill, so an active one is left alone
  */
 export const createRecurring = inTurn(async (user, input, { isNew = false } = {}) => {
@@ -124,7 +131,6 @@ export const createRecurring = inTurn(async (user, input, { isNew = false } = {}
   if (!data.merchant || !data.amount) throw new UserError('A bill needs a name and an amount.');
   // 1000 in 3 payments is 1000, and not three times 333.33.
   const price = round2(Number(input.total)) || 0;
-  data.planLeft = data.remaining > 1 && Math.abs(price - data.amount * data.remaining) < data.amount ? price : null;
   const unsorted = data.type === 'income' ? 'other-income' : 'other';
   let guess = null;
   if (!input.category) {
@@ -137,6 +143,12 @@ export const createRecurring = inTurn(async (user, input, { isNew = false } = {}
   if (existing?.active && isNew) {
     throw new UserError(`You already have a bill called "${existing.merchant}". Change that one, or give this one another name.`, { status: 409, code: 'EXISTS' });
   }
+  const today = todayIn(user.timezone);
+  if (input.until) {
+    const { frequency, interval, nextDue = existing?.nextDue || fromYmd(today), anchorDay = existing?.anchorDay || Number(today.slice(8)) } = data;
+    data.remaining = paymentsUntil({ frequency, interval, anchorDay }, toYmd(nextDue), input.until);
+  }
+  data.planLeft = data.remaining > 1 && Math.abs(price - data.amount * data.remaining) < data.amount ? price : null;
   if (existing) {
     const isSameDue = !data.nextDue || toYmd(data.nextDue) === toYmd(existing.nextDue);
     const bill = await prisma.recurring.update({
@@ -149,14 +161,12 @@ export const createRecurring = inTurn(async (user, input, { isNew = false } = {}
     return { ...bill, earlier: existing };
   }
   await checkRoom(user, 'recurring');
-  const today = todayIn(user.timezone);
   return {
     ...await prisma.recurring.create({ data: { nextDue: fromYmd(today), anchorDay: Number(today.slice(8)), currency: user.currency, category: guess || unsorted, ...data, userId: user.id } }),
     earlier: null,
   };
 });
 
-/** Put a bill back the way it was. */
 /** The update that makes a bill what it was before. */
 export const restoreBill = (user, { id, userId, createdAt, homeAmount, ...data }) => prisma.recurring.updateMany({ where: { id, userId: user.id }, data });
 

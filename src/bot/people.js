@@ -686,6 +686,7 @@ export const PEOPLE_COMMANDS = [
 
   // Who owes what.
   people(`${PERSON}\\s+(?:has\\s+|have\\s+)?${STILL}(?:owes?|skuld)\\s+(?:me|us|my|ons)(?:\\s+(.+))?`, (ctx, m) => owes(ctx, m[1], m[3] || '', { sign: 1, isTotal: isTotal(`${m[2]} ${m[3] || ''}`) })),
+  people(`${PERSON}\\s+${STILL}owes\\s+(.*\\d.*)`, (ctx, m) => owes(ctx, m[1], m[3], { sign: 1, isTotal: isTotal(`${m[2]} ${m[3]}`) })),
   people(`(?:i|we)\\s+${STILL}owe\\s+${SUM}\\s+to\\s+${PERSON}${TAIL}`, (ctx, m) => owes(ctx, m[3], `${m[2]} ${m[4] || ''}`, { sign: -1, isTotal: isTotal(`${m[1]} ${m[4] || ''}`) })),
   people(`(?:(?:i|we|ek|ons)\\s+)?${STILL}(?:owe|skuld)\\s+(?:vir\\s+)?${PERSON}\\s+(.+)`, (ctx, m) => owes(ctx, m[2], m[3], { sign: -1, isTotal: isTotal(`${m[1]} ${m[3]}`) })),
   people(`${PERSON}\\s+(?:does\\s+not|doesn'?t|no\\s+longer)\\s+owes?\\s+(?:me|us)(?:\\s+(?:anything|a\\s+thing|a\\s+cent|money|it|that|any|more|anymore|now))*`, (ctx, m) => owesNothing(ctx, m[1], 1)),

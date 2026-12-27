@@ -567,6 +567,31 @@ test('a bill that is said together with its payment is saved as both, and undo t
   assert.deepEqual([await paidOut(), (await bills()).length], [[199], 1], 'a bill that is there is paid, and not made again');
 });
 
+test('a bill can have an end: a number of payments, or a day', async () => {
+  const until = inDays(70);
+  await say(`gym 500 monthly until ${until}`);
+  let [bill] = await bills();
+  const dates = [ymd(bill.nextDue)];
+  for (let next = shiftDue(bill, dates[0]); next <= until; next = shiftDue(bill, next)) dates.push(next);
+  assert.deepEqual([bill.remaining, dates.length], [3, 3], dates.join());
+  assert.match(await say('bills'), /3 payments left/);
+  // The first of them was paid already.
+  await say('undo');
+  assert.match(await say('paid gym 500 monthly for 6 months'), /\*Gym\*: \*R 500\.00\*[^]*is now a bill[^]*It stops after 5 payments/);
+  [bill] = await bills();
+  assert.deepEqual([bill.remaining, await paidOut()], [5, [500]]);
+  await say('undo');
+  assert.match(await say('gym 500 monthly for 6 months'), /Next due: today[^]*It stops after 6 payments/);
+  await say('undo');
+  // Straight after the expense.
+  await say('gym 500');
+  assert.match(await say('monthly for 12 months'), /is now a bill[^]*It stops after 11 payments/);
+  await say('undo');
+  assert.match(await say('weekly on fridays'), /is now a bill: R 500\.00 weekly/);
+  [bill] = await bills();
+  assert.equal(new Date(bill.nextDue).getUTCDay(), 5);
+});
+
 test('more, extra and another add to a bill; in full, paid off and settled pay all that is left', async () => {
   await addBill();
   await app.talk(user, [

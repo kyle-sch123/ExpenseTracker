@@ -16,6 +16,7 @@ import { SLIP_TYPES, processSlip } from '../services/slips.js';
 import { checkDailyLimit, isAdmin } from '../services/userService.js';
 import { withMedia } from '../services/whatsapp.js';
 import { runAdminCommand } from './admin.js';
+import { tryAllOfThem } from './allOfThem.js';
 import { IS_NO, IS_YES } from './answers.js';
 import { runCommand } from './commands.js';
 import { createContext } from './context.js';
@@ -106,6 +107,8 @@ async function readText(ctx, text, heard) {
   if (!heard && isAdmin(user) && await runAdminCommand(ctx, text)) return;
   if (/\bcash[\s-]?back\b/i.test(text) && await tryCashBack(ctx, text)) return;
   if (/\d.*\b(?:off|cheaper|discount|voucher|coupon)\b/i.test(text) && !ctx.replyTo && await tryDiscount(ctx, text)) return;
+  const same = await tryAllOfThem(ctx, text);
+  if (same) return same === true ? undefined : readText(ctx, same, heard);
   if (await severalThings(ctx, text, { source: heard ? 'voice' : 'text' })) return;
   // Someone who replies to a message, or says "undo", means an earlier expense.
   const followed = ctx.replyTo ? await tryFollowUp(ctx, text) : null;

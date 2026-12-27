@@ -8,6 +8,7 @@ import { formatMoney, round2 } from '../utils/money.js';
 import { diffDays, extractDate, formatDay, relativeDay, toYmd } from '../utils/dates.js';
 import { clearSession, setSession, takeSession } from '../services/conversationState.js';
 import { ownEntry } from '../services/expenses.js';
+import { deleteSlips } from '../services/parts.js';
 import { commitImport } from '../services/importer.js';
 import {
   answerSuggestion, deleteRecurring, listRecurring, ownRecurring, rhythm, updateRecurring,
@@ -221,6 +222,9 @@ async function answerTyped(ctx, { kind, buttons, messageId, last }, text) {
   return true;
 }
 
+/** Whether it changes what was said before. "Credit card", after the day it is due, asks about the card and is not how something was paid. */
+const changesIt = change => ['patch', 'ask'].includes(change?.action) && !(change.onlyNow && (change.patch.paymentMethod || change.patch.accountId));
+
 /**
  * Use a message as the answer to an open question.
  * @returns {Promise<boolean|string>} false when there is none, or it was not an answer.
@@ -254,7 +258,7 @@ export async function continueFlow(ctx, text) {
     const isPayment = PAID_CARD.test(text) || (paid && session.data.said?.toLowerCase().includes(paid));
     const failed = session.data.kind === 'failed';
     if (failed && !ctx.replyTo && await answerTripPurpose(ctx, session.data.said, text)) return true;
-    if ((failed || session.data.kind === 'several' || REDO.has(session.data.kind)) && session.data.said && !ctx.replyTo && !isPayment && !isRoute(text) && ['patch', 'ask'].includes(parseCorrection(text, ctx)?.action)) {
+    if ((failed || (session.data.kind === 'several' && !session.data.ids) || REDO.has(session.data.kind)) && session.data.said && !ctx.replyTo && !isPayment && !isRoute(text) && changesIt(parseCorrection(text, ctx))) {
       await setSession(ctx.user.phone, 'done', session.data);
       const how = failed ? 'Nothing was saved, so please send all of it again.' : 'Send *undo*, and then all of it again the right way.';
       await ctx.reply(`Do you mean *${session.data.said}*? ${how}\n_To change an expense, reply to the message about it._`);
@@ -431,6 +435,7 @@ export async function handleAction(ctx, id) {
         return finishImport(ctx, action === 'yes' ? session.data.rows : null);
       }
       case 'several': await undoSeveral(ctx, action); return true;
+      case 'these': await replyRemoved(ctx, await deleteSlips(ctx.user, action.split(','))); return true;
       case 'on': { // "on:<entry>:20 off"
         const done = await followUpOn(ctx, action, value);
         return typeof done === 'string' ? runCommand(ctx, done) : done;

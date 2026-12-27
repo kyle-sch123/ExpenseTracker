@@ -7,6 +7,7 @@ import { listAccounts, updateAccount, withCards } from '../services/accounts.js'
 import { findRecurring } from '../services/recurring.js';
 import { payCard, startAccount } from './accounts.js';
 import { inOwnMoney } from './amounts.js';
+import { justNow } from './entries.js';
 import { accountLine, cardLines, money } from './messages.js';
 import { extractAmount, readBillDay } from './quickAdd.js';
 
@@ -139,6 +140,8 @@ const NAMED_ONLY = /^\s*(?:(?:show|pay)\s*)?(?:(?:payment\s+)?due(?:\s+date)?|st
 async function askedAbout(ctx, text) {
   const about = aboutCards(ctx, text);
   if (!about || !(NAMED_ONLY.test(about.rest.replace(REMIND, '')) || ASKS.test(text.trim()))) return false;
+  // Straight after an expense it says how that was paid.
+  if (!about.cards.length && !about.rest.trim() && await justNow(ctx)) return false;
   if (!about.cards.length) return ctx.reply("I don't know your credit card yet. Send *balance credit card 3500* with what you owe on it, and I tell you what to pay by when.");
   return showCards(ctx, about.cards.map(c => c.id));
 }

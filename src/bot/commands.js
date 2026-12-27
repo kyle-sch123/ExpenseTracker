@@ -43,7 +43,7 @@ import { findNamed, notTheirsNote, showReview } from './entries.js';
 import { HELP, HELP_MENU, HELP_TOPIC_MENU, accountLine, clean, entryLine, helpAbout, money, plural } from './messages.js';
 import { EVERYONE, FULL_NAME, PARTNER } from './names.js';
 import { PEOPLE_COMMANDS } from './people.js';
-import { SHARING_COMMANDS } from './sharing.js';
+import { SHARE_OF_LAST_COMMANDS, SHARING_COMMANDS } from './sharing.js';
 import { askToDelete, replyRemoved } from './undo.js';
 
 const bar = percent => '▓'.repeat(Math.min(10, Math.max(0, Math.round(percent / 10)))) + '░'.repeat(10 - Math.min(10, Math.max(0, Math.round(percent / 10))));
@@ -920,6 +920,7 @@ const COMMANDS = [
 
   ...ACCOUNT_COMMANDS,
 
+  ...SHARE_OF_LAST_COMMANDS,
   ...PEOPLE_COMMANDS,
   ...SHARING_COMMANDS,
   [/^(?:who(?:m)?\s+do\s+(?:i|we)\s+owe|(?:what|how\s+much)\s+(?:does|do)\s+\S+(?:\s\S+)?\s+owe)\??$/i, ctx => runCommand(ctx, 'owed')],

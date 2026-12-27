@@ -112,6 +112,55 @@ test('captions add to a slip', async () => {
   assert.equal(note.note, 'braai with the neighbours');
 });
 
+test('a caption can say several things at once', async () => {
+  const send = async (caption, data = {}) => {
+    await app.prisma.receipt.deleteMany();
+    const [{ text }] = await app.photo(user, slip({ date: day(0), total: 750, items: [], vat: null, category: 'dining', merchant: 'Tashas', ...data }), { caption });
+    return { ...(await entries())[0], text };
+  };
+  const shared = await send('groceries, split with sam, lebo and kim');
+  assert.deepEqual([shared.category, shared.note, shared.paidBack], ['groceries', null, 562.5]);
+  const client = await send('lunch with client, for work #durban');
+  assert.deepEqual([client.isBusiness, client.note, client.tags], [true, 'lunch with client', ['durban']]);
+  const business = await send('business lunch');
+  assert.deepEqual([business.isBusiness, business.category], [true, 'dining']);
+  const claimed = await send('claim from Acme for work');
+  assert.deepEqual([claimed.isBusiness, claimed.paidBack], [true, 750]);
+  assert.match(claimed.text, /\*Acme\* pays back all of it/);
+  const half = await send('half was for work');
+  assert.match(half.text, /Eating out: \*R 375\.00\*\n🍽️ Eating out \(for work\): \*R 375\.00\*/);
+});
+
+test('a caption with a tip or with what they paid', async () => {
+  const send = async (caption, data = {}) => {
+    await app.prisma.receipt.deleteMany();
+    await app.photo(user, slip({ date: day(0), total: 750, items: [{ name: 'Lunch', quantity: 1, unit_price: 750, total: 750 }], vat: null, category: 'dining', merchant: 'Tashas', ...data }), { caption });
+    const { total, tip, note, needsReview, merchant, currency } = await only();
+    return [total, tip, note, needsReview, merchant, currency];
+  };
+  assert.deepEqual(await send('with 50 tip'), [800, 50, null, false, 'Tashas', 'ZAR']);
+  assert.deepEqual(await send('10% tip'), [825, 75, null, false, 'Tashas', 'ZAR']);
+  assert.deepEqual(await send('incl 50 tip'), [750, 50, null, false, 'Tashas', 'ZAR']);
+  assert.deepEqual(await send('tip 50', { total: 800, tip: 50 }), [800, 50, null, false, 'Tashas', 'ZAR'], 'the slip has it already');
+  assert.deepEqual(await send('tip 50', { tip: 50 }), [800, 50, null, false, 'Tashas', 'ZAR'], 'its lines add up to the total without it');
+  assert.deepEqual(await send('it was 800'), [800, null, null, false, 'Tashas', 'ZAR']);
+  assert.deepEqual(await send('paid $40'), [40, null, null, false, 'Tashas', 'USD']);
+  // A number that need not be the price only counts when the slip has none.
+  assert.deepEqual(await send('lunch 640'), [750, null, null, false, 'Tashas', 'ZAR']);
+  assert.deepEqual(await send('page 2'), [750, null, 'page 2', false, 'Tashas', 'ZAR']);
+  assert.deepEqual(await send('lunch 640', { total: null, merchant: null, items: [] }), [640, null, null, false, 'Lunch', 'ZAR']);
+});
+
+test('a caption says enough when the slip cannot be read now', async () => {
+  const quota = { status: 429, error: 'quota' };
+  const [answer] = await app.photo(user, [quota, quota], { caption: 'petrol 650, for work' });
+  assert.match(answer.text, /\*Petrol\*: \*R 650\.00\*[^]*💼 Business[^]*this is what you wrote with it/);
+  const entry = await only();
+  assert.deepEqual([entry.total, entry.category, entry.isBusiness, entry.needsReview, Boolean(entry.imageUrl)], [650, 'gas', true, false, true]);
+  const [other] = await app.photo(user, [quota, quota], { caption: 'page 2', buffer: jpeg('another one') });
+  assert.match(other.text, /How much was it, and where/);
+});
+
 test('a caption keeps a slip from the household, also when it cannot be read yet', async () => {
   await app.say(user, 'create household Home');
   assert.match((await app.photo(user, slip({ date: day(0) }), { caption: 'private' }))[0].text, /🔒 Private/);

@@ -46,8 +46,59 @@ test('"lunch was 90" can be a change or another lunch, so it asks', async () => 
   assert.deepEqual((await entries()).sort(), [['Lunch', 70], ['Lunch', 90]]);
   // In words, or with something else altogether.
   await talk(['lunch was 60', 'Should it be'], ['change it', '*Lunch*: *R 60.00*'], ['lunch was 55', 'Should it be'], ['another one', '✅ *Lunch*: *R 55.00*'], ['lunch was 50', 'Should it be'], ['taxi 30', '✅ *Taxi*: *R 30.00*']);
-  // Nothing to change: a new expense, without asking.
-  await talk(['dinner was 200', '✅ *Dinner*: *R 200.00*'], ['dinner was 200', '✅ *Dinner*: *R 200.00*']);
+  // Nothing to change: a new expense, without asking. The same once more can be a slip of the finger.
+  await talk(['dinner was 200', '✅ *Dinner*: *R 200.00*'], ['dinner was 200', '👍 You have this one already', 'Was there another one?'], ['no', 'left it as it is'], ['dinner was 200', 'Was there another one?'], ['[➕ Another one]', '✅ *Dinner*: *R 200.00*']);
+});
+
+test('"the shoes were 249" is about the running shoes of just now', async () => {
+  await talk(['running shoes 299'], ['the shoes were 249', 'You have this one already', '*Running Shoes*: R 299.00', 'Should it be *R 249.00*'], ['[Change it]', '*Running Shoes*: *R 249.00*']);
+  user = await app.user();
+  await talk(['running shoes 299'], ['shoes were 249', '✅ *Shoes*: *R 249.00*']);
+});
+
+test('one line of a typed list has a price of its own', async () => {
+  await talk(
+    ['checkers: bread 20, milk 35', '*Checkers*: *R 55.00*', '2 items'], ['milk was 38', '*Milk* was R 35.00 on this list. Should it be *R 38.00*'],
+    ['[✏️ Change it]', '*Checkers*: *R 58.00*', 'Milk: *R 38.00*'], ['undo', '*Changed back*', '*Checkers*: *R 55.00*'],
+    ['milk was 35', 'is on this list already, for R 35.00'], ['no', 'left it as it is'],
+  );
+  user = await app.user();
+  await talk(['checkers: bread 20, milk 35'], ['milk was 38', 'or is that something new?'], ['[➕ Something new]', '✅ *Milk*: *R 38.00*']);
+  assert.deepEqual((await entries()).sort(), [['Checkers', 55], ['Milk', 38]]);
+  const { entries: saved } = await get('/receipts?limit=5');
+  const { items } = await get(`/receipts/${saved.find(e => e.merchant === 'Checkers').id}`);
+  assert.deepEqual(items.map(i => [i.name.toLowerCase(), i.total]).sort(), [['bread', 20], ['milk', 35]]);
+  // As a reply there is no doubt.
+  user = await app.user();
+  await talk(['checkers: bread 20, milk 35']);
+  assert.match((await app.replyTo(user, app.lastId, 'the milk cost 38'))[0].text, /\*Checkers\*: \*R 58\.00\*[^]*Milk: \*R 38\.00\*/);
+});
+
+test('a reply with something else in it: a change, or a new expense?', async () => {
+  // [first message, the reply, what it says, the entries afterwards]
+  for (const [first, reply, says, want] of [
+    ['bread 20, milk 35', 'milk 38', '*Milk*: *R 38.00*', [['Bread', 20], ['Milk', 38]]], ['bread 20, milk 35', 'petrol 600', '✅ *Petrol*: *R 600.00*', [['Bread', 20], ['Milk', 35], ['Petrol', 600]]],
+    ['bread 20, mlik 35', 'milk 35', '*Milk*: *R 35.00*', [['Bread', 20], ['Milk', 35]]], ['spar 450', 'checkers 450', '*Checkers*: *R 450.00*', [['Checkers', 450]]], ['spar 450', '450 checkers', '*Checkers*: *R 450.00*', [['Checkers', 450]]],
+    ['nandos 120', 'nandos 130', "*Nando's*: *R 130.00*", [["Nando's", 130]]], ['nandos 120', '130 yesterday cash', 'Yesterday · Cash', [["Nando's", 130]]], ['petrol 600', 'petrol 620 for work', '💼 Business', [['Petrol', 620]]],
+    ['petrol 600', 'tip 20', 'incl. R 20.00 tip', [['Petrol', 620]]], ['salary 25000', 'petrol 600', '✅ *Petrol*', [['Petrol', 600], ['Salary', 25000]]],
+    ['petrol 600', 'gym 500 monthly', '🔁 *Gym*: R 500.00 monthly', [['Petrol', 600]]],
+    ['uber 85', 'petrol 600', 'Should this one be *Petrol* for *R 600.00*, or is that something new?', [['Uber', 85]]], ['spar 450', 'checkers 500', 'or is that something new?', [['Spar', 450]]],
+    ['nandos 120', '130 at spar', 'Should this one be *Spar* for *R 130.00*', [["Nando's", 120]]], ['petrol 600', 'parking 20', 'or is that something new?', [['Petrol', 600]]],
+  ]) {
+    user = await app.user();
+    await talk([first]);
+    const [{ text }] = await app.replyTo(user, app.lastId, reply);
+    assert.ok(text.includes(says), `${first} → ${reply}: ${text}`);
+    assert.deepEqual((await entries()).sort((a, b) => a[0].localeCompare(b[0])), want, `${first} → ${reply}`);
+  }
+  const ask = async () => { user = await app.user(); await talk(['uber 85']); return app.replyTo(user, app.lastId, 'petrol 600'); };
+  let [asked] = await ask();
+  await app.tap(user, asked.buttons.find(b => b.title.includes('Change it')).id);
+  assert.deepEqual(await entries(), [['Petrol', 600]]);
+  await talk(['undo', '*Changed back*', '*Uber*: *R 85.00*']);
+  [asked] = await ask();
+  await talk(['new', '✅ *Petrol*: *R 600.00*']);
+  assert.deepEqual((await entries()).sort(), [['Petrol', 600], ['Uber', 85]]);
 });
 
 test('undo while it asks which one takes back what was done before', async () => {
@@ -152,4 +203,22 @@ test('an expense is removed by its name', async () => {
   assert.equal((await all()).length, 3, 'it asks first');
   await talk(['undo lunch', '*Lunch*', '?'], ['[Delete]', 'Removed', '*Lunch*']);
   assert.deepEqual((await entries()).sort(), [['Coffee', 45], ['Tv', 8000]]);
+});
+
+test('hidden, for work, tagged or monthly: by its name', async () => {
+  await talk(['petrol 600'], ['netflix 199'], ['coffee 45']);
+  await talk(
+    ['make petrol business', '*Petrol*: *R 600.00*', '💼 Business'], ['undo', '*Petrol*'], ['mark the petrol for work', '*Petrol*', '💼 Business'], ['mark petrol as personal', '*Petrol*'],
+    ['tag petrol durban', '*Petrol*', '#durban'], ['tag the coffee as family', '*Coffee*', '#family'],
+    ['make netflix a monthly bill', '*Netflix* is now a bill: R 199.00 monthly'], ['undo', 'no longer tracked'], ['make netflix yearly', 'R 199.00 yearly'],
+    ['keep the petrol for tax', 'What do you keep *Petrol* for'], ['[Medical]', '*Petrol*', '🗂️ For tax: medical'],
+    ['hide the ring', "can't find an expense called *ring*"],
+  );
+  assert.deepEqual((await all()).map(e => [e.merchant, e.isBusiness, e.tags, e.taxCategory]), [['Coffee', false, ['family'], null], ['Netflix', false, [], null], ['Petrol', false, ['durban'], 'medical']]);
+  await talk(['create household Home'], ['hide the petrol', '*Petrol*', '🔒 Private'], ['make petrol shared', '*Petrol*'], ['keep the petrol private', '🔒 Private'], ['hide coffee from naledi', '*Coffee*', '🔒 Private']);
+});
+
+test('for tax: as what is asked, and can be typed', async () => {
+  await talk(['laptop 12000'], ['for tax', 'What do you keep *Laptop* for'], ['[For work]', '💼 Business'], ['undo', '*Changed back*']);
+  await talk(['claim from sars', 'What do you keep *Laptop* for'], ['home office', '🗂️ For tax: home office'], ['for tax'], ['coffee 45', '✅ *Coffee*']);
 });

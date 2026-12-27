@@ -12,7 +12,7 @@ import { todayIn } from '../utils/dates.js';
 import { inTurn } from '../utils/turns.js';
 import { isIncomeCategory } from '../config/categories.js';
 import { isValidCategory } from './categories.js';
-import { cleanTags, cleanText, ownEntry } from './expenses.js';
+import { cleanTags, cleanText, deleteTogether, ownEntry } from './expenses.js';
 import { checkRoom } from './room.js';
 import { budgetAlerts } from './budgets.js';
 import { countShares } from './debts.js';
@@ -117,6 +117,12 @@ export const divideEntry = inTurn(async (user, id, input, { today = todayIn(user
 export const slipParts = (user, { slipId }) => prisma.receipt.findMany({
   where: { userId: user.id, slipId }, include: { items: true, debts: true }, orderBy: { createdAt: 'desc' },
 });
+
+/** Delete whole slips, with every part of those that were divided. */
+export async function deleteSlips(user, ids) {
+  const all = await prisma.receipt.findMany({ where: { userId: user.id, OR: [{ id: { in: ids } }, { slipId: { in: ids } }] }, select: { id: true } });
+  return deleteTogether(user, { ids: all.map(e => e.id) });
+}
 
 /**
  * Make one entry of a divided slip again, in the category of its main part.

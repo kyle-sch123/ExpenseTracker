@@ -5,6 +5,7 @@ import { formatMoney, round2 } from '../utils/money.js';
 import { formatDay, relativeDay } from '../utils/dates.js';
 import { cleanName, listOf } from '../utils/text.js';
 import { categoryEmoji, categoryLabel } from '../config/categories.js';
+import { taxCategoryLabel } from '../config/tax.js';
 import { accountKind } from '../services/accounts.js';
 
 export const clean = text => String(text || '').trim();
@@ -73,11 +74,15 @@ export function cardLines({ statement, creditLimit, free }, { user, today }) {
   return lines;
 }
 
-/** The confirmation after an entry is saved or changed. */
-export function entryCard(entry, { user, today, custom = [], title } = {}) {
+/**
+ * The confirmation after an entry is saved or changed.
+ * @param {{ parts?: Object[] }} options - parts: of a slip that was divided, all of them. The card is about the slip then.
+ */
+export function entryCard(saved, { user, today, custom = [], title, parts = [saved] } = {}) {
+  const [entry, all] = parts.length > 1 ? [asSlip(saved), parts] : [saved, [saved]];
   const icon = title ? '' : (entry.type === 'income' ? '💰 ' : '✅ ');
   const details = [
-    `${categoryEmoji(entry.category, custom)} ${categoryLabel(entry.category)}`,
+    all.map(e => `${categoryEmoji(e.category, custom)} ${categoryLabel(e.category)}${all.length > 1 ? ` ${formatMoney(e.total, e.currency)}` : ''}`).join(' + '),
     relativeDay(entry.date, today),
     entry.paymentMethod,
   ].filter(Boolean).join(' · ');
@@ -87,10 +92,10 @@ export function entryCard(entry, { user, today, custom = [], title } = {}) {
     entry.tip && `incl. ${formatMoney(Math.abs(entry.tip), entry.currency)} tip`,
     entry.isBusiness && '💼 Business',
     isHidden(entry, user) && '🔒 Private',
-    entry.taxCategory && entry.taxCategory !== 'business' && '🗂️ Kept for tax',
+    entry.taxCategory && entry.taxCategory !== 'business' && `🗂️ For tax: ${taxCategoryLabel(entry.taxCategory).replace(/ \(.+/, '').toLowerCase()}`,
     entry.tags?.length && entry.tags.map(t => `#${t}`).join(' '),
   ].filter(Boolean).join(' · ');
-  const back = round2((entry.paidBack || 0) + (entry.paidBackHome || 0));
+  const back = round2(all.reduce((n, e) => n + (e.paidBack || 0) + (e.paidBackHome || 0), 0));
   const reasons = (entry.reviewReasons || []).filter(r => r !== 'duplicate').map(r => REVIEW_TEXT[r]).filter(Boolean);
   return [
     title,

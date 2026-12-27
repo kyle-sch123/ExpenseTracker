@@ -11,7 +11,7 @@ import { SPAN_OF_TIME, addDays, addMonths, daysInMonth, extractDate, extractPeri
 import { findMerchant, normalizeMerchant } from '../config/merchants.js';
 import { categoryLabel, matchCategory } from '../config/categories.js';
 import { PERSON } from './names.js';
-import { extractAmount, extractFrequency, extractPayment, takeAccount, takePrivate, takePromises } from './quickAdd.js';
+import { extractAmount, extractPayment, paymentMethod, readRhythm, takeAccount, takePrivate, takePromises } from './quickAdd.js';
 
 const LAST_ONE = '(?:(?:the |my )?last(?: one| expense| entry| thing)?)';
 const UNDOING = `(?:undo(?: (?:that|it|this|${LAST_ONE}))?|reverse (?:that|it|this|${LAST_ONE})|take (?:that|it|this) back)`;
@@ -56,6 +56,9 @@ export function withoutSorry(text, softeners = SOFTENERS) {
   const corrects = star || IS_SURE.test(around) ? 'sure' : CORRECTS.test(around) || IS_CHANGE.test(starred) ? 'maybe' : null;
   return { plain, corrects, isSorry: Boolean(corrects) && CORRECTS.test(around.replace(/\b(?:wait|ag)\b/gi, '')) };
 }
+/** "They were 800", of the takkies. */
+const aboutOne = text => text.replace(/^(?:they|those|these)\s+(?:were|was|are)\b/i, 'it was').replace(/^they['’]?re\b/i, "it's");
+
 const NUMBER = '(?:(?:r|[$€£])\\s?)?(?:\\d{1,3}(?:\\s\\d{3})+(?:[.,]\\d{1,2})?|\\d[\\d.,]*)k?';
 // "was 50 not 45": the first number is right. "45 should be 54", "not 45, 54": the second is.
 const FIRST_IS_RIGHT = new RegExp(`^(?:it\\s+|that\\s+)?(?:was\\s+)?(${NUMBER})\\s*,?\\s+not\\s+(${NUMBER})$`, 'i');
@@ -122,6 +125,12 @@ export function readPlace(text, custom) {
   const category = matchCategory(name, custom, { exact: true });
   return category ? { category } : null;
 }
+
+// "Monthly", "make it a monthly bill", "every 3 months", and "make it a bill", which does not say how often.
+const IT_IS = "(?:(?:it|this|that)(?:'s|\\s+is)|(?:make|set|mark)\\s+(?:it|this|that)(?:\\s+as)?)\\s+(?:an?\\s+)?";
+const REPEATS = new RegExp(`^(?:(?:${IT_IS}|an?\\s+)?((?:every|each|monthly|weekly|yearly|annual(?:ly)?)\\b(?:\\s+\\S+){0,6})|${IT_IS}(?:bill|recurring(?:\\s+(?:bill|expense|payment))?|debit\\s+order))$`, 'i');
+// Kept for the tax return, but it does not say as what. "Claim from SARS" is no claim on somebody who pays it back.
+const FOR_TAX = /^(?:(?:it|this|that)(?:'s|\s+(?:is|was))\s+)?(?:(?:keep|save|mark|flag|use|claim|file)\s+(?:(?:it|this|that)\s+)?)?(?:(?:back\s+)?(?:for|from|on|against)\s+(?:my\s+|the\s+)?(?:tax(?:es)?(?:\s+return)?|sars)|(?:(?:as\s+)?tax[\s-]+)?deductible)$/i;
 
 const REFUND = /^(?:it was |that was |that's |it's )?(?:a )?refund$/i;
 const REFUND_OF = new RegExp(`^(?:it was|that was|that's|it's)\\s+(?:a\\s+)?refund\\s+of\\s+(${NUMBER})$`, 'i');
@@ -237,17 +246,19 @@ export function goalDeadline(input, today) {
  *   | { action: 'repeat', recurring: Object } | { action: 'patch', patch: Object }
  *   | { action: 'divide', amount?: number, item?: string, category?: string, isBusiness?: boolean }
  *   | { action: 'claim', person?: string|null, amount?: number, currency?: string, drop?: boolean }
- *   | { action: 'ask', field: string|null } | { action: 'mistake' }}
- *   ask: what it should be, for one field or, without one, for any. mistake: something has to go, or to change.
+ *   | { action: 'ask', field: string|null } | { action: 'mistake' } | { action: 'tax' }}
+ *   ask: what it should be, for one field or, without one, for any. mistake: something has to go, or to change. tax: kept for the
+ *   tax return, and what for is still to be asked.
  *   A patch can come with `was`, the values that must be there now ("Checkers not Spar"), with `onlyNow`, when it is only about
- *   what was logged a moment ago, and with `isSure` ("I mean tea"). In a patch `thing` is the word that said the category:
- *   it can be another name as well, see namedAfter() in entries.js.
+ *   what was logged a moment ago, with `isSure` ("I mean tea"), and with `isLoose`, for an answer without a word that it should
+ *   change something ("petrol 600"). In a patch `thing` is the word that said the category: it can be another name as well, see
+ *   namedAfter() in entries.js.
  */
 export function parseCorrection(input, { today, custom = [], accounts = [], replying = false }) {
   const whole = tidy(input);
   if (!whole || whole.length > 200) return null;
   // "Sorry, split with Sam", while "no claim" is something they say.
-  const { plain: text } = withoutSorry(whole, PLAIN_SOFTENERS);
+  const text = aboutOne(withoutSorry(whole, PLAIN_SOFTENERS).plain);
   if (UNDO.test(text)) return { action: 'undo' };
   if (MISTAKE.test(text)) return { action: 'mistake' };
 
@@ -261,15 +272,13 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
     const isNames = !count && people.every(name => !/\d/.test(name));
     return { action: 'split', people: isNames ? people : [], ...(isNames && shares && { shares }), ...((ways || count) && { ways: count ? Number(count[1]) + 1 : Number(ways) }) };
   }
-  if (/^(?:it's |it is |make (?:it|this) |this is )?(?:every|each|monthly|weekly|yearly|annually)\b/i.test(text) && text.split(' ').length <= 8) {
-    const recurring = extractFrequency(text);
-    if (recurring && !extractAmount(recurring.rest)) {
-      const { rest, ...spec } = recurring;
-      return { action: 'repeat', recurring: spec };
-    }
+  if ((m = text.match(REPEATS))) {
+    const recurring = m[1] ? readRhythm(m[1].replace(/^annual(?:ly)?\b/i, 'yearly').replace(/ (?:bill|expense|payment|cost|thing)\b/i, ''), today) : { frequency: 'monthly' };
+    if (recurring) return { action: 'repeat', recurring };
   }
 
   // ── Paid back by someone, or partly something else ─────────────────────────
+  if (FOR_TAX.test(text)) return { action: 'tax' };
   const claim = readClaim(text);
   if (claim) return { action: 'claim', ...claim };
   if ((m = text.match(PART_OF_IT) || text.match(MOVE_PART))) {
@@ -287,11 +296,15 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
   if ((m = text.match(/^(?:notes?|add note|remark)\s*:\s*(.+)$/i))) return patch({ note: m[1] });
   if ((m = text.match(/^(?:note|add note|remark)\s+(.+)$/i)) && (replying || !extractAmount(m[1]))) return patch({ note: m[1] });
   if (/^#[\p{L}\d_-]+(?:\s+#[\p{L}\d_-]+)*$/u.test(text)) return patch({ addTags: text.split(/\s+/) });
-  if ((m = text.match(/^tags?\s*:?\s+(.+)$/i))) return patch({ addTags: m[1].split(/[,\s]+/) });
-  if (/^(?:(?:it's|it was|that was|this is|mark (?:as |it )?)\s*)?(?:for )?(?:work|business|a business expense|a work expense|business expense|work expense)$/i.test(text)) {
+  if ((m = text.match(/^tags?\s*:?\s+(?:(?:it|this|that)\s+)?(?:(?:as|with)\s+)?(.+)$/i))) {
+    const words = m[1].split(/[,\s]+/);
+    const tags = words.filter(word => !/^(?:the|an?|as|with|for|and|to)$/i.test(word));
+    return patch({ addTags: tags.length ? tags : words });
+  }
+  if (/^(?:(?:it's|it was|that was|this is|mark (?:it )?(?:as )?)\s*)?(?:for )?(?:work|business|a business expense|a work expense|business expense|work expense)$/i.test(text)) {
     return patch({ isBusiness: true });
   }
-  if (/^(?:not (?:for )?(?:business|work)|mark (?:as |it )?personal|(?:it's|it was|that was) (?:personal|private use))$/i.test(text)) return patch({ isBusiness: false });
+  if (/^(?:not (?:for )?(?:business|work)|mark (?:it )?(?:as )?personal|(?:it's|it was|that was) (?:personal|private use))$/i.test(text)) return patch({ isBusiness: false });
   const hidden = takePrivate(text);
   if (/^hidden$/i.test(text)) return patch({ isPrivate: true });
   if (!hidden.rest) return patch({ isPrivate: hidden.isPrivate });
@@ -336,8 +349,12 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
     if ((method || accountId) && !extractAmount(m[1])) return patch(accountId ? { accountId } : { paymentMethod: method });
   }
 
+  const how = readHowPaid(text, { today, accounts });
+  if (how) return { ...patch(how), onlyNow: true };
+
   // ── "was 50 not 45", "45 should be 54" ─────────────────────────────────────
-  const { plain, corrects } = withoutSorry(whole);
+  const { corrects, ...meant } = withoutSorry(whole);
+  const plain = aboutOne(meant.plain);
   const right = plain.match(FIRST_IS_RIGHT) || plain.match(SECOND_IS_RIGHT);
   if (right) {
     const [good, bad] = FIRST_IS_RIGHT.test(plain) ? [right[1], right[2]] : [right[4], right[1] || right[2] || right[3]];
@@ -388,7 +405,8 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
   if (!read) return isSure && isNameOnly(rest) ? { ...patch({ merchant: shopName(rest) }), onlyNow: true } : null;
   // "no sugar 12", "actually lunch 80": a thing and its price can be a new expense, see named.js.
   const isThingWithPrice = !said && !replying && read.total !== undefined && !/^(?:r\s?)?[\d$€£]|^(?:at|from|on|@)\b/i.test(rest);
-  return isThingWithPrice ? null : { ...patch(read), ...(isSure && { isSure }), ...(IS_BILL.test(plain) && { onlyNow: true }) };
+  if (isThingWithPrice) return null;
+  return { ...patch(read), ...(isSure && { isSure }), ...(IS_BILL.test(plain) && { onlyNow: true }), ...(!said && !lead && !where && { isLoose: true }) };
 }
 
 /**
@@ -437,6 +455,15 @@ const WARRANTY_OF = /^(?:the\s+)?(?:warranty|guarantee)\s+(?:on|for|of)\s+(.+)$/
 const RETURN_IT = /^(?:i\s+(?:can|must|have\s+to|need\s+to)\s+)?(?:return|exchange)\s+(?:the\s+|my\s+)?(.+?)\s+((?:by|before|within|until|till)\s+.+)$/i;
 const POINTS_BACK = /\b(?:it|last|latest|previous|that|this|one)\b/i;
 const SPLIT_IT = /^split\s+(?!with\b)(.+?)\s+(\d{1,2}\s*ways?\b.*|with\s+.+)$/i;
+const HIDE_IT = /^hide\s+(.+?)(?:\s+from\s+.+)?$/i;
+const TAG_IT = /^tag\s+([^#,]+?)\s+(?:(?:as|with|for)\s+)?(#?[\p{L}\d_-]+)$/iu;
+// "Make netflix monthly", "keep the ring private", "mark petrol as business", in the words that parseCorrection() reads.
+const MARK_AS = [
+  ['(?:private|hidden|secret|to\\s+myself)', () => 'private'], ['(?:shared|public|visible)', () => 'shared'],
+  ['(?:business|work)(?:\\s+expense)?', () => 'for work'], ['personal(?:\\s+expense)?', () => 'mark as personal'],
+  ['(?:my\\s+)?(?:tax(?:es)?|sars)', () => 'for tax'],
+  ['(monthly|weekly|yearly|annual(?:ly)?|every\\s+\\p{L}+)(?:\\s+(?:bill|expense|payment))?', often => often],
+].map(([words, say]) => [new RegExp(`^(?:make|mark|keep|set|flag)\\s+(?!(?:as|for|to)\\s)(.+?)\\s+(?:(?:as|for|to(?:\\s+be)?)\\s+)?(?:an?\\s+)?${words}$`, 'iu'), say]);
 
 /**
  * Which expense someone means: "the spar one", "yesterday's lunch", "the 120", "the last one".
@@ -496,6 +523,9 @@ export function parseNamedChange(input, { today, custom = [] }) {
     return about(promised.rest, said.filter(Boolean).join(' and '), 'sure');
   }
 
+  if ((m = text.match(HIDE_IT))) return about(m[1], 'private', 'sure');
+  if ((m = text.match(TAG_IT))) return about(m[1], `tag ${m[2]}`, 'likely');
+  for (const [pattern, say] of MARK_AS) if ((m = text.match(pattern))) return about(m[1], say(m[2]), 'sure');
   if ((m = text.match(RETURN_IT))) return about(m[1], `return ${m[2]}`, 'likely');
   if ((m = text.match(CLAIM_IT))) return about(m[2], `claim ${m[1] || ''} from ${m[3]}`.replace(/\s+/g, ' '), 'sure');
   if ((m = text.match(SPLIT_IT)) && !/^r?\s?\d/i.test(m[1])) return about(m[1], `split ${m[2]}`, 'sure'); // "split 600 with Sam" is new
@@ -544,6 +574,22 @@ const KIND = /^(?:food|meals?|drinks?|cloth(?:es|ing)|electronics?|hardware|appl
 /** Whether a word names a thing ("juice"), and not only its category ("groceries"). */
 const isThing = (text, category) => !KIND.test(text)
   && ![category.replace(/-/g, ' '), categoryLabel(category)].some(label => normalizeMerchant(label).replace(/s$/, '') === normalizeMerchant(text).replace(/s$/, ''));
+
+const SWIPED = /^(?:(?:i|we)\s+)?(?:swiped|tapped)(?:\s+(?:it|(?:(?:my|the|our)\s+)?(?:card|phone|watch)))?$/i;
+const PAID_HOW = /^((?:(?:i|we)\s+)?(?:(?:paid|payed|used|charged|put)\s+)?(?:(?:it|that|this|them)\s+)?(?:(?:is|was|were)\s+)?(?:(?:with|by|via|using|on|in|from|off|out\s+of)\s+)?(?:(?:my|the|our)\s+)?)(\S.*)$/i;
+/** "Cash", "on my card", "put it on FNB", "I paid cash yesterday": how it was paid, and nothing else but when. */
+export function readHowPaid(input, { today, accounts = [] }) {
+  const { date, rest } = extractDate(input, today);
+  const when = date ? { date } : {};
+  if (SWIPED.test(rest)) return { ...when, paymentMethod: 'Card' };
+  const [, cue, what] = rest.match(PAID_HOW) || [];
+  if (!what) return null;
+  const method = paymentMethod(what);
+  if (method) return { ...when, paymentMethod: method };
+  // "Savings" by itself asks what is in it, and "paid savings" is where the money went.
+  const { accountId, rest: left } = /\b(?:with|by|via|using|used|charged|on|in|from|off|of)\b/i.test(cue) ? takeAccount(` with ${what}`, accounts) : {};
+  return accountId && !left.trim() ? { ...when, accountId } : null;
+}
 
 // "I mean takkies": a few words that can be what something is called, and nothing they want done.
 const NO_THING = /^(?:it|that|this|them|these|those|there|here|yes|no|not|nothing|something|the|a|an|i|you|he|she|we|they|show|send|give|tell|stop|help|please|thanks?|ok|okay|wait|never|later|now|and|or|but|to|do|does|did|is|was|were|are|can|could|will|would|should|have|has|had|what|why|when|where|who|how|which|my|your|for|with|without)\b/i;

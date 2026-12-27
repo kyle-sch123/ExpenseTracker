@@ -417,7 +417,7 @@ test('part of an expense goes to another category', async () => {
   await talk(
     ['checkers 850'], ['200 of that was gifts', 'divided:\n🛒 Groceries: *R 650.00*\n🎁 Gifts & giving: *R 200.00*'],
     ['undo', 'Together again.\n🛒 *Checkers*: R 850.00'],
-    ['move 200 to gifts'], ['100 of it was for work', 'Groceries: *R 550.00*\n🛒 Groceries (for work): *R 100.00*'],
+    ['move 200 to gifts'], ['100 of it was for work', 'Groceries: *R 550.00*\n🎁 Gifts & giving: *R 200.00*\n🛒 Groceries (for work): *R 100.00*'],
     ['300 of that was unicorns', `I don't have a category called "unicorns"`],
   );
   assert.deepEqual((await entries()).map(e => [e[1], e[2]]).sort(), [[100, 'groceries'], [200, 'gifts'], [550, 'groceries']]);

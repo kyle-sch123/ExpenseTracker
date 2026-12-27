@@ -3,14 +3,13 @@
 
 import { diffDays, relativeDay, toYmd } from '../utils/dates.js';
 import { formatMoney } from '../utils/money.js';
-import { cut } from '../utils/text.js';
 import { setSession } from '../services/conversationState.js';
 import { latestEntry } from '../services/expenses.js';
 import { changeBill } from './bills.js';
 import { changePlan } from './commands.js';
 import { parseCorrection, parseNamedChange, withoutSorry } from './corrections.js';
-import { applyChange, findNamed, justNow, notOnSlip, notTheirsNote, repliedEntries, replaceWith } from './entries.js';
-import { entryLine } from './messages.js';
+import { applyChange, askIfNew, findNamed, justNow, notOnSlip, notTheirsNote, priceItem, purchases, repliedEntries, replaceWith } from './entries.js';
+import { asSlip, entryLine } from './messages.js';
 import { FORGOT, parseQuickAdd } from './quickAdd.js';
 
 const RECENT_DAYS = 14; // for what sounds like a correction, but need not be one
@@ -26,12 +25,29 @@ function readChange(ctx, { said, isRename }) {
 async function askWhichOne(ctx, named, change, text) {
   const { total, date } = change.patch || {};
   if (!total || !named.name) return false;
-  const found = await findNamed(ctx, { ...named, date: named.date || date || ctx.today }, { days: RECENT_DAYS });
-  if (found?.by !== 'name') return false;
-  const { entry } = found;
-  if (Math.abs(entry.total) === total) return Boolean(named.isAsked) && applyChange(ctx, entry, change, named.said);
+  // "Milk was 38", as an answer to the message about it, or about the milk on the list of just now.
+  const replied = await repliedEntries(ctx);
+  const answered = replied && await findNamed(ctx, named, { among: purchases(replied) });
+  if (answered && answered.by !== 'category') return applyChange(ctx, answered.entry, change, named.said);
+  const list = replied ? replied.length === 1 && replied[0] : await justNow(ctx);
+  if (list && await priceItem(ctx, list, named.name, total, replied ? null : text)) return true;
+  const day = named.date || date || ctx.today;
+  // What the last message was about, whatever its day is, or something else of that day.
+  const last = list && !named.date && !date ? await findNamed(ctx, named, { among: [list] }) : null;
+  const found = last && last.by !== 'category' ? last : await findNamed(ctx, { ...named, date: day }, { days: RECENT_DAYS });
+  // "The shoes were 249" can be about the running shoes of just now. "Shoes were 249" is as good a way to log them.
+  if (found?.by !== 'name' && !(found?.by === 'words' && /^(?:the|my|our)\s/i.test(text))) return false;
+  const entry = asSlip(found.entry); // of a slip that was divided, they know the price of all of it
+  const line = entryLine(entry, ctx.user, ctx.today, ctx.custom);
+  if (Math.abs(entry.total) === total) {
+    if (named.isAsked) return applyChange(ctx, entry, change, named.said);
+    await ctx.refuse(`👍 You have this one already:\n${line}\n\nWas there another one?`, [
+      { id: `log:${text}`, title: '➕ Another one', also: 'another(?: one)?|new|both', isYes: true }, { id: 'never-mind', title: 'No, the same', also: '(?:it (?:is|was) )?the same(?: one)?', isNo: true },
+    ]);
+    return true;
+  }
   await setSession(ctx.user.phone, 'which', { id: entry.id, said: named.said, text, ...(ctx.last && { last: ctx.last }) }); // "undo" still means what was done before
-  await ctx.reply(`🤔 You have this one already:\n${entryLine(entry, ctx.user, ctx.today, ctx.custom)}\n\nShould it be *${formatMoney(total, change.patch.currency || entry.currency)}*, or is this another one?`, [
+  await ctx.reply(`🤔 You have this one already:\n${line}\n\nShould it be *${formatMoney(total, change.patch.currency || entry.currency)}*, or is this another one?`, [
     { id: `as:${entry.id}:${named.said}`, title: '✏️ Change it' }, { id: `log:${text}`, title: '➕ Another one' },
   ]);
   return true;
@@ -69,11 +85,7 @@ async function putRight(ctx, text) {
   const entry = found ? found.entry : last;
   if (!entry || entry.type !== said.type) return plain;
   if (corrects === 'sure' || found || replied) return replaceWith(ctx, entry, said);
-  if (!isSorry) return plain;
-  await ctx.refuse(`🤔 Should this one be *${said.merchant}* for *${formatMoney(said.amount, said.currency || entry.currency)}*, or is that something new?\n${entryLine(entry, ctx.user, ctx.today, ctx.custom)}`, [
-    { id: cut(`is:${entry.id}:${plain}`, 256), title: '✏️ Change it', also: 'yes|(?:it |that )?should be.*', isYes: true }, { id: cut(`log:${plain}`, 256), title: '➕ Something new', also: 'new|another(?: one)?|both' },
-  ]);
-  return true;
+  return isSorry ? askIfNew(ctx, entry, said, plain) : plain;
 }
 
 /**

@@ -222,10 +222,46 @@ test('three people, "the others", and only their own share', async () => {
 test('a share is set straight after an expense, and another one takes its place', async () => {
   await talk(['dinner 640'], ['sam owes me half', 'Sam owes you *R 320.00*'], ["sam's part is 200", 'Sam owes you *R 200.00*'], ['undo', 'shared the way it was before']);
   assert.deepEqual(await open(), { Sam: 320 });
+  // In other words, and only "he" when it can be nobody else.
+  await each(['dinner 640', 'split with sam'], [
+    'sam only owes 200', 'sam owes me 200', 'sam pays 200', 'sam must pay 200', 'sam should pay 200 of it', "sam's paying 200", 'sam will pay 200', 'he only owes 200', 'she owes me 200', 'his part is 200', 'their share is 200',
+  ], async (text, answer) => { assert.match(answer, /Sam owes you \*R 200\.00\*/, text); assert.deepEqual(await open(), { Sam: 200 }, text); });
+  await each(['dinner 640', 'split with sam'], ['sam pays 40%', 'he pays 40 percent'], async text => assert.deepEqual(await open(), { Sam: 256 }, text));
+  await each(['dinner 640', 'split with sam'], ['he pays a third', 'his share is a third'], async text => assert.deepEqual(await open(), { Sam: 213.33 }, text));
+  await each(['dinner 640'], ['sam only owes 200', 'sam pays 200', 'sam must pay 200 of it', 'sam owes 200'], async text => assert.deepEqual(await open(), { Sam: 200 }, text));
+  await each(['dinner 640', 'split with sam and lebo'], ['he only owes 200', 'his part is 200', 'she pays half'], async (text, answer) => {
+    assert.match(answer, /Who do you mean\? Send it with the name/, text);
+    assert.deepEqual(await open(), { Lebo: 213.33, Sam: 213.33 }, text);
+  });
+  await each(['dinner 640', 'split with sam and lebo'], ['sam only pays 100'], async text => assert.deepEqual(await open(), { Lebo: 213.33, Sam: 100 }, text));
+  await each([], ['dinner 640, sam pays 200', 'dinner 640, sam must pay 200 of it', 'dinner 640 sam only owes 200'], async text => assert.deepEqual([await open(), await entries()], [{ Sam: 200 }, [['Dinner', 640]]], text));
+  await each([], ['dinner 640, sam pays half', 'dinner 640, sam pays 50%'], async text => assert.deepEqual([await open(), await entries()], [{ Sam: 320 }, [['Dinner', 640]]], text));
+  // More than all of it is about something else.
+  await each(['dinner 640', 'split with sam'], ['sam owes me 900'], async text => assert.deepEqual(await open(), { Sam: 1220 }, text));
   // Without an expense in front of it, it is asked what half is.
+  user = await app.user();
   await app.reset();
   user = await app.user();
   await talk(['sam owes me half', 'Half of how much?'], ['120', 'Sam owes you *R 120.00*']);
+});
+
+test('"sam must pay 200" by itself: still to come, or there already?', async () => {
+  await each([], ['sam pays 200', 'sam must pay 200', 'sam will pay me 200', 'tenant pays 200'], async (text, answer) => {
+    assert.match(answer, /still have to pay you \*R 200\.00\*, or did you get it already\?/, text);
+    assert.deepEqual([await open(), await entries()], [{}, []], text);
+  });
+  await talk(['sam must pay 200', 'or did you get it already?'], ['[⏳ Still to come]', 'Sam owes you *R 200.00*']);
+  await talk(['lebo pays 300', 'or did you get it already?'], ['i got it already', '💰 *Lebo*: *R 300.00*']);
+  assert.deepEqual([await open(), await entries()], [{ Sam: 200 }, [['Lebo', 300]]]);
+  await each([], ['sam only owes 200', 'sam owes 200 for lunch'], async text => assert.deepEqual(await open(), { Sam: 200 }, text));
+  await each([], ['he owes me 200', 'his part is 200'], async (text, answer) => assert.match(answer, /Who do you mean\?/, text));
+});
+
+test('an insurer or an employer pays back a part of it, and shares no dinner', async () => {
+  await talk(['doctor 650'], ['medical aid pays 80%', '*Medical aid* pays back *R 520.00* of it. The other R 130.00 counts as spent'], ['claims', '*Medical aid*: R 520.00']);
+  user = await app.user();
+  await talk(['petrol 600'], ['claim from acme', '*Acme* pays back all of it'], ['acme only pays 200', '*Acme* pays back *R 200.00* of it. The other R 400.00 counts as spent']);
+  assert.equal(await spent(), 400);
 });
 
 // ── At home ──────────────────────────────────────────────────────────────────

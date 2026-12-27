@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { heard, startApp } from './helpers/app.js';
 
 const app = await startApp();
-const { parseFollowUp, parseNamedFollowUp } = await import('../src/bot/followUps.js');
+const { parseFollowUp, parseNamedFollowUp } = await import('../src/bot/followUpWords.js');
 
 let user;
 beforeEach(async () => {

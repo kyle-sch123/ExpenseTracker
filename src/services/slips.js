@@ -7,8 +7,7 @@ import { UserError } from '../utils/errors.js';
 import { fileTypeOf } from '../utils/fileType.js';
 import { round2 } from '../utils/money.js';
 import { VAT_RATE } from '../config/tax.js';
-import { parseCorrection } from '../bot/corrections.js';
-import { takePrivate } from '../bot/quickAdd.js';
+import { readCaption } from '../bot/captions.js';
 import { ownAccounts } from './accounts.js';
 import { customCategories } from './categories.js';
 import { createEntry } from './expenses.js';
@@ -38,20 +37,20 @@ function checkDate(raw, today) {
   return { date: today, reason: 'date-odd' };
 }
 
-/** Things a person should look at. */
-function findProblems(data, total) {
+/** Things a person should look at. Not the total, when they said it themselves. */
+function findProblems(data, total, { tip, isSaid }) {
   const problems = [];
   const unsure = new Set(data.unsure || []);
-  if (!data.readable || unsure.has('total')) problems.push('total');
+  if (!isSaid && (!data.readable || unsure.has('total'))) problems.push('total');
   for (const field of ['merchant', 'currency', 'items']) if (unsure.has(field)) problems.push(field);
 
   const lines = round2((data.items || []).reduce((n, i) => n + (Number(i.total) || 0), 0));
   const amount = Math.abs(total);
-  if (data.items?.length && lines !== 0) {
+  if (data.items?.length && lines !== 0 && !isSaid) {
     const vat = Number(data.vat) || 0;
-    const tip = Number(data.tip) || 0;
+    const onTop = Number(tip) || 0;
     // Slips list prices with VAT, invoices often without.
-    const accepted = [amount, amount - tip, amount - vat, amount - vat - tip, Math.abs(Number(data.subtotal) || amount)];
+    const accepted = [amount, amount - onTop, amount - vat, amount - vat - onTop, Math.abs(Number(data.subtotal) || amount)];
     if (!accepted.some(value => near(Math.abs(lines), value))) problems.push('items-total');
   }
   // VAT is at most 15/115 of the total. Less is normal: many foods are zero-rated.
@@ -61,27 +60,30 @@ function findProblems(data, total) {
 }
 
 /**
- * A caption may say more: "for work", "#durban", "lunch with client". What it asks to
- * be done, such as "split with Sam" or "claim from Acme", is for the chat (`ask`).
+ * What was paid, from the slip and from what they say with it: "it was 800", "with 50 tip".
+ * @param {{ total: number, tip?: number, items?: Object[] }} slip
+ * @param {{ price?: Object, tip?: Object }} said - from readCaption()
+ * @returns {{ total: number, tip: number|null, isSaid: boolean }} isSaid: the total is theirs, and not from the slip
  */
-function readCaption(caption, context) {
-  const { isPrivate, rest: said } = takePrivate(caption || '');
-  const hidden = isPrivate && { isPrivate };
-  if (!said) return { fields: { ...hidden } };
-  const read = parseCorrection(said, { ...context, replying: true });
-  if (['split', 'claim', 'divide'].includes(read?.action)) return { ask: read, fields: { ...hidden } };
-  if (read?.action === 'patch') {
-    const { total, addTags, ...rest } = read.patch;
-    return { fields: { ...rest, ...hidden, ...(addTags && { tags: addTags }) } };
-  }
-  return { fields: { note: said, ...hidden } };
+function readPaid({ total, tip = null, items = [] }, said) {
+  const isSaid = Boolean(said.price && (said.price.isSure || !total));
+  const paid = isSaid ? said.price.amount : total;
+  if (!said.tip || !paid) return { total: paid, tip, isSaid };
+  const { amount, percent, isWas } = said.tip;
+  // "It was 700 with 60 tip", for a slip of 640: it is in there already. "Dinner 640, tip 60" is what it cost without.
+  if (isWas || (isSaid && total > 0 && paid > total)) return { total: paid, tip: percent ? round2(paid * percent / (100 + percent)) : amount, isSaid };
+  // A slip can have the tip in its total already. When its lines add up to that, it has not.
+  const lines = round2((items || []).reduce((n, i) => n + (Number(i.total) || 0), 0));
+  const bill = round2(paid - (tip && !(lines && near(lines, paid)) ? Math.abs(tip) : 0));
+  const added = percent ? round2(bill * percent / 100) : amount;
+  return { total: round2(bill + added), tip: added, isSaid };
 }
 
 /**
  * Read and save a slip. When it cannot be read, the file is kept with an empty
  * amount, so nobody has to photograph it again.
  *
- * @returns {Promise<{ kind: 'entry', entry, duplicate, bill, alerts, split? }
+ * @returns {Promise<{ kind: 'entry', entry, duplicate, bill, alerts, ask?: Object, isFromCaption?: boolean }
  *   | { kind: 'unread', entry, reason: 'busy'|'no-total' }
  *   | { kind: 'same-file', entry } | { kind: 'statement', preview }>}
  */
@@ -102,6 +104,7 @@ export async function processSlip(user, { buffer, caption, source = 'photo', tod
   });
   const discard = async () => { const path = await uploading; if (path) await deleteFiles([path]); };
   const said = readCaption(caption, { today, custom, accounts });
+  const thing = said.thing && said.thing.charAt(0).toUpperCase() + said.thing.slice(1);
 
   let data;
   try {
@@ -114,16 +117,20 @@ export async function processSlip(user, { buffer, caption, source = 'photo', tod
   } catch (err) {
     const filePath = CANNOT_READ_NOW.has(err.code) ? await uploading : null;
     if (!filePath) { await discard(); throw err; }
-    const { entry } = await createEntry(user, {
-      amount: 0, isUnread: true, merchant: 'Unknown merchant', reviewReasons: ['unread'],
-      filePath, fileType: mimeType, fileHash, ...(said.ask && { note: caption }), ...said.fields,
-    }, { source, today });
-    return { kind: 'unread', entry, reason: 'busy' };
+    // "Petrol 650" says enough without the slip.
+    const paid = readPaid({ total: 0 }, said);
+    const { entry, ...result } = await createEntry(user, {
+      amount: paid.total * (said.isRefund ? -1 : 1), tip: paid.tip, currency: said.price?.currency, isUnread: !paid.total, merchant: thing || 'Unknown merchant', reviewReasons: paid.total ? [] : ['unread'],
+      filePath, fileType: mimeType, fileHash, ...(said.ask && !paid.total && { note: caption }), ...said.fields,
+      ...(said.fields.category && { categoryIsExplicit: true }),
+    }, { source, today, findDuplicates: Boolean(paid.total) });
+    return paid.total ? { kind: 'entry', entry, ...result, ask: said.ask, isFromCaption: true } : { kind: 'unread', entry, reason: 'busy' };
   }
-  const hasTotal = Number.isFinite(Number(data.total)) && Number(data.total) !== 0;
 
   const isPayslip = data.document_type === 'payslip';
-  const total = Math.abs(Number(data.total) || 0) * (data.is_refund ? -1 : 1);
+  const paid = readPaid({ total: Math.abs(Number(data.total) || 0), tip: data.tip, items: data.items }, said);
+  const hasTotal = paid.total !== 0;
+  const total = paid.total * (data.is_refund || said.isRefund ? -1 : 1);
   const checked = checkDate(data.date, today);
   const vatNumber = String(data.vat_number || '').replace(/\D/g, '');
   const returnBy = data.return_days > 0 && data.return_days <= 365 ? addDays(checked.date, data.return_days) : null;
@@ -132,14 +139,14 @@ export async function processSlip(user, { buffer, caption, source = 'photo', tod
     type: isPayslip ? 'income' : 'expense',
     amount: total,
     isUnread: !hasTotal,
-    currency: data.currency || user.currency,
-    merchant: data.merchant || 'Unknown merchant',
+    currency: (paid.isSaid && said.price.currency) || data.currency || user.currency,
+    merchant: data.merchant || thing || 'Unknown merchant',
     merchantAddress: data.merchant_address,
     date: checked.date,
     time: data.time,
     subtotal: data.subtotal,
     tax: data.vat,
-    tip: data.tip,
+    tip: paid.tip,
     paymentMethod: data.payment_method,
     category: isPayslip ? 'salary' : data.category,
     items: data.items,
@@ -147,7 +154,7 @@ export async function processSlip(user, { buffer, caption, source = 'photo', tod
     invoiceNumber: data.invoice_number,
     warrantyUntil: data.warranty_months > 0 && data.warranty_months <= 240 ? addMonths(checked.date, data.warranty_months) : null,
     returnBy: returnBy && returnBy >= today ? returnBy : null,
-    reviewReasons: hasTotal ? [...findProblems(data, total), ...(checked.reason ? [checked.reason] : [])] : ['unread'],
+    reviewReasons: hasTotal ? [...findProblems(data, total, paid), ...(checked.reason ? [checked.reason] : [])] : ['unread'],
     filePath: await uploading,
     fileType: mimeType,
     fileHash,

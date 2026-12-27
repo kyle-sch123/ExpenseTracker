@@ -7,13 +7,13 @@ import { findMerchant } from '../config/merchants.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import { cut, listOf } from '../utils/text.js';
 import { setSession } from '../services/conversationState.js';
-import { isKnown } from '../services/debts.js';
+import { asListed, isKnown, nameKey, sharesOf } from '../services/debts.js';
 import { inOwnMoney, typed } from './amounts.js';
 import { readPeople } from './corrections.js';
-import { justNow, saveEntries, shareNote, splitAs, splitNote } from './entries.js';
+import { claimFor, justNow, saveEntries, shareNote, splitAs, splitNote } from './entries.js';
 import { tryFollowUp } from './followUps.js';
 import { clean, entryLine, money } from './messages.js';
-import { EVERYONE, PERSON, SUM, canBeName, canPayForMe, inSentence, people } from './names.js';
+import { EVERYONE, PERSON, PRONOUN, SUM, canBeName, canPayForMe, inSentence, people } from './names.js';
 import { askSum } from './people.js';
 import { parseQuickAdd, readMoney } from './quickAdd.js';
 
@@ -127,10 +127,14 @@ const waysIn = words => {
 // The start of a message that is no expense: "Sam owes me 200, Lebo owes me 300".
 const NO_EXPENSE = /\b(?:owes?|owed|lent|loaned|borrowed|skuld)\b|^(?:paid|got|received|sent|gave)\s/i;
 
-/** A part of an expense that somebody pays back: "half", or "200 for the drinks". Null when neither is said. */
+const PERCENT = new RegExp(`^(\\d{1,2}(?:[.,]\\d+)?)\\s?(?:%|percent)${PART_OF}$`, 'i');
+const percentIn = words => Number(words.match(PERCENT)?.[1].replace(',', '.')) || null;
+/** A part of an expense that somebody pays back: "half", "40%", or "200 for the drinks". Null when none of these is said. */
 async function readShare(ctx, person, words) {
   const ways = waysIn(clean(words));
   if (ways) return entry => splitNote(ctx, entry, [person], ways);
+  const percent = percentIn(clean(words));
+  if (percent) return entry => shareNote(ctx, entry, [{ person, amount: round2(Math.abs(entry.homeTotal) * percent / 100) }]);
   const said = readMoney(` ${words} `);
   if (!said || !/^(?:(?:of|for)\s+(?:it|that|this|the\s+(?:bill|total)))?$/i.test(clean(said.rest))) return null;
   const { amount } = await inOwnMoney(ctx, said);
@@ -161,8 +165,68 @@ async function shareOfLast(ctx, person, words, { isAsked = false } = {}) {
   if (!canBeName(person)) return false;
   const share = await readShare(ctx, person, words);
   const entry = share && await justNow(ctx);
+  // "Medical aid pays 80%": that is no friend who had dinner with them.
+  const part = waysIn(clean(words)) ? 1 / waysIn(clean(words)) : percentIn(clean(words)) / 100;
+  if (entry && part && !canPayForMe(person, ctx.today)) {
+    await claimFor(ctx, entry, { person: inSentence(person), amount: round2(Math.abs(entry.homeTotal) * part), currency: ctx.user.currency });
+    return true;
+  }
   if (!entry) return isAsked && waysIn(clean(words)) ? askSum(ctx, `Half of how much? What does ${inSentence(person)} owe you?`, `${person} owes me`) : false;
   return ctx.reply(`${entryLine(entry, ctx.user, ctx.today, ctx.custom)}\n\n${await share(entry)}`);
+}
+
+/** Who "he" is: the one person who shares this. Null when that can be anybody. */
+const whoOf = (open, said) => {
+  const names = [...new Set(open.map(d => d.person))];
+  return PRONOUN.test(said) ? (names.length === 1 ? names[0] : null) : said.replace(/'s$/i, '');
+};
+
+/**
+ * "Sam only owes 200", "Sam must pay 200", "he pays 200 of it", straight after an expense. "Sam owes me 200" can be about
+ * anything, unless Sam shares that expense.
+ * @param {{ how: string, isOfIt: boolean }} words - how: "only owes", "must pay me". isOfIt: "of it" follows
+ */
+async function paysOfLast(ctx, said, sum, { how, isOfIt }) {
+  const { user, today } = ctx;
+  const stated = readMoney(` ${sum} `);
+  if (!stated || clean(stated.rest)) return false;
+  const entry = await justNow(ctx);
+  const open = entry ? (await sharesOf(user, entry.id)).filter(d => !d.settledAt) : [];
+  const person = whoOf(open, said);
+  const isOwed = /\bowes?\b/i.test(how);
+  if (!person) return askWhose(ctx, `owes me ${sum}`);
+  if (!canBeName(person)) return false;
+
+  const [name] = await asListed(user, [person]);
+  const theirs = open.find(d => nameKey(d.person) === nameKey(name));
+  const isAboutIt = isOfIt || theirs || /\b(?:only|just)\b/i.test(how) || !(isOwed && /\b(?:me|us)\b/i.test(how));
+  const { amount } = await inOwnMoney(ctx, stated);
+  if (entry && isAboutIt && amount <= Math.abs(entry.homeTotal)) {
+    // Not somebody they had dinner with, but the medical aid.
+    const isClaim = theirs ? theirs.isClaim : !canPayForMe(person, today) || (isOfIt && /^(?:pays?|(?:will|is)\s+pay(?:ing)?)\b/i.test(how) && !(await isKnown(user, name)));
+    if (isClaim) await claimFor(ctx, entry, { person: name, amount, currency: user.currency });
+    else await ctx.reply(`${entryLine(entry, user, today, ctx.custom)}\n\n${await shareNote(ctx, entry, [{ person: name, amount }])}`);
+    return true;
+  }
+  if (isOwed) return false; // a debt by itself, see people.js
+  const [who, much] = [inSentence(name), typed(ctx, stated)];
+  await ctx.refuse(`🤝 Does ${who} still have to pay you *${formatMoney(amount, user.currency)}*, or did you get it already?`, [
+    { id: cut(`cmd:${name} owes me ${much}`, 256), title: '⏳ Still to come', also: 'still.*|not yet|(?:he|she|they) (?:still )?owes? (?:it|me).*' }, { id: cut(`say:got ${much} from ${name}`, 256), title: '💰 I got it', also: '(?:i )?(?:have |already )*(?:got|received) it(?: already)?|already.*|(?:he|she|they) paid.*' },
+  ]);
+  return true;
+}
+
+/** "His part is 200", when nobody or several people share the last expense. */
+async function askWhose(ctx, words) {
+  await ctx.refuse(`🤔 Who do you mean? Send it with the name, like *Sam ${words}*.`);
+  return true;
+}
+
+/** "Sam pays half", "his part is 200", "they pay 40%". */
+async function theirPart(ctx, said, words) {
+  const entry = PRONOUN.test(said) ? await justNow(ctx) : null;
+  const person = whoOf(entry ? (await sharesOf(ctx.user, entry.id)).filter(d => !d.settledAt) : [], said);
+  return person ? shareOfLast(ctx, person, words, { isAsked: true }) : askWhose(ctx, `owes me ${words}`);
 }
 
 const shareButton = (entry, amount, person) => cut(`share:${entry.id}:${amount}:${person}`, 256);
@@ -228,6 +292,20 @@ const EVEN = `(?:\\s+(?:it|this|that|equally|evenly|50\\s?[/-]\\s?50|${HALVES}))
 const NAMES = "(\\p{L}[\\p{L}\\s,&'-]*?)";
 const ME = '(?:i|me)';
 const isBetween = word => ({ between: /^(?:between|among)$/i.test(word) });
+const NOT_ITS = '(?!(?:his|hers?|their|this|its)\\b)'; // "his part" is not the part of somebody called "Hi"
+const PART = '(?:share|part|portion|half|bit)';
+const IS = '(?:is|was|=|:|should\\s+be|must\\s+be)';
+const JUST = '(?:(?:only|just|still|also|now|actually)\\s+)*';
+const MUST_PAY = '(?:owes?|pays?|paying|(?:is|are)\\s+paying|(?:will|must|should|can|has\\s+to|have\\s+to|needs?\\s+to|(?:is|are)\\s+going\\s+to)\\s+(?:only\\s+|just\\s+)?(?:pay|owe|give))';
+const A_PART = '(?:(?:the|an?|one|his|her|their)\\s+)?(?:half|third|quarter|fifth|share|part)(?:\\s.*)?|\\d{1,2}(?:[.,]\\d+)?\\s?(?:%|percent)(?:\\s.*)?';
+const OF_IT = '(\\s+(?:of|for|towards)\\s+(?:it|that|this|(?:the\\s+)?(?:bill|total)))?';
+
+/** What one of them pays of the last expense. These go first: "Sam owes me 200" is a debt otherwise, see people.js. */
+export const SHARE_OF_LAST_COMMANDS = [
+  people(`${PERSON}\\s+(${JUST}${MUST_PAY}(?:\\s+(?:me|us))?(?:\\s+back)?(?:\\s+(?:only|just))?)\\s+${SUM}${OF_IT}`, (ctx, m) => paysOfLast(ctx, m[1], m[3], { how: m[2], isOfIt: Boolean(m[4]) })),
+  people(`${PERSON}\\s+${JUST}${MUST_PAY}(?:\\s+(?:me|us))?(?:\\s+back)?(?:\\s+(?:only|just))?\\s+(?:for\\s+)?(${A_PART})`, (ctx, m) => theirPart(ctx, m[1], m[2])),
+  people(`(?:his|her|their)\\s+${PART}\\s+(?:${IS}\\s+)?(${SUM}${OF_IT}|${A_PART})`, (ctx, m) => theirPart(ctx, 'they', m[1])),
+];
 
 export const SHARING_COMMANDS = [
   [/^(?:(?:we\s+)?(?:split|shared?)\s+(.*\d.*?)|(.*\d.*?)[\s,]+(?:(?:we|i)\s+)?(?:split|shared?)(?:\s+(?:it|this|that))?)\s+(\d{1,2})\s*ways?\s+(with|between|among)\s+(.+)$/i,
@@ -248,11 +326,11 @@ export const SHARING_COMMANDS = [
   people('(?:please\\s+)?(?:undo|remove|cancel|delete|drop|stop|scrap)\\s+(?:(?:the|that|this)\\s+)?(?:split|sharing)', (ctx, m) => tryFollowUp(ctx, m[0])),
 
   people(`(.*\\d\\S*)[\\s,;.]+(?:and\\s+|but\\s+)?(?:the\\s+)?(?:others?|rest|friends?|they)\\s+(?:all\\s+)?owes?\\s+(?:me|us)\\s+(.*\\d.*)`, (ctx, m) => othersOwe(ctx, m[1], m[2])),
-  people(`(.*\\d\\S*)[\\s,;.]+(?:and\\s+|but\\s+)?${PERSON}\\s+(?:still\\s+|now\\s+)?(?:owes?|pays?|must\\s+pay|has\\s+to\\s+pay)\\s+(?:me|us)\\s+(?:back\\s+)?(.+)`, (ctx, m) => oweShare(ctx, m[1], m[2], m[3])),
-  people(`(.*\\d\\S*)[\\s,;.]+(?:and\\s+|but\\s+)?${PERSON}(?:'s?|s)\\s+(?:share|part|half|portion|bit)\\s+(?:(?:is|was|=|:)\\s+)?(.*\\d.*)`, (ctx, m) => oweShare(ctx, m[1], m[2], m[3])),
+  people(`(.*\\d\\S*)[\\s,;.]+(?:and\\s+|but\\s+)?${PERSON}\\s+${JUST}${MUST_PAY}(?:\\s+(?:me|us))?(?:\\s+back)?(?:\\s+(?:only|just))?\\s+(?:for\\s+)?(.+)`, (ctx, m) => oweShare(ctx, m[1], m[2], m[3])),
+  people(`(.*\\d\\S*)[\\s,;.]+(?:and\\s+|but\\s+)?(?:his|her|their)\\s+${PART}\\s+(?:${IS}\\s+)?(.*\\d.*)`, (ctx, m) => othersOwe(ctx, m[1], m[2])),
+  people(`(.*\\d\\S*)[\\s,;.]+(?:and\\s+|but\\s+)?${NOT_ITS}${PERSON}(?:'s?|s)\\s+${PART}\\s+(?:${IS}\\s+)?(.*\\d.*)`, (ctx, m) => oweShare(ctx, m[1], m[2], m[3])),
   people(`(.*\\d\\S*)[\\s,;.]+(?:and\\s+|but\\s+)?my\\s+(?:share|part|half|portion|bit)\\s+(?:(?:is|was|=|:)\\s+)?${SUM}`, (ctx, m) => myShare(ctx, m[1], m[2])),
-  people(`${PERSON}(?:'s?|s)\\s+(?:share|part|portion|half|bit)\\s+(?:is|was|=|:|should\\s+be|must\\s+be)\\s+(.+)`, (ctx, m) => shareOfLast(ctx, m[1], m[2])),
-  people(`${PERSON}\\s+(?:still\\s+|also\\s+)?(?:owes?|pays?|must\\s+pay|has\\s+to\\s+pay)\\s+(?:me|us)\\s+(?:back\\s+)?((?:the\\s+|a\\s+|one\\s+|his\\s+|her\\s+|their\\s+)?(?:half|third|quarter|fifth|share|part)\\b.*)`, (ctx, m) => shareOfLast(ctx, m[1], m[2], { isAsked: true })),
+  people(`${NOT_ITS}${PERSON}(?:'s?|s)\\s+${PART}\\s+${IS}\\s+(.+)`, (ctx, m) => shareOfLast(ctx, m[1], m[2])),
   people(`${PERSON}\\s+(?:(?:has|have|already|just|also)\\s+)*paid\\s+(?:me\\s+)?((?:for\\s+)?(?:the\\s+|a\\s+|one\\s+|his\\s+|her\\s+|their\\s+)?(?:half|third|quarter|fifth|share|part)\\b.*)`, (ctx, m) => paidPartOfLast(ctx, m[1], m[2])),
   people(`(?:i|we)\\s+(?:also\\s+)?(?:paid|covered|got|bought)\\s+(?:(?:it|this|that)\\s+)?(for\\s+)?${PERSON}(?:\\s+(?:too|as\\s+well|also))?`, (ctx, m) => forSomebody(ctx, m[2], { isFor: Boolean(m[1]) })),
   people(`(?:it|that|this)(?:'s|\\s+(?:is|was))\\s+${PERSON}('s|s'?)`, (ctx, m) => !findMerchant(`${m[1]}s`, { isName: true }) && forSomebody(ctx, m[1], { isOwner: m[2] !== 's' })),

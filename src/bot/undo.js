@@ -5,21 +5,22 @@
 import { UserError } from '../utils/errors.js';
 import { formatMoney } from '../utils/money.js';
 import { formatDay, toYmd } from '../utils/dates.js';
-import { categoryLabel } from '../config/categories.js';
+import { cut } from '../utils/text.js';
+import { categoryEmoji, categoryLabel } from '../config/categories.js';
 import { removeBudget, setBudget } from '../services/budgets.js';
 import { deleteAccount, deleteTransfer, listAccounts, restoreBalance, updateAccount, withCards } from '../services/accounts.js';
 import { removeCategory } from '../services/categories.js';
 import { claimEntry, deleteDebt, dropShares, restoreDebts, restoreShares, sharesOf } from '../services/debts.js';
 import { deleteEntry, deleteTogether, latestEntry, updateEntry } from '../services/expenses.js';
 import { contribute, deleteGoal } from '../services/goals.js';
-import { joinParts } from '../services/parts.js';
+import { joinParts, slipParts } from '../services/parts.js';
 import { reopenWith, takeBackPayment } from '../services/repayments.js';
 import { bringBack } from '../services/restore.js';
 import { deleteRule, learnRule } from '../services/rules.js';
 import { deleteTrip } from '../services/trips.js';
 import { updateUser } from '../services/userService.js';
 import { saysUndo } from './corrections.js';
-import { accountLine, cardLines, entryButtons, entryCard, entryLine, owedText, plural } from './messages.js';
+import { accountLine, cardLines, dividedCard, entryButtons, entryCard, entryLine, owedText, plural } from './messages.js';
 
 const SHOWN = 10; // of what comes back at once
 
@@ -30,6 +31,7 @@ export function restorePatch(before, after) {
     type: e.type, merchant: e.merchant, total: e.total, currency: e.currency, date: day(e.date), category: e.category,
     paymentMethod: e.paymentMethod, accountId: e.accountId, note: e.note, tags: e.tags, tip: e.tip, isBusiness: e.isBusiness, taxCategory: e.taxCategory,
     warrantyUntil: day(e.warrantyUntil), returnBy: day(e.returnBy), isPrivate: !e.householdId,
+    items: e.items?.map(({ name, quantity, unitPrice, total, category }) => ({ name, quantity, unitPrice, total, category })),
   });
   const now = read(after);
   return Object.fromEntries(Object.entries(read(before)).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(now[key])));
@@ -141,7 +143,9 @@ const REVERSE = {
     if (shares) Object.assign(entry, await restoreShares(user, id, shares));
     if (rule?.previous) await learnRule(user.id, entry.merchant, rule.previous);
     else if (rule) await deleteRule(user.id, rule.id);
-    return isOneOfMany ? `↩️ ${entryLine(entry, user, today, custom)}` : entryCard(entry, { user, today, custom, title: '↩️ *Changed back*' });
+    if (isOneOfMany) return `↩️ ${entryLine(entry, user, today, custom)}`;
+    const parts = entry.slipId === id ? await slipParts(user, entry) : undefined;
+    return entryCard(entry, { user, today, custom, parts, title: '↩️ *Changed back*' });
   },
   async split(ctx, { id, before }) {
     if (before) return restoreShares(ctx.user, id, before).then(() => '↩️ It is shared the way it was before.');
@@ -186,17 +190,20 @@ const REVERSE = {
     return `↩️ Back on the list with ${person}. Send *owed* to see it.`;
   },
   /** Everything one message did, the last thing first. */
-  async several(ctx, { list }) {
-    const lines = [];
+  async several(ctx, { list, about }) {
+    let lines = [];
     for (const { kind, ...data } of [...list].reverse()) {
       const result = await REVERSE[kind](ctx, data, { isOneOfMany: true }).catch(err => { if (isGone(err)) return null; throw err; });
-      lines.unshift(result?.text ?? result);
+      lines.unshift({ kind, text: result?.text ?? result });
     }
+    // The parts of one slip are shown together.
+    const [slip, ...parts] = about ? await slipParts(ctx.user, { slipId: about }) : [];
+    if (parts.length) lines = [{ text: `↩️ *Changed back*\n${dividedCard(slip, parts, ctx)}` }, ...lines.filter(({ kind }) => kind !== 'change')];
     // What is in an account changed again with each thing that was taken back after it.
     const ids = new Set(list.filter(({ kind, before }) => kind === 'balance' && before).map(({ id }) => id));
     const accounts = ids.size ? (await listAccounts(ctx.user)).filter(a => ids.has(a.id)) : [];
     const old = accounts.map(a => accountLine(a, ctx.user.currency).split(':')[0]);
-    const texts = lines.filter(Boolean).join('\n').split('\n').filter(line => !old.some(name => line.startsWith(`${name}:`)));
+    const texts = lines.map(({ text }) => text).filter(Boolean).join('\n').split('\n').filter(line => !old.some(name => line.startsWith(`${name}:`)));
     return [...new Set(texts), ...accounts.map(a => accountLine(a, ctx.user.currency))].join('\n') || null;
   },
   async goal(ctx, { id }) {
@@ -246,7 +253,7 @@ export async function reverse(ctx, { kind, ...data }, { quiet = false, isDelete 
   if (!result) await ctx.reply('That is no longer there.');
   else {
     // Another "undo" is about what came before it. "Undo undo" does it again, and so does the button.
-    const { text = result, kept, note = isDelete && kept ? { kind: 'removed', kept } : { kind: 'undone', kept, said: data.said, ...(kind !== 'back' && { about: data.about }) }, ...rest } = result;
+    const { text = result, kept, note = isDelete && kept ? { kind: 'removed', kept } : { kind: 'undone', kept, said: data.said, ...(kind !== 'back' && { about: data.about }), ...(kind === 'several' && { ids: data.ids }) }, ...rest } = result;
     await answer(ctx, { text, note, kept, ...rest });
   }
   return true;
@@ -260,8 +267,12 @@ export async function undoLast(ctx, note, text) {
   const isDelete = !saysUndo(text);
   // Nothing came of the last message, or that one took something away, and they want something else to go as well.
   if (['failed', 'asked', 'undone'].includes(note.kind) || (note.kind === 'removed' && isDelete)) return askWhatToUndo(ctx);
-  // "Delete that" after a change means the expense, not the change.
-  if (note.kind === 'change' && isDelete) return replyRemoved(ctx, await deleteEntry(ctx.user, note.id));
+  // "Delete that" after a change means the expense, not the change. Of a slip that was divided: all of it, or a part?
+  if (isDelete && note.about && ['change', 'parts', 'several'].includes(note.kind)) {
+    const [slip, ...parts] = await slipParts(ctx.user, { slipId: note.about });
+    if (parts.length) return askToDelete(ctx, slip);
+    if (note.kind === 'change') return replyRemoved(ctx, await deleteEntry(ctx.user, note.about));
+  }
   return reverse(ctx, note, { isDelete });
 }
 
@@ -280,6 +291,17 @@ export async function askWhatToUndo(ctx) {
 }
 
 /** Names and amounts are easily mixed up, so this shows which one it is first. */
-export const askToDelete = (ctx, entry, word = 'Delete') => ctx.ask(`${word} this one?\n${entryLine(entry, ctx.user, ctx.today, ctx.custom)}`, [
-  { id: `ed:${entry.id}:delete`, title: `🗑️ ${word}`, also: `(?:delete|remove|scrap|drop${word === 'Remove' ? '|undo' : ''})(?: (?:it|that|this))?(?: one)?`, isYes: true }, { id: `edit:${entry.id}`, title: '✏️ Edit instead' },
-]);
+export async function askToDelete(ctx, entry, word = 'Delete') {
+  const { user, today, custom } = ctx;
+  const parts = entry.slipId ? await slipParts(user, entry) : [];
+  const lines = (parts.length ? parts : [entry]).map(e => entryLine(e, user, today, custom)).join('\n');
+  const yes = { also: `(?:delete|remove|scrap|drop${word === 'Remove' ? '|undo' : ''})(?: (?:it|that|this|all))?(?: (?:one|of it))?|all(?: of it)?`, isYes: true };
+  const instead = { id: `edit:${entry.id}`, title: '✏️ Edit instead' };
+  if (parts.length < 2) return ctx.ask(`${word} this one?\n${lines}`, [{ id: `ed:${entry.id}:delete`, title: `🗑️ ${word}`, ...yes }, instead]);
+  // A slip that was divided: all of it, or only what was taken out of it.
+  const part = parts.find(p => p.id === entry.id && p !== parts[0]) || parts[1];
+  return ctx.ask(`${word} all of this slip?\n${lines}`, [
+    { id: `these:${entry.slipId}`, title: `🗑️ ${word} all of it`, ...yes },
+    { id: `ed:${part.id}:delete`, title: cut(`Only ${categoryEmoji(part.category, custom)} ${formatMoney(part.total, part.currency, { decimals: 0 })}`, 20) }, instead,
+  ]);
+}
