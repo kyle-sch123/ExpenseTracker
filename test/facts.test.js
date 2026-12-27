@@ -130,8 +130,16 @@ test('somebody who introduces themselves', async () => {
     ['my rent is 8500 a month and lunch is 120', 'Lunch 120 dining', 'bill Rent 8500 monthly'],
     ['my salary is 25000, coffee 45', 'Coffee 45 dining', 'earns 25000'],
     ['my salary is 25000 and i paid rent 8500', 'Rent 8500 home', 'earns 25000'],
+    ['my salary is 25000 and the shoes were 900', 'Shoes 900 shopping', 'earns 25000'],
+    ['the plumber is 850 and lunch 120 at 5 pm', 'Plumber 850 home', 'Lunch 120 dining'],
     ['coffee 45 and rent 8500 every month', 'Coffee 45 dining', 'bill Rent 8500 monthly'],
   ]);
+});
+
+test('the example in the welcome does what it says', async () => {
+  const { welcomeText } = await import('../src/bot/messages.js');
+  const [, example] = welcomeText(user).match(/\*left\* shows[^*]*\*([^*]+)\*/);
+  await talk([example, 'Monthly income set to *R 25,000*', '*Rent*: R 8,500.00 monthly', '*Gym*: R 450.00 monthly'], ['left', 'left to spend', 'Income: R 25,000']);
 });
 
 test('what is not clear among other things is not saved, and the answer says so', async () => {

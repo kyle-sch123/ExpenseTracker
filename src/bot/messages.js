@@ -223,7 +223,7 @@ const HELP_TOPICS = [
 *budgets*: where each one stands
 *goal holiday 10000 by december*: and I work out how much a month
 *save 500 holiday*: add to it
-*my income is 25000*: then *left* knows what you can spend`],
+*I earn 25000, my rent is 8500 on the 1st*: then *left* knows what you can spend`],
   ['fix', /^(?:fix(?:ing)?|correct(?:ions?)?|changes?|mistakes?|undo|edit(?:ing)?|delete|remove|wrong|categor(?:y|ies))$/, '✏️ Fix something', 'Undo, change, divide a slip', `✏️ *Fix something*
 
 *undo*: takes back the last thing
@@ -302,6 +302,8 @@ Just tell me: *coffee 45*
 Or send a *photo of a slip*, a PDF or a voice note.
 
 Ask me things like *how much on groceries this month?*, set a limit with *budget groceries 3000*, and send *help* to see everything.
+
+Tell me about your month, and *left* shows what you can still spend: *I earn 25000, my rent is 8500 on the 1st and my gym is 450 on the 5th*.
 
 🌐 Your private dashboard (don't share this link):
 ${dashboardUrl(user)}

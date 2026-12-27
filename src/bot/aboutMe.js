@@ -50,8 +50,9 @@ const A_FIRST_LOOK = /\b(?:is|are|costs?|earn|make|home|get|pay|spend)\b[^\n,;]*
 const HELLO = /^(?:(?:hi|hello|hey|hallo|good\s+\w+)\b|(?:i'?m|i\s+am|my\s+name\s+is|this\s+is)\s)[^\d]*?[\s,.!]+(?=(?:(?:i|we)\s+(?:earn|make|get|take|bring|pay|spend)|my|our)\s)/i;
 const LINK = /^(?:(?:and|also|then|plus|but|so)\s+)+|[\s.!]+$/gi;
 const EVERY_MONTH_FIRST = new RegExp(`^(?:${EVERY_MONTH})[\\s,:]+(?=\\p{L})`, 'iu');
-const EVERY_MONTH_LAST = new RegExp(`\\s${EVERY_MONTH}${ON_DAY}[\\s.!]*$`, 'i');
+const EVERY_MONTH_LAST = new RegExp(`(?<!\\bat\\s\\d{1,2}(?:[:.]\\d\\d)?)\\s${EVERY_MONTH}${ON_DAY}[\\s.!]*$`, 'i');
 const PAYS = /^(?:(?:i|we)\s+)?pay\s/i;
+const WAS = /\s(?:was|were|cost)$/i; // "the shoes were 900": bought
 
 const first = (patterns, text) => patterns.map(pattern => text.match(pattern)).find(Boolean)?.groups;
 const toNumber = sum => Number(sum.replace(/\D+$/, '').replace(/[.,]\d{1,2}$|\D/g, '')) * (/k$/i.test(sum) ? 1000 : 1);
@@ -69,7 +70,7 @@ function read(item, { isIntroduction, isAll, before }) {
   if (income) return { line: income.day ? `salary ${income.sum} monthly on the ${income.day}` : `i earn ${income.sum} a month`, isTold: true };
   const told = first([IS, ...I_PAY], item);
   const { name, sum, day, month, later } = told || first(AND, item) || {};
-  if (!name) return { line: item };
+  if (!name || WAS.test(name)) return { line: item };
   // "I spend 3000 a month on groceries and 300 on airtime": it goes on.
   const isBig = toNumber(sum) >= FOR_A_MONTH;
   const goesOn = !told && Boolean(before?.isTold && before.isMonthly) && (isBig || !/^\p{L}/u.test(item));
