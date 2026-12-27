@@ -27,19 +27,23 @@ import { findMerchant, merchantKey, normalizeMerchant } from '../config/merchant
 import { inOwnMoney, typed } from './amounts.js';
 import { isUndo, parseCorrection, parseNamedChange, readName, readPromises, shopName } from './corrections.js';
 import { readPlace } from './places.js';
-import { firstDueDate, extractAmount, parseQuickAdd } from './quickAdd.js';
+import { extractAmount, firstDueDate, isBankName, parseQuickAdd, withoutSource } from './quickAdd.js';
 import { accountLine, asSlip, batchCard, billNote, cardLines, dividedCard, entryAmount, entryButtons, entryCard, entryLine, entryLines, owedText, paragraphs, REVIEW_TEXT, strayNote } from './messages.js';
 
 
 const NEARLY_USED = 0.1; // of the limit of a credit card is left
 const MOST_AT_ONCE = 100; // expenses in one message
 
-// Paid from something they do not keep here: it did not leave the bank, and this is how to follow it too.
+// Paid from something they do not keep here, or got in there: the bank stays as it is, and this is how to follow it too.
 const FOLLOW = {
-  savings: '_That did not come out of your bank account. To follow your savings too, send *balance savings 5000* with what is in it._',
-  'credit card': '_To follow your credit card too, send *balance credit card 3500* with what you owe on it._',
-  cash: '_To follow your cash too, send *balance cash 350* with what is in your wallet._',
+  savings: isIn => `_That did not ${isIn ? 'go into' : 'come out of'} your bank account. To follow your savings too, send *balance savings 5000* with what is in it._`,
+  'credit card': () => '_To follow your credit card too, send *balance credit card 3500* with what you owe on it._',
+  cash: () => '_To follow your cash too, send *balance cash 350* with what is in your wallet._',
 };
+function howToFollow(ctx, what, { type, total }) {
+  if (!what || !ctx.accounts.length) return null;
+  return FOLLOW[what]?.(type === 'income' || total < 0) || `_To follow your ${what} account too, send *balance ${what.toLowerCase()} 5000* with what is in it._`;
+}
 
 /** What they buy at a shop where they may owe something: on their account there, or did this come out of the bank? Null when that is clear. */
 function storeNote(ctx, said, { type, merchant, total, currency, paymentMethod, accountId, recurringId }, isOnly) {
@@ -140,7 +144,7 @@ export async function saveEntries(ctx, entries, { source = 'text', share = null,
   }
 
   const batchId = nanoid(12);
-  const { results, alerts } = await createEntries(user, single.map(({ bill, isPart, repeats, ...input }) => ({ input, bill, isPart })), { source, batchId, today, findDuplicates: mayBeThere || 'typed' });
+  const { results, alerts } = await createEntries(user, single.map(({ bill, isPart, isAnother, repeats, ...input }) => ({ input, bill, isPart, isAnother })), { source, batchId, today, findDuplicates: mayBeThere || 'typed' });
   const saved = results.map(r => r.entry);
   const claimed = saved.flatMap((entry, i) => (single[i].claimFrom && entry.type === 'expense'
     ? [claimNote({ person: single[i].claimFrom, amount: entry.paidBack, left: share ? undefined : round2(entry.homeTotal - entry.paidBack) }, entry, user, { isOneOfMany: saved.length > 1 })] : []));
@@ -166,7 +170,7 @@ export async function saveEntries(ctx, entries, { source = 'text', share = null,
   }
   notes.push(await accountNote(user, saved.flatMap(movesOf), saved.map(e => toYmd(e.date)).sort().at(-1)));
   if (saved.length === 1) notes.push(await surpriseNote(user, saved[0]));
-  if (ctx.accounts.length) notes.push(...new Set(single.map((e, i) => storeNote(ctx, e, saved[i], saved.length === 1) || FOLLOW[e.unkept])));
+  if (ctx.accounts.length) notes.push(...new Set(single.map((e, i) => storeNote(ctx, e, saved[i], saved.length === 1) || howToFollow(ctx, e.unkept, saved[i]))));
   const [duplicate] = results.map(r => r.duplicate).filter(Boolean);
   const buttons = duplicate && duplicateButtons(saved[0].id);
   if (duplicate) notes.unshift(await duplicateNote(ctx, duplicate, { isOneOfMany: saved.length > 1 }));
@@ -657,12 +661,13 @@ export async function findNamed({ user, today, custom }, { name, date, amount },
   // "Lunch" can be what was paid at Nando's, but "sushi" is not the "Coffee" that is there.
   const isLabel = text => [category, categoryLabel(category)].some(label => normalizeMerchant(label) === normalizeMerchant(text));
   const saysWhat = e => !isLabel(e.merchant) && Boolean(matchCategory(e.merchant, custom, { exact: true }));
+  const noteOf = e => (isBankName(name) ? '' : e.note || ''); // there it is only what they paid with
   const hasWords = e => {
-    const about = new Set(normalizeMerchant(`${e.merchant} ${e.note || ''}`).split(' ').map(bare));
+    const about = new Set(normalizeMerchant(`${e.merchant} ${noteOf(e)}`).split(' ').map(bare));
     return words.length > 0 && words.every(word => about.has(word));
   };
   const isAlike = {
-    name: e => (merchantKey(e.merchant) === key || Boolean(e.note && merchantKey(e.note) === key)) && (!isSeveral || hasWords(e)),
+    name: e => (merchantKey(e.merchant) === key || Boolean(noteOf(e) && merchantKey(noteOf(e)) === key)) && (!isSeveral || hasWords(e)),
     words: e => hasWords(e) || (!isSeveral && key.length > 3 && ` ${merchantKey(e.merchant)}`.includes(` ${key}`)), // "wool"
     category: e => Boolean(category) && e.category === category && (isLabel(name) || !saysWhat(e)),
   };
@@ -798,7 +803,7 @@ export async function tryCorrection(ctx, text) {
 const MOST_CHOICES = 10; // in one menu
 const MAX_ROW_ID = 200; // characters behind a line of a menu
 // What can be true of everything in one message. Each thing has its own price and name.
-const OF_ALL = new Set(['date', 'isBusiness', 'isPrivate', 'paymentMethod', 'accountId', 'addTags', 'category', 'taxCategory']);
+const OF_ALL = new Set(['date', 'isBusiness', 'isPrivate', 'paymentMethod', 'accountId', 'unkept', 'addNote', 'addTags', 'category', 'taxCategory']);
 // So can the shop where they got it.
 export const canBeAll = ({ action, patch, people, shares, person, amount, drop }) => (action === 'patch' && Object.keys(patch).every(key => OF_ALL.has(key) || (patch.isPlace && ['merchant', 'isPlace'].includes(key))))
   || (action === 'split' && people.length > 0 && !shares) || (action === 'claim' && Boolean(person) && !amount && !drop);
@@ -823,10 +828,10 @@ export async function askWhichOf(ctx, entries, text, { change, act = 'as' } = {}
 }
 
 /** What a change says, for several entries at once: "Yesterday · Cash · 💼 Business". */
-const inWords = ({ date, merchant, paymentMethod, category, isBusiness, isPrivate, addTags }, { today, custom }) => [
+const inWords = ({ date, merchant, paymentMethod, category, isBusiness, isPrivate, addTags, addNote }, { today, custom }) => [
   merchant, date && relativeDay(date, today), paymentMethod, category && `${categoryEmoji(category, custom)} ${categoryLabel(category)}`,
   isBusiness !== undefined && (isBusiness ? '💼 Business' : '👤 Personal'), isPrivate !== undefined && (isPrivate ? '🔒 Private' : '👪 Shared'),
-  addTags?.map(tag => `#${tag.replace(/^#/, '')}`).join(' '),
+  addTags?.map(tag => `#${tag.replace(/^#/, '')}`).join(' '), addNote && `📝 ${addNote}`,
 ].filter(Boolean).join(' · ');
 
 const ALONE = '🔒 *Only you see your expenses*, as long as you are not in a household.';
@@ -1104,8 +1109,14 @@ function withRefund(entry, { refund = entry.total < 0, ...patch }) {
  * @param {{ learn?: boolean, also?: (entry: Object) => Promise<{ text: string, transfer?: string }> }} [options] - also: what comes with
  *   the change, such as cash that was not spent
  */
-export async function applyPatch(ctx, id, patch, { learn, also } = {}) {
+export async function applyPatch(ctx, id, { unkept, addNote, ...patch }, { learn, also } = {}) {
   const { user, today, custom } = ctx;
+  // Another way of paying takes the place of the one in the note: "Absa card", "from savings".
+  if (addNote || patch.accountId || ['Cash', 'Credit card', 'Store account'].includes(patch.paymentMethod)) {
+    const note = patch.note ?? (await ownEntry(user, id)).note;
+    const now = [withoutSource(note), addNote].filter(Boolean).join(', ');
+    if (now !== (note || '')) patch = { ...patch, note: now };
+  }
   const { entry, before, learned, bill, shares, alerts } = await updateEntry(user, id, patch, { today, learn });
   const parts = entry.slipId && entry.id === entry.slipId ? await slipParts(user, entry) : undefined;
   const earlier = restorePatch(before, entry);
@@ -1121,7 +1132,7 @@ export async function applyPatch(ctx, id, patch, { learn, also } = {}) {
     ? await accountNote(user, [before, entry].flatMap(movesOf), toYmd(entry.date)) : null;
   const split = shares?.now.length && `🤝 ${owedText(shares.now, user.currency).replace(/^./, c => c.toUpperCase())} now.`;
   const sentId = await ctx.reply(
-    paragraphs(entryCard(entry, { user, today, custom, title: '✏️ *Updated*', parts }), more?.text, lesson, billNote(bill, today), split, alerts, balances),
+    paragraphs(entryCard(entry, { user, today, custom, title: '✏️ *Updated*', parts }), more?.text, lesson, billNote(bill, today), split, alerts, balances, howToFollow(ctx, unkept, entry)),
     learned ? [
       { id: `past:${learned.id}`, title: 'Fix older ones too' },
       { id: `norule:${learned.id}`, title: 'Only this one' },
@@ -1272,7 +1283,8 @@ export async function answerEdit(ctx, { id, field }, text) {
     shop: () => ({ merchant: shopName(text) }),
     date: () => { const { date, rest } = extractDate(text, today); return date && !rest && { date }; },
     payment: () => {
-      const { paymentMethod, accountId } = parseCorrection(/^(?:from|with|by)\b/i.test(text) ? text : `with ${text}`, { ...ctx, replying: true })?.patch || {};
+      const { paymentMethod, accountId, unkept, addNote } = parseCorrection(/^(?:from|with|by)\b/i.test(text) ? text : `with ${text}`, { ...ctx, replying: true })?.patch || {};
+      if (addNote) return { accountId, unkept, addNote, paymentMethod }; // "FNB card", when that is no account here
       return accountId ? { accountId } : { paymentMethod: paymentMethod || text };
     },
     note: () => ({ note: text }),

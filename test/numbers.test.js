@@ -95,6 +95,17 @@ test('left to spend counts bills, income still to come and savings', async () =>
   assert.equal((await analytics.leftToSpend(user, TODAY)).forGoals, 2500, 'more than planned counts in full');
 });
 
+test("a salary that nobody confirmed last month does not come in twice, and an invoice can still come", async () => {
+  const expected = async () => (await analytics.leftToSpend(user, TODAY)).expected;
+  await spend('Mom', 500, '2026-12-03', { type: 'income', category: 'gifts' });
+  const { id } = await bill({ merchant: 'Salary', type: 'income', category: 'salary', amount: 25000, nextDue: day('2026-11-25'), anchorDay: 25 });
+  assert.equal(await expected(), 25500, "only this month's");
+  await bill({ merchant: 'Acme', type: 'income', category: 'other-income', amount: 4500, nextDue: day('2026-11-20'), anchorDay: 20, remaining: 1 });
+  assert.equal(await expected(), 30000);
+  await app.prisma.recurring.update({ where: { id }, data: { nextDue: day('2026-11-01'), anchorDay: 1 } });
+  assert.equal(await expected(), 30000, 'that of the 1st of this month was not confirmed either, and is not the one of last month');
+});
+
 test('observations about the month', async () => {
   for (const m of ['09', '10', '11']) await spend('Vida', 200, `2026-${m}-05`, { category: 'dining' });
   for (const d of ['01', '03', '05', '07', '09']) await spend('Vida', 160, `2026-12-${d}`, { category: 'dining' });

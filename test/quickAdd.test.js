@@ -766,7 +766,7 @@ test('money from an account they do not keep here leaves the bank alone', () => 
   const bank = [{ id: 'a', name: 'Bank account', kind: 'bank' }];
   const savings = [...bank, { id: 'b', name: 'Savings', kind: 'savings' }];
   const from = (text, accounts) => { const { rest, ...found } = takeSource(text, accounts); return found; };
-  assert.deepEqual(from(' sars 12000 from savings', bank), { accountId: null, unkept: 'savings' });
+  assert.deepEqual(from(' sars 12000 from savings', bank), { accountId: null, unkept: 'savings', from: 'from savings' });
   assert.deepEqual(from(' sars 12000 from savings', savings), { accountId: 'b' });
   assert.deepEqual(from(' sars 12000 from my credit card', bank), { paymentMethod: 'Credit card', unkept: 'credit card' });
   assert.deepEqual(from(' sars 12000 out of my cash', bank), { paymentMethod: 'Cash', unkept: 'cash' });
@@ -822,8 +822,9 @@ test('their own accounts are known by name', () => {
   assert.deepEqual(read('salary 25000 into capitec'), ['Salary', 25000, 'd']);
   assert.deepEqual(read('capitec fees 45'), ['Capitec Fees', 45, undefined], 'the bank itself');
   assert.deepEqual(read('shoes 900 credit card'), ['Shoes', 900, undefined], 'a way of paying leads to its account');
-  assert.deepEqual(read('coffee 45 fnb', []), ['Coffee Fnb', 45, undefined]);
-  assert.deepEqual(read('coffee 45 fnb', [{ id: 'a', name: 'FNB Cheque' }, { id: 'e', name: 'FNB Savings' }])[2], undefined, 'which of the two?');
+  assert.deepEqual(read('coffee 45 fnb', []), ['Coffee', 45, undefined]);
+  assert.deepEqual(read('coffee 45 fnb', [{ id: 'a', name: 'FNB Cheque', kind: 'bank' }, { id: 'e', name: 'FNB Premier', kind: 'bank' }])[2], undefined, 'which of the two?');
+  assert.deepEqual(read('coffee 45 fnb', [{ id: 'a', name: 'FNB Cheque', kind: 'bank' }, { id: 'e', name: 'FNB Savings', kind: 'savings' }])[2], 'a', 'nobody buys coffee from savings');
 });
 
 test('custom categories win over built-in words', () => {

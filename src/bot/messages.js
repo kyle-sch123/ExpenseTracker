@@ -271,6 +271,7 @@ For an older expense, reply to my message about it, or say its name: *change cof
   ['tax', /^(?:tax(?:es)?|work|business|exports?|trips?|travel|vat|sars|kms?|mileage|logbook|excel|pdf|csv|import|(?:bank )?statements?|download)$/, '🧾 Work and tax', 'Business, km, Excel and PDF', `🧾 *Work and tax*
 
 *lunch 340 for work*: a business expense
+*adobe is for work*: a bill for work, so every payment is one
 *invoiced Acme 15000 due 30 nov*: money to come, and income once it is paid. *invoices* lists them
 *trip 45km to client*: your logbook. *private trip 20km* stays out of the claim
 *tax*: business costs, deductions and travel this tax year

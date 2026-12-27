@@ -29,7 +29,7 @@ import { isNoPurchase } from './clauses.js';
 import { leaveNow, ownBudget, runCommand } from './commands.js';
 import { isUndo, parseCorrection, parseNamedChange, readDivision, saysUndo } from './corrections.js';
 import { spellOut } from './emoji.js';
-import { answerEdit, answerSlip, applyChange, askWhatFor, claimFor, dueNote, evenly, handleEntryAction, saveEntries, shareNote, splitAs } from './entries.js';
+import { answerEdit, answerSlip, applyChange, askWhatFor, claimFor, dueNote, evenly, handleEntryAction, saveEntries, savedTogether, shareNote, splitAs } from './entries.js';
 import { followUpOn, sameWithPerson } from './followUps.js';
 import { asBills } from './headings.js';
 import { readInvited } from './invited.js';
@@ -284,9 +284,9 @@ async function sameWithAmount(ctx, note, text) {
   const { kind, said } = note;
   const redo = note.redo || kind === 'failed'; // there is nothing to take back first
   if (!said || ctx.replyTo || !(REDO.has(kind) || redo)) return null;
-  const typed = kind === 'trip' ? text.replace(/(?<=\d)\s*(?:kms?|k'?s|kilomet\w+)[.!]*$/i, '') : text;
-  const money = onlyAmount(ctx, typed);
-  if (!money || (typed === text && extractAmount(text)?.rest === '')) return null; // a bare number is not a correction
+  const plain = kind === 'trip' ? text.replace(/(?<=\d)\s*(?:kms?|k'?s|kilomet\w+)[.!]*$/i, '') : text;
+  const money = onlyAmount(ctx, plain);
+  if (!money || (plain === text && extractAmount(text)?.rest === '')) return null; // a bare number is not a correction
   const km = kind === 'trip' ? said.match(/\d+(?:[.,]\d+)?(?=\s*(?:km|kms|kilomet|k's))/i) : null;
   const old = km ? { before: said.slice(0, km.index), after: said.slice(km.index + km[0].length) } : findAmount(said);
   if (!old) return null;
@@ -296,6 +296,24 @@ async function sameWithAmount(ctx, note, text) {
   }
   const currency = money.currency || old.currency;
   return `${old.before}${money.amount}${currency && currency !== ctx.user.currency ? ` ${currency}` : ''}${old.after}`;
+}
+
+const ONE_MORE = /^(?:(?:and|then|i|we|had|got|bought)\s+)*(another(?:\s+one)?|one\s+more|(?:the\s+)?same\s+(?:thing\s+)?again)(?:\s+(?:of|for|at|was))*(?:\s+(\S*\d.*?))?[.!\s]*$/i;
+/** "Another one", "another one for 46 yesterday", after one purchase: all of that once more. */
+async function oneMore(ctx, note, said) {
+  const { date, rest } = extractDate(said, ctx.today);
+  const [, which, sum] = (!ctx.replyTo && note.kind === 'entries' && !(date > ctx.today) && rest.trim().match(ONE_MORE)) || [];
+  const money = sum && onlyAmount(ctx, sum);
+  if (!which || (sum ? !money : /^another$/i.test(which))) return false;
+  const [entry, ...others] = await savedTogether(ctx);
+  if (!entry || others.length || entry.type !== 'expense' || entry.total <= 0 || entry.recurringId) return false;
+  const { merchant, category, note: about, paymentMethod, accountId, isBusiness, taxCategory, tags } = entry;
+  await saveEntries(ctx, [{
+    type: 'expense', amount: money?.amount || entry.total, currency: money?.currency || entry.currency, date: date || ctx.today, isAnother: true,
+    merchant, category, categoryIsExplicit: true, note: about, paymentMethod, accountId, isBusiness, taxCategory, tags,
+    isPrivate: Boolean(ctx.user.householdId && !entry.householdId),
+  }]);
+  return true;
 }
 
 const REMIND_ME = /^(?:(?:please|and|can\s+you)\s+)*remind\s+me(?:\s+to\s+(?:re)?pay(?:\s+(?:him|her|them|it|that|back))*)?\s+(\S.*)$/i;
@@ -370,7 +388,7 @@ async function answerTyped(ctx, { kind, buttons, messageId, last, replyTo, isLoo
 }
 
 /** Whether it changes what was said before. "Credit card", after the day it is due, asks about the card and is not how something was paid. */
-const changesIt = change => ['patch', 'ask'].includes(change?.action) && !(change.onlyNow && (change.patch.paymentMethod || change.patch.accountId));
+const changesIt = change => ['patch', 'ask'].includes(change?.action) && !(change.onlyNow && (change.patch.paymentMethod || 'accountId' in change.patch || change.patch.addNote));
 
 /**
  * Use a message as the answer to an open question.
@@ -412,7 +430,7 @@ export async function continueFlow(ctx, text) {
     if (monthly) return monthly;
     const bills = !(ctx.replyTo && ctx.replyTo !== messageId) && theseBills(session.data, text);
     if (bills) return bills;
-    const other = await sameWithAmount(ctx, session.data, text) || await sameWithPerson(ctx, session.data, text);
+    const other = await sameWithAmount(ctx, session.data, text) || await sameWithPerson(ctx, session.data, text) || await oneMore(ctx, session.data, text);
     if (other) return other;
     // "Make it private" after a budget is about that budget.
     if (session.data.kind === 'budget' && !ctx.replyTo && parseCorrection(text, ctx)?.patch?.isPrivate) {

@@ -301,23 +301,30 @@ function askWhere(ctx, place, said) {
   ]);
 }
 
+// "The bank", "my FNB savings account": theirs, also when they do not keep it here. "Sam's account" and "the school account" are not.
+const OWN_ACCOUNT = /^(?:(?:my|our|the)\s+)?(?:(?:fnb|absa|capitec|nedbank|tyme\s?bank|investec|(?:standard|african|discovery)\s+bank|bank\s+zero|bank|savings?|cheque|current|investments?|(?:fixed|notice|call)\s+deposit|tax[\s-]free|tfsa|emergency\s+(?:fund|savings))\s*)+(?:account|acc)?$/i;
+// "Deposited 500", "banked 500 cash at the atm": what was in their wallet.
+const ONLY_CASH = /^(?:\s*\b(?:the|some|my|in|of|cash|money|notes|at|atm|bank|branch|just)\b)*\s*$/i;
+
 /**
  * "500 to savings", "500 from savings to fnb". False when that is not about accounts: "moved 500 to gifts".
- * @param {{ isDeposit?: boolean, onlyKept?: boolean, asks?: boolean }} [options] - asks: the words say that money moved
- *   between accounts, so a place that is not known is asked about
+ * @param {{ deposit?: string, onlyOwn?: boolean, asks?: boolean }} [options] - deposit: the word that says so, "deposited".
+ *   onlyOwn: only to an account of theirs. asks: the words say that money moved between accounts, so a place that is not known is asked about
  */
-export async function moved(ctx, text, { isDeposit = false, onlyKept = false, asks = false } = {}) {
+export async function moved(ctx, text, { deposit, onlyOwn = false, asks = false } = {}) {
   const { date, rest } = extractDate(text, ctx.today);
   const said = readAmount(rest);
   if (!said?.amount) return false;
   const [source, target] = [take(said.rest, 'from|out of').said, take(said.rest, 'to|into|in|onto|towards').said];
+  if (deposit && /(?:^|\s)for\s+\S/i.test(said.rest)) return false; // "deposit 5000 for the hall" was paid
   const accounts = await listAccounts(ctx.user);
-  const cash = isDeposit && !source ? accounts.find(a => a.kind === 'cash') : null;
+  const fromCash = deposit && !source && (target || ONLY_CASH.test(said.rest));
+  const cash = fromCash ? accounts.find(a => a.kind === 'cash') || (!target && /ed$/i.test(deposit) && { kind: 'cash', name: 'Cash' }) : null;
   if (!source && !target && !cash) return false;
   const [from, to] = [source ? meant(accounts, source) : cash, target && meant(accounts, target)];
   const unknown = source && !from ? source : target && !to ? target : null;
   if (unknown) return asks && tidy(unknown) && !readPlace(unknown, ctx.custom) ? askWhere(ctx, unknown, said) : false;
-  if (onlyKept && !to.id) return false;
+  if (onlyOwn && !to.id && !OWN_ACCOUNT.test(clean(target))) return false;
   return record(ctx, accounts, { ...sum(said), date, from, to });
 }
 
@@ -484,7 +491,9 @@ export const ACCOUNT_COMMANDS = [
   [/^(?:remove|delete|close)\s+(?:the\s+|my\s+)?account\s+(.+)$/i, (ctx, m) => dropAccount(ctx, m[1])],
   [/^(?:remove|delete|close)\s+(?:the\s+|my\s+)?(.+?)\s+account$/i, (ctx, m) => dropAccount(ctx, m[1])],
 
-  [/^(?:i\s+)?(?:just\s+)?(?:moved?|transfer(?:red)?|shift(?:ed)?|sen[dt]|eft(?:'?e?d)?|(deposit(?:ed)?))\s+(.*\d.*)$/i, (ctx, m) => moved(ctx, m[2], { isDeposit: Boolean(m[1]), asks: /^(?:i\s+)?(?:just\s+)?(?:mov|shift)/i.test(m[0]) })],
+  [/^(?:i\s+)?(?:just\s+)?(?:moved?|transfer(?:red)?|shift(?:ed)?|sen[dt]|eft(?:'?e?d)?|(deposit(?:ed)?|banked))\s+(.*\d.*)$/i, (ctx, m) => moved(ctx, m[2], { deposit: m[1], asks: /^(?:i\s+)?(?:just\s+)?(?:mov|shift)/i.test(m[0]) })],
+  // "Paid 500 into my FNB account", "put 500 in the bank"
+  [/^(?:i\s+)?(?:just\s+)?(?:paid|put)\s+(\S*\d.*?\s(?:in|into|onto)\s+(?:my|our|the)\s+[^\d]+)$/i, (ctx, m) => moved(ctx, m[1], { onlyOwn: true })],
   [/^(?:i\s+)?(?:just\s+)?(?:withdrew|withdraw|drew|took\s+out|(?:cash\s+)?withdrawal(?:\s+of)?|atm)\s+(.*\d.*)$/i, (ctx, m) => withdrew(ctx, m[1])],
   [/^(\S*\d\S*(?:\s\d{3})*)\s+(?:cash\s+)?(?:withdrawal|withdrawn|from\s+(?:the\s+)?atm)(?:\s+(.+))?$/i, (ctx, m) => withdrew(ctx, `${m[1]} ${m[2] || ''}`)],
   [/^(?:i\s+)?(?:take|took)\s+(.*\d.*?\s+(?:out\s+)?(?:of|from)\s+.+)$/i, (ctx, m) => tookOut(ctx, m[1])],

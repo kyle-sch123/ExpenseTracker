@@ -119,13 +119,14 @@ const noteChange = id => () => inBackground(prisma.$executeRaw`UPDATE "Processed
 export async function sweep() {
   await noteAnswered();
   const ours = [...waiting, ...busy];
-  if (ours.length) await prisma.$executeRaw`UPDATE "ProcessedMessage" SET "seenAt" = now() WHERE "id" = ANY(${ours}::text[])`;
+  // One of ours can be answered at this very moment: its row has no "seenAt" any more, and stays that way.
+  if (ours.length) await prisma.$executeRaw`UPDATE "ProcessedMessage" SET "seenAt" = now() WHERE "id" = ANY(${ours}::text[]) AND "seenAt" IS NOT NULL`;
   if (isClosing) return;
   const left = await prisma.$queryRaw`
     UPDATE "ProcessedMessage" SET "seenAt" = now(), "tries" = "tries" + 1
     WHERE "id" IN (
       SELECT "id" FROM "ProcessedMessage"
-      WHERE "seenAt" < now() - ${LEFT_AFTER_S} * interval '1 second' AND "id" <> ALL(${ours}::text[])
+      WHERE "seenAt" < now() - ${LEFT_AFTER_S} * interval '1 second' AND "content" IS NOT NULL AND "id" <> ALL(${ours}::text[])
       ORDER BY "createdAt" LIMIT 20 FOR UPDATE SKIP LOCKED
     )
     RETURNING "content", "changedAt", "tries", "createdAt"`;

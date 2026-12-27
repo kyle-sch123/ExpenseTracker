@@ -121,7 +121,7 @@ test('the next expense is no answer to a question about the last one', async () 
   await talk(
     ['lunch 120'], ['not cash', 'How did you pay?'], ['petrol 500', '✅ *Petrol*: *R 500.00*'],
     ['it was not eating out', 'Which category for'], ['coffee 45', '✅ *Coffee*: *R 45.00*'],
-    ['change the payment', 'How did you pay?'], ['fnb card', '*Coffee*', 'fnb card'],
+    ['change the payment', 'How did you pay?'], ['fnb card', '*Coffee*', 'Today · Card', '📝 FNB card'],
     ['change the shop', 'What is the shop'], ['taxi 80', 'the new name, or a new expense?'], ['[➕ A new expense]', '✅ *Taxi*: *R 80.00*'],
     ['change the shop', 'What is the shop'], ['Studio 54', 'the new name'], ['[✏️ The new name]', '*Studio 54*: *R 80.00*'],
   );

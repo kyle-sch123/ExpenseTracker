@@ -187,7 +187,7 @@ test('which account it came from', () => {
   for (const [text, want] of Object.entries({
     'from savings': { accountId: 'b' }, 'that was from my fnb account': { accountId: 'a' }, 'paid with fnb': { accountId: 'a' }, 'it was 300 from fnb': { accountId: 'a', total: 300 },
   })) assert.deepEqual(patchOf(text, { accounts }), want, text);
-  assert.deepEqual(patchOf('from savings'), { merchant: 'Savings', isPlace: true });
+  assert.deepEqual(patchOf('from savings'), { accountId: null, unkept: 'savings', addNote: 'from savings' }, 'also when they do not keep it here');
   assert.equal(read('paid savings', { accounts }), null, 'that is where it went');
 });
 

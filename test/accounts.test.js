@@ -126,6 +126,20 @@ test('moving money is not spending', async () => {
   }
 });
 
+test('chat: a deposit for something is paid, and money that goes to an account of theirs only moves', async () => {
+  const talk = (...lines) => app.talk(user, lines);
+  await talk(
+    ['balance 12000'], ['balance cash 800', '*Cash*: R 800.00'],
+    ['deposit 5000 for the hall', '✅ *Deposit for the Hall*: *R 5,000.00*', '*Bank account*: R 7,000.00'], ['deposit 100 hall', '✅'],
+    ['deposited 300', '*R 300.00* from Cash to Bank account', '*Cash*: R 500.00', '*Bank account*: R 7,200.00'], ['banked 100 cash', '*R 100.00* from Cash to Bank account'],
+    ['put 50 in the bank', '*R 50.00*', 'to Bank account'], ['paid 400 into my savings account', '*R 400.00* from Bank account to Savings', 'Moving money is not spending it'],
+  );
+  const bought = await app.prisma.receipt.findMany({ orderBy: { createdAt: 'asc' } });
+  assert.deepEqual(bought.map(e => e.total), [5000, 100], 'only the deposits for the hall are spent');
+  // Somebody else's account, and what they owe at a shop, are no accounts of theirs.
+  await talk(['paid 507 into the school account', '✅', '*R 507.00*'], ['paid 508 into my truworths account', 'Truworths', '*R 508.00*'], ['paid my edgars account 250', 'Edgars', '*R 250.00*']);
+});
+
 test('accounts are checked, and deleting one leaves its entries', async () => {
   const bank = await account({ name: 'Bank', balance: 1000 });
   const other = await account({ name: 'Second bank', balance: 10 });

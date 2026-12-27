@@ -3,7 +3,7 @@
 
 import { parseNumber, round2 } from '../utils/money.js';
 
-const MARK = '(?:(?:r|us\\$|n\\$|[$€£])\\s?)?';
+const MARK = '(?:(?:(?<!\\p{L})r|us\\$|n\\$|[$€£])\\s?)?'; // and not the end of "dinner 85"
 const N = `${MARK}\\d+(?:[.,]\\d+)*(?:\\s\\d{3}(?!\\d))*k?(?:\\s(?:rands?|bucks))?`;
 const END = '(?![\\p{L}\\d])';
 export const valueOf = said => parseNumber(String(said).replace(/^\D+|\s?(?:rands?|bucks)$|[.,]+$/giu, ''), { dotThousands: true }) || 0;

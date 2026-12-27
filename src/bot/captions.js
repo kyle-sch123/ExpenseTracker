@@ -34,10 +34,10 @@ function readOne(text, context) {
   const read = parseCorrection(others && !EVERYONE.test(others) ? `split with ${others}` : text.replace(PAID, ''), { ...context, replying: true });
   if (ASKS.has(read?.action)) return { ask: read };
   if (read?.action !== 'patch') return null;
-  const { total, currency, addTags, thing, isPlace, refund, ...fields } = read.patch;
+  const { total, currency, addTags, addNote, unkept, thing, isPlace, refund, ...fields } = read.patch;
   if (/^\d$/.test(text)) return null; // the second photo, and not R 2
   return {
-    fields: { ...fields, ...(currency && !total && { currency }) }, thing, isRefund: refund,
+    fields: { ...fields, ...(addNote && { note: addNote }), ...(currency && !total && { currency }) }, thing, isRefund: refund,
     ...(total && { price: { amount: total, currency, isSure: SAYS_PRICE.test(text) } }),
   };
 }

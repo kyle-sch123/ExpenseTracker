@@ -222,12 +222,13 @@ function readInput(user, input, today) {
  * them or none. "Undo" takes them back together.
  *
  * @param {Object} user
- * @param {{ input: Object, bill?: Object, due?: string, isPart?: boolean }[]} wanted
+ * @param {{ input: Object, bill?: Object, due?: string, isPart?: boolean, isAnother?: boolean }[]} wanted
  *   input  - amount, currency, merchant, category, date, ... Only `amount` is required.
  *            `isUnread` keeps a slip whose amount could not be read, to be filled in later.
  *   bill   - the bill it pays; otherwise one is looked for by name
  *   due    - the due date they saw on that bill, so nobody pays it twice
  *   isPart - whether it is only a part of that bill, when that was said
+ *   isAnother - it was said that this is one more: "another coffee 45", "the other half of the rent"
  * @param {Object} options
  * @param {string}  options.source
  * @param {string}  [options.batchId]
@@ -273,7 +274,7 @@ export const createEntries = inTurn(async (user, wanted, {
 
     const reviewReasons = [...(input.reviewReasons || [])];
     if (currency !== user.currency && !fxRate) reviewReasons.push('no-rate');
-    const duplicate = pickDuplicate(similar[i] || [null, [...sentTwice(drafts[i]), ...atHome(drafts[i])]], { merchant, category, ymd });
+    const duplicate = pickDuplicate(similar[i] || [null, draft.isAnother ? [] : [...sentTwice(drafts[i]), ...atHome(drafts[i])]], { merchant, category, ymd });
     duplicate?.entry.take?.();
     if (duplicate) reviewReasons.push('duplicate');
 

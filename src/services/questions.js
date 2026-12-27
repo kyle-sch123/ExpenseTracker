@@ -7,7 +7,7 @@ import { addDays, extractPeriod, formatDay, fromYmd, isYmd, monthRange, relative
 import { oneLine } from '../utils/text.js';
 import { categoryEmoji, categoryLabel, isIncomeCategory, matchCategory } from '../config/categories.js';
 import { findMerchant, normalizeMerchant } from '../config/merchants.js';
-import { looksLikeQuestion, paymentMethod } from '../bot/quickAdd.js';
+import { bankOf, looksLikeQuestion, paymentMethod, takeSource } from '../bot/quickAdd.js';
 import { byCategory, byMerchant, costOf, loadEntries, monthlyTrend, previousPeriod, purchases, spentOn, totals } from './analytics.js';
 
 const FILLER = /\b(?:how much|how many|how often|what|whats|what's|did|do|does|have|has|had|i|we|me|my|myself|our|us|spend|spent|spending|cost|costs|paid|pay|the|a|an|on|at|for|in|to|of|was|is|are|total|altogether|money|go|went|gone|show|all|list|times|time|so far|please|buy|bought|expenses?|purchases?|transactions?|slips?|receipts?|average|on average|per|usually|biggest|largest|highest|most|expensive|top|this|get|got|many|much|been|by|with|using|day|daily|each)\b/gi;
@@ -26,6 +26,7 @@ const LAST_TIME = new RegExp(`^(?:${[
   'when\\s+was\\s+(?:the|my|our)\\s+last(?:\\s+time\\s+(?:that\\s+)?(?:i|we))?',
   'how\\s+long\\s+(?:ago\\s+)?(?:(?:is|has)\\s+it\\s+(?:been\\s+)?)?(?:since|did|was)\\s+(?:(?:i|we)(?:\\s+last)?|(?:the|my|our)\\s+last(?:\\s+time\\s+(?:that\\s+)?(?:i|we))?)',
 ].join('|')})\\s+(?:(?:buy|bought|pay|paid|go|went|get|got|eat|ate|had|have|fill(?:ed)?(?:\\s+up)?|put\\s+in|visit(?:ed)?|see|saw|use|used|order(?:ed)?)\\s+)?`);
+const WHAT_WAS_PAID = /^(?:what|which)(?:\s+(?:things?|stuff|expenses?|purchases?|bills?|all))?\s+(?:did|have)\s+(?:i|we)\s+(?:pay|paid|spend|spent)\b/;
 const always = today => ({ start: fromYmd('2000-01-01'), end: fromYmd(addDays(today, 1)), label: 'all time', kind: 'all' });
 
 // In a household: "I" and "my" ask about the person, "we" and "our" about everybody.
@@ -47,9 +48,13 @@ export function findCategories(text, custom = []) {
  * Returns null when the sentence has words left over that we do not understand:
  * guessing that they are a shop gives "nothing found" for a question Gemini can read.
  */
-export function parseQuestion(text, { today, custom = [] }) {
+export function parseQuestion(text, { today, custom = [], accounts = [] }) {
   let input = String(text).slice(0, 300).toLowerCase().replace(/[’`]/g, "'").replace(/[?!.]+\s*$/g, '').trim();
   for (const [said, meant] of SAID_AS) input = input.replace(said, meant);
+  // "What did I pay from FNB?", "how much with my Absa card": also when they keep no account called that.
+  const { rest: unpaid, accountId, from } = takeSource(` ${input} `, accounts);
+  const account = accounts.find(a => a.id === accountId);
+  if (account || from) input = (WHAT_WAS_PAID.test(input) ? unpaid.trim().replace(WHAT_WAS_PAID, 'what did i buy') : unpaid.trim());
   const [isList, isLast] = [WHICH_ONES.test(input), LAST_TIME.test(input)];
   if (isLast) input = input.replace(LAST_TIME, 'i ');
   if (isList) input = input.replace(WHICH_ONES, words => words.match(/\b(?:i|we)\b/)[0]);
@@ -74,6 +79,8 @@ export function parseQuestion(text, { today, custom = [] }) {
   const query = { metric, ...(period || (tag || isLast ? always(today) : defaultPeriod(today))) };
   delete query.rest;
   if (tag) query.tag = tag[1];
+  if (account) query.account = { id: account.id, name: account.name, bank: bankOf(account.name) };
+  else if (from) query.search = from.replace(/\s(?:(?:debit|cheque|credit|savings|current)\s)?(?:card|account|app)$/, '');
   const view = WHO.find(([, words]) => words.test(input))?.[0];
   if (view) query.view = view;
   if (BUSINESS.test(input)) { query.business = true; input = input.replace(BUSINESS, ' '); }
@@ -137,7 +144,7 @@ export async function answerQuestion(user, query, { today, custom = [] }) {
   const { word } = query;
   const filters = {
     start, end, view, category: word ? undefined : query.category, merchant: query.merchant,
-    search: query.search, paymentMethod: query.paymentMethod, business: query.business, tag: query.tag,
+    search: query.search, paymentMethod: query.paymentMethod, business: query.business, tag: query.tag, account: query.account?.id, bank: query.account?.bank,
   };
   const group = [query.category || []].flat().map(c => `${categoryEmoji(c, custom)} ${categoryLabel(c)}`).join(' and ');
   const subject = [
@@ -147,6 +154,7 @@ export async function answerQuestion(user, query, { today, custom = [] }) {
     word && `with “${word}” in the name or on the slip`,
     query.search && `matching “${query.search}”`,
     query.paymentMethod && `paid by ${query.paymentMethod}`,
+    query.account && `from ${query.account.name}`,
     query.business && 'for business',
   ].filter(Boolean).join(' ');
   // In a household it says whose numbers these are, when the question did.

@@ -101,6 +101,10 @@ const isLabel = (before, value) => LABEL_BEFORE.test(before) || (value < 100 && 
 
 // "dad ewallet me 300": the way it was sent is used as the word for sending it.
 const GAVE = '(?:sent|gave|paid|e-?wallet(?:ed)?|transferred|refunded|eft(?:\'?d|ed)?|payshap(?:ped)?|cash\\s?sen[dt]|deposited)';
+// "Interest 34 from Capitec", "38 interest on my savings" is what they got. On a loan or a card it is what they paid.
+const INTEREST_IN = /\binterest\b.*\s(?:from|on|in|of)\s+(?:(?:my|the|our)\s+)?(?:fnb|absa|capitec|nedbank|tyme\s?bank|investec|(?:standard|african|discovery)\s+bank|bank\s+zero|(?:bank|cheque|current|savings?)\s+account|savings?|investments?|(?:fixed|notice|call)\s+(?:deposit|account)|tax[\s-]free|emergency\s+fund)\b/i;
+const ON_SAVINGS = /\b(?:on|in|of)\s+(?=(?:(?:my|the|our)\s+)?(?:savings?|investments?|emergency\s+fund)\b)/i;
+const INTEREST_OUT = /\b(?:loans?|cards?|overdraft|debts?|bond|mortgage|charged|paid|pay(?:ing)?|owed?|arrears|late)\b/i;
 const INCOME_CUES = new RegExp(`^\\s*\\+|\\b(?:salary|salaris|got paid|been paid|was paid|get paid|received|receive|income|earned|earn|payslip|wages|bonus|13th cheque|commission|dividends?|cashback|sold|payout|paid out|winnings|won|tips|pay ?day(?!\\s+loan))\\b|\\b${GAVE}\\s+(?:me|us)\\b|\\bgot\\s+(?:my|the|our)\\s+[\\p{L}\\s]{2,30}\\s+back\\b|\\bback from\\b|\\bfrom\\s+(?:a\\s+|my\\s+|the\\s+)?(?:customer|client)s?\\b|\\b(?:tenant|lodger|boarder)s?\\b|\\bgot\\s+(?:my|our|the)\\s+(?:\\p{L}+\\s+){0,3}(?:money|payout|pay|wages|share)\\b|\\bdeposit\\s+back\\b`, 'iu');
 // "Income tax 3200", "salary advance fee 150", "tax on my bonus 1200": to be paid, and not "salary after tax 22000".
 const PAID_ON_INCOME = /\b(?:income|salary|wages?|bonus|commission|pay\s?slip|dividends?)\s+(?:(?!(?:after|before|less|minus|net|with|without|excluding|including)\s)\p{L}+\s+){0,2}(?:tax(?:es)?|fees?|charges?|insurance|cover|protect(?:ion|or)|premiums?|deductions?|levy|printing)\b|\b(?:tax|fees?|charges?|levy)\s+(?:on|for)\s+(?:(?:my|the|our)\s+)?(?:salary|income|wages?|bonus|commission|dividends?)\b/iu;
@@ -717,7 +721,8 @@ export function paymentMethod(word) {
   return PAYMENT_WORDS.find(([, ...words]) => words.includes(key))?.[0] || null;
 }
 
-const BANK_NAME = /^(?:fnb|absa|capitec|nedbank|tyme\w*|investec|discovery|standard bank|african bank|bidvest|revolut|wise|paypal|shyft)\b/;
+const BANK_NAME = /^(?:fnb|absa|capitec|nedbank|tyme\w*|investec|discovery|standard bank|african bank|bank zero|bidvest|revolut|wise|paypal|shyft)\b/;
+export const bankOf = name => normalizeMerchant(name).match(BANK_NAME)?.[0];
 
 /**
  * One of their own accounts, by its name: "groceries 500 from savings", "coffee 45 with my capitec card", "airtime 50 fnb".
@@ -726,14 +731,14 @@ const BANK_NAME = /^(?:fnb|absa|capitec|nedbank|tyme\w*|investec|discovery|stand
  */
 const BOUGHT_THERE = /(?<!\p{L})(?!(?:i|we|have|just|also|re-?paid|paid|pay|payment|instal+ments?|minimum|monthly|this|month|for|on|to|towards|off|of|my|the|r|rands?|zar|today|yesterday)(?!\p{L}))\p{L}/iu;
 export function takeAccount(text, accounts = []) {
-  const bank = a => normalizeMerchant(a.name).match(BANK_NAME)?.[0];
+  const bank = a => bankOf(a.name);
   const names = accounts
     .filter(a => !paymentMethod(a.name)) // "cash" and "credit card" are ways of paying, and lead to their account
     .flatMap(a => [normalizeMerchant(a.name).replace(/ (?:account|acc|card)$/, ''), accounts.filter(b => bank(b) === bank(a)).length === 1 && bank(a)]
-      .filter(Boolean).map(name => ({ name, accountId: a.id, isLoan: a.kind === 'loan' })))
+      .filter(Boolean).map(name => ({ name, accountId: a.id, kindOf: a.kind, isLoan: a.kind === 'loan' })))
     .sort((a, b) => b.name.length - a.name.length);
-  for (const { name, accountId, isLoan } of names) {
-    const words = name.split(' ').map(escapeRegex).join('[^a-z0-9]+');
+  for (const { name, accountId, kindOf, isLoan } of names) {
+    const words = `(?<!\\b${A_BANK}\\s+)${name.split(' ').map(escapeRegex).join('[^a-z0-9]+')}`; // "my Absa savings account" is not just any savings
     const kind = '(?:\\s+(?:account|acc|card))';
     // "Dress 450 from Truworths" says where it was bought, "airtime 50 from Capitec" how it was paid.
     const m = text.match(new RegExp(`\\s(?:paid\\s+)?(?:from|out\\s+of|with|by|via|using|into|in|to)\\s+(?:my\\s+|the\\s+)?${words}${kind}${isLoan ? '' : '?'}(?=[\\s,.!]|$)`, 'i'))
@@ -743,10 +748,68 @@ export function takeAccount(text, accounts = []) {
     // "Shoes 450 on my Truworths account" was bought there, and "paid 350 on my Truworths account" goes off what they owe.
     if (m && !(isLoan && !BOUGHT_THERE.test(rest))) {
       const shop = isLoan && shopOfAccount(`${name} account`);
-      return { accountId, ...(shop && { paymentMethod: 'Store account' }), rest: shop && findMerchant(rest, { isName: true })?.name !== shop ? `${text.slice(0, m.index)} at ${shop}${text.slice(m.index + m[0].length)}` : rest };
+      const how = shop ? 'Store account' : !isLoan && /\scard$/i.test(m[0]) && (kindOf === 'card' ? 'Credit card' : 'Card');
+      return { accountId, ...(how && { paymentMethod: how }), rest: shop && findMerchant(rest, { isName: true })?.name !== shop ? `${text.slice(0, m.index)} at ${shop}${text.slice(m.index + m[0].length)}` : rest };
     }
   }
   return { rest: text };
+}
+
+const A_BANK = '(fnb|absa|capitec|nedbank|tyme\\s?bank|investec|(?:standard|african|discovery)\\s+bank|bank\\s+zero)(?:\\s+bank)?';
+const IS_A_BANK = new RegExp(`^${A_BANK}$`, 'i');
+export const isBankName = name => IS_A_BANK.test(String(name).trim());
+const OF_KIND = '(?:(debit|cheque|credit|savings|current)\\s+)?(card|account|acc|app)(?:\\s+ending(?:\\s+(?:in|with|on))?\\s+[x*.]*\\d{3,4})?';
+const OURS = '(?:(?:my|the|our)\\s+)?';
+const WITH_BANK = [
+  { said: `\\s(?:into|in|to|onto|on)\\s+${OURS}${A_BANK}(?:\\s+${OF_KIND})?`, isIn: true }, // "salary 25000 into my fnb account"
+  { said: `\\s(?:paid\\s+)?(?:from|out\\s+of|with|by|via|using)\\s+${OURS}${A_BANK}(?:\\s+${OF_KIND})?` }, // "coffee 45 from fnb"
+  { said: `\\s(?:(?:on|off)\\s+)?${OURS}${A_BANK}\\s+${OF_KIND}`, needsThing: true }, // "petrol 600 absa card"
+  { said: `(?<=\\d)\\s+(?:(?:on|off)\\s+)?${A_BANK}()()(?=\\s*$)`, needsThing: true }, // "coffee 45 capitec"
+].map(({ said, ...how }) => ({ pattern: new RegExp(`${said}(?!\\s+pay\\b)(?=[\\s,.!]|$)`, 'i'), ...how })); // Capitec Pay is a way of paying
+const GETS_IT = /\b(?:got|received?|salar(?:y|is)|wages?|income|bonus|commission|pension|grant|refund\w*|interest|dividends?|cash\s?back|sold|(?:paid|gave|sent)\s+(?:me|us)|(?:client|customer|tenant)s?)\b/i;
+const IS_SOURCE = new RegExp(`^(?:(?:from|into) savings|${A_BANK}(?:\\s+${OF_KIND})?)$`, 'i');
+/** A note without what it was paid with: "FNB card", "from savings". */
+export const withoutSource = note => (note || '').split(', ').filter(part => !IS_SOURCE.test(part)).join(', ');
+// Then the bank is who gave it, or what it was for: "got 500 from capitec", "bank charges 85 from fnb".
+const FROM_THE_BANK = /\b(?:(?:gave|sent|paid)\s+(?:me|us|back)|received?|refund\w*|revers(?:ed|al)|interest|cash\s?back|e-?bucks|rewards?|bonus|prize|dividends?|salar(?:y|is)|wages?|income)\b/i;
+const ABOUT_THE_CARD = /\b(?:new|lost|stolen|replac\w+|blocked|cancell?ed|expired)\b.*\bcard\b|\bcard\b.*\b(?:lost|stolen|missing|gone|blocked|expired?s?|declined)\b/i;
+const FOR_THE_BANK = /\b(?:loans?|overdraft|borrow(?:ed)?|ow(?:e|es|ed|ing)|bond|mortgage|insurance|policy|cover|funeral|invest\w*|shares|fraud|(?:bank|card|account|admin|service|atm|transaction|late|monthly)\s+(?:fees?|charges?)|card\s+(?:replacement|delivery)|(?:new|lost|stolen|replacement)\s+(?:\S+\s+)?card)\b|^\W*(?:fees?|charges?)\b/i;
+
+/**
+ * The bank they paid with, when they keep no account here by its name: "coffee 45 from fnb", "petrol 600 with my absa card".
+ * @returns {null | { accountId?: string|null, paymentMethod?: string, unkept?: string, from?: string, rest: string }} as takeSource() gives it
+ */
+function takeBank(text, accounts) {
+  for (const { pattern, isIn, needsThing } of WITH_BANK) {
+    const m = text.match(pattern);
+    if (!m || (isIn && !GETS_IT.test(text))) continue;
+    const [said, name, kind = '', what = ''] = m.map(words => words?.toLowerCase());
+    const before = text.slice(0, m.index);
+    const rest = `${before} ${text.slice(m.index + said.length)}`;
+    if (!isIn) {
+      const isTheirs = what && /\s(?:my|our)\s/.test(said);
+      // "Got petrol 600 from my FNB account" was bought, and "got 500" from there was not.
+      const isBought = !(needsThing || /^\s*(?:paid\s+)?(?:from|out)\b/.test(said)) || BOUGHT_THERE.test(rest.replace(/\b(?:got|gets?|received?)\b/gi, ' '));
+      if (!isBought || FROM_THE_BANK.test(rest) || (!isTheirs && FOR_THE_BANK.test(rest)) || /\b(?:in|to|into|onto)$/i.test(before.trimEnd())) return null;
+    }
+    if (ABOUT_THE_CARD.test(text)) return null;
+
+    const [isCredit, isSaved] = [kind === 'credit' && what === 'card', kind === 'savings' && what !== 'card'];
+    const how = { ...(what === 'card' && { paymentMethod: isCredit ? 'Credit card' : 'Card' }), rest };
+    const ofKind = accounts.filter(a => a.kind === (isCredit ? 'card' : isSaved ? 'savings' : 'bank'));
+    const bank = name === 'fnb' ? 'FNB' : titleCase(name);
+    const from = [bank, kind, what.replace(/^acc$/, 'account')].filter(Boolean).join(' ');
+    const theirs = accounts.filter(a => bankOf(a.name) === bankOf(name)); // more than one, or its name alone would do
+    const [one, another] = theirs.filter(a => ofKind.includes(a));
+    if (theirs.length) return { ...how, ...(one && !another ? { accountId: one.id } : { from }) };
+    if (!accounts.length) return { ...how, from };
+    if (isCredit) return { ...how, from, ...(!ofKind.length && { unkept: 'credit card' }) };
+    // "Bank account" can be any bank, and "Capitec" is not FNB.
+    const [general, ...others] = isSaved ? ofKind : ofKind.filter(a => !bankOf(a.name));
+    if (!general) return { ...how, from, accountId: null, unkept: isSaved ? 'savings' : bank };
+    return { ...how, from, ...(!others.length && { accountId: general.id }) };
+  }
+  return null;
 }
 
 // ── Hidden from the household ────────────────────────────────────────────────
@@ -943,25 +1006,33 @@ function claimAtEnd(text) {
 // What people pay from without keeping it here as an account: [savings, credit card, cash].
 const FROM_ELSEWHERE = /\s(?:paid\s+)?(?:(?:from|out\s+of|uit)\s+(?:my\s+|the\s+|our\s+)?(?:(savings?(?:\s+account)?|spaar(?:geld|rekening)|investments?|emergency\s+fund)|(credit\s?card|kredietkaart)|(cash|kontant))|(?:with|using)\s+(?:my\s+|the\s+|our\s+)?(savings?))(?=[\s,.!]|$)/i;
 
+// "Salary 25000 into my savings", and no money that they move there themselves.
+const INTO_SAVINGS = new RegExp(`\\s(?:into|in|to|onto|on)\\s+${OURS}(?:savings?(?:\\s+account)?|spaar(?:geld|rekening)|investments?|emergency\\s+fund)(?=[\\s,.!]|$)`, 'i');
+const PUTS_IT = /\b(?:put|moved?|transfer\w*|save[ds]?|saving|add(?:ed)?|deposit\w*)\b/i;
+
 /**
- * Where the money for an expense came from: one of their accounts, or savings, a credit card or cash that they do not keep here.
- * @returns {{ accountId?: string|null, paymentMethod?: string, unkept?: string, rest: string }}
- *   `accountId` null: not out of any account; `unkept`: what they could start to follow
+ * Where the money for an expense came from, or where it went when they got it: one of their accounts, or a bank, savings,
+ * a credit card or cash that they do not keep here.
+ * @returns {{ accountId?: string|null, paymentMethod?: string, unkept?: string, from?: string, rest: string }}
+ *   `accountId` null: not out of any account; `unkept`: what they could start to follow; `from`: what they called it, when it is not kept
  */
 export function takeSource(text, accounts = []) {
   const kept = takeAccount(text, accounts);
+  const bank = kept.accountId ? null : takeBank(text, accounts);
+  if (bank) return bank;
   // "Shoes 450 on my Truworths account" is as good as "on account at Truworths".
   const store = kept.accountId ? null : onStoreAccount(text);
   if (store && BOUGHT_THERE.test(`${store.before} ${store.after}`)) {
     return { paymentMethod: 'Store account', rest: `${store.before}${store.shop ? ` at ${store.shop}` : ''}${store.after}` };
   }
-  const m = kept.accountId ? null : text.match(FROM_ELSEWHERE);
+  const isIn = !kept.accountId && GETS_IT.test(text) && !PUTS_IT.test(text) && text.match(INTO_SAVINGS);
+  const m = isIn || (kept.accountId ? null : text.match(FROM_ELSEWHERE));
   if (!m) return kept;
   const rest = `${text.slice(0, m.index)} ${text.slice(m.index + m[0].length)}`;
   const ofKind = kind => accounts.filter(a => a.kind === kind);
-  if (m[1] || m[4]) {
+  if (isIn || m[1] || m[4]) {
     const savings = ofKind('savings');
-    return savings.length === 1 ? { accountId: savings[0].id, rest } : { accountId: null, ...(!savings.length && { unkept: 'savings' }), rest };
+    return savings.length === 1 ? { accountId: savings[0].id, rest } : { accountId: null, ...(!savings.length && { unkept: 'savings', from: isIn ? 'into savings' : 'from savings' }), rest };
   }
   const [kind, paymentMethod, unkept] = m[2] ? ['card', 'Credit card', 'credit card'] : ['cash', 'Cash', 'cash'];
   return { paymentMethod, ...(!ofKind(kind).length && { unkept }), rest };
@@ -1016,6 +1087,10 @@ function takePlan(text, today, toPay) {
   };
 }
 
+// "Another coffee 45", "coffee 45 again", "also coffee 45": one more of the same, and no part of what it is called.
+const ONE_MORE = /^\s*(?:(?:and|plus)\s+)?(?:also|(?:yet\s+)?another(?:\s+one(?=\s+(?:r\s?)?\d))?|one\s+more|nog\s+'?n)\s+(?!(?:one|time|day|week|month|year)s?\b)/i;
+const THE_SAME_AGAIN = /\s+(?:again|too|as\s+well)[\s.!]*$/i;
+
 function parseSegment(input, context) {
   const { today, custom, accounts, asBill, once, toPay } = context;
   const { isPrivate, rest: segment } = takePrivate(input);
@@ -1026,7 +1101,11 @@ function parseSegment(input, context) {
     entry.tags.push(tag.toLowerCase());
     return lead;
   });
-  text = text.replace(/^\s*(?:another|(?:an?\s+)?(?:extra|further))\s+(?=(?:r\s?)?\d)/i, ' '); // "another 500 for petrol"
+  if (ONE_MORE.test(text) || THE_SAME_AGAIN.test(text)) {
+    const plain = text.replace(ONE_MORE, ' ').replace(THE_SAME_AGAIN, ' ');
+    if (extractAmount(plain)) { entry.isAnother = true; text = plain; }
+  }
+  text = text.replace(/^\s*(?:an?\s+)?(?:extra|further)\s+(?=(?:r\s?)?\d)/i, ' '); // "an extra 500 for petrol"
   const numbers = [];
   text = text.replace(ASIDE, (_, note) => { numbers.push(show(note)); return ' '; });
   text = text.replace(/\b(?:note|notes)\s*:\s*(.+)$/i, (_, note) => { entry.note = note.trim(); return ''; });
@@ -1091,14 +1170,15 @@ function parseSegment(input, context) {
     text = claim.rest;
   }
 
+  const isInterest = INTEREST_IN.test(text) && !INTEREST_OUT.test(text);
+  if (isInterest) text = text.replace(ON_SAVINGS, 'into ');
   let paidFrom = null;
-  if (!entry.recurring) {
-    const { rest, paymentMethod, ...source } = takeSource(text, accounts);
-    if (rest !== text && extractAmount(rest)) {
-      Object.assign(entry, source);
-      paidFrom = paymentMethod;
-      text = rest;
-    }
+  const { rest: unpaid, paymentMethod, from, ...source } = entry.recurring ? takeBank(text, accounts) || { rest: text } : takeSource(text, accounts);
+  if (unpaid !== text && extractAmount(unpaid)) {
+    if (!entry.recurring) Object.assign(entry, source); // a bill says no more than how
+    if (from) numbers.push(from);
+    paidFrom = paymentMethod;
+    text = unpaid;
   }
 
   const wordsLeft = squeeze(text).split(' ').length;
@@ -1138,7 +1218,7 @@ function parseSegment(input, context) {
     && ONLY_MONEY.test(cleanName(tidy.replace(place[0], ' ')));
   const getsMoney = Boolean(entry.recurring) && GETS_MONEY.test(said) && (/\b(?:from|money|allowance|maintenance)\b/i.test(tidy) || !IS_BOUGHT.has(matchCategory(cleanName(tidy), custom)));
   if (refund) entry.amount = -entry.amount;
-  else if (getsMoney || someone || taxBack || money.sign === '+' || (INCOME_CUES.test(rest) && !WAGES_PAID.test(rest) && !PAID_ON_INCOME.test(rest)) || GOT_MONEY.test(said) || fromSomeone || PAID_TO_THEM.test(tidy) || (SALES.test(tidy) && !findMerchant(tidy))) entry.type = 'income';
+  else if (getsMoney || someone || taxBack || money.sign === '+' || isInterest || (INCOME_CUES.test(rest) && !WAGES_PAID.test(rest) && !PAID_ON_INCOME.test(rest)) || GOT_MONEY.test(said) || fromSomeone || PAID_TO_THEM.test(tidy) || (SALES.test(tidy) && !findMerchant(tidy))) entry.type = 'income';
   if (money.sign === '-' && entry.amount > 0) Object.assign(entry, { type: 'expense', isMinus: true });
 
   // "lunch at Nando's" → merchant after at/from, the rest describes it.
@@ -1558,6 +1638,7 @@ const HEADING_WINS = /\b(?:gifts?|presents?|geskenke|donations?|school|skool|edu
 const NOT_FROM_A_SHELF = new Set(['gas', 'transport', 'utilities', 'airtime', 'entertainment', 'travel', 'insurance', 'subscriptions', 'fees', 'education', 'savings']);
 const isMeal = name => /breakfast|brunch|lunch|dinner|supper|take-?(?:aways?|out)|ontbyt|ete$/i.test(name);
 
+const ONLY_A_BANK = new RegExp(`^(?:from\\s+)?${OURS}${A_BANK}(?:\\s+${OF_KIND})?$`, 'i'); // "FNB:", "from my absa card"
 /**
  * What a line without an amount says about everything below it: "checkers yesterday", "cash", "expenses for the weekend".
  * @returns {null | { name: string, date: string|null, source: Object, currency: string|null, tags: string[], isBusiness: boolean, isPrivate: boolean }}
@@ -1569,10 +1650,11 @@ function readHeading(line, { today, custom, accounts }) {
   const { isPrivate, rest: open } = takePrivate(untagged.replace(/[()[\]*_~]/g, ' ').replace(/[\s:,.–—-]+$/, ''));
   if (NOT_SPENT_YET.test(open)) return null;
   const { date, rest: undated } = extractDate(open, today);
-  const { rest: unpaid, unkept, ...source } = takeSource(` ${undated} `, accounts);
-  const plain = squeeze(unpaid);
+  const isBank = ONLY_A_BANK.test(undated.trim());
+  const { rest: unpaid, unkept, from = '', ...source } = takeSource(isBank ? ` x from ${undated.trim().replace(/^from\s+/i, '')} ` : ` ${undated} `, accounts);
+  const plain = isBank ? from : squeeze(unpaid);
   // "Cash" by itself is a way of paying too, so there is a word in front of it to look at.
-  const paid = [plain, `x ${plain}`].map(words => (source.accountId || source.paymentMethod ? {} : extractPayment(words))).find(p => p.method);
+  const paid = [plain, `x ${plain}`].map(words => (isBank || source.accountId || source.paymentMethod ? {} : extractPayment(words))).find(p => p.method);
   const unmarked = (paid?.rest ?? plain).replace(/^x(?=\s|$)/, '').trim();
   const words = cleanName(unmarked).split(' ').filter(Boolean);
   const isAround = word => word && (AROUND_A_HEADING.has(word.toLowerCase()) || FILLER.has(word.toLowerCase()));
@@ -1583,9 +1665,9 @@ function readHeading(line, { today, custom, accounts }) {
   const currency = CURRENCY_WORDS[said.toLowerCase()] || null; // "euros / coffee 5"
   const name = isWork || currency || (paid && said.toLowerCase().match(BANK_NAME)?.[0] === said.toLowerCase()) ? '' : said; // "fnb card"
   const isOwn = name && custom.some(c => c.name.replace(/-/g, ' ') === name.toLowerCase());
-  if (/\d/.test(name) || words.length > 5 || (!isOwn && NO_HEADING.test(name)) || isSentence(name)) return null;
+  if (/\d/.test(name) || words.length > 5 || (!isOwn && !isBank && NO_HEADING.test(name)) || isSentence(name)) return null;
   return {
-    name, purpose: unmarked.match(/^(?:(?:stuff|things|expenses?|spent)\s+)?(for\s.+)$/i)?.[1] || null, date, currency, tags,
+    name, isBank, purpose: (isBank && from) || unmarked.match(/^(?:(?:stuff|things|expenses?|spent)\s+)?(for\s.+)$/i)?.[1] || null, date, currency, tags,
     source: { ...source, ...(paid && { paymentMethod: paid.method }), ...(unkept && { unkept }) },
     isBusiness: isWork || tags.some(t => t === 'business' || t === 'work'), isPrivate: Boolean(isPrivate),
   };
@@ -1616,7 +1698,8 @@ function headingInFront(line, context) {
   if (!amounts.length || /\p{L}\s*:\s/u.test(m[2])) return null; // "petrol: 600, lunch: 85"
   const heading = readHeading(m[1], context) || (NOT_SPENT_YET.test(m[1]) ? { ...NOTHING, name: m[1], isOdd: true } : null);
   const isList = amounts.length > 1 && /^\p{L}/u.test(m[2]);
-  return heading && (isList || (!heading.name && line[m[1].length] !== ' ')) ? { heading, rest: m[2] } : null;
+  const isAlone = heading?.isBank ? !FOR_THE_BANK.test(m[2]) : !heading?.name; // "FNB: groceries 850", but not "Absa: fees 120"
+  return heading && (isList || (isAlone && line[m[1].length] !== ' ')) ? { heading, rest: m[2] } : null;
 }
 
 /**

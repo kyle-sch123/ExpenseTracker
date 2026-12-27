@@ -88,6 +88,21 @@ test('one that somebody works on is left alone', async () => {
   assert.deepEqual(await saved(), []);
 });
 
+test('one that is answered while we look for others stays answered', async () => {
+  await app.prisma.$executeRaw`ALTER TABLE "Session" RENAME TO "SessionGone"`; // keeps us busy with it
+  await post(JSON.stringify(envelope([text(user, 'wamid.now', 'coffee 45')])));
+  await app.prisma.$executeRaw`UPDATE "ProcessedMessage" SET "content" = NULL, "seenAt" = NULL`;
+  await inbox.sweep();
+  assert.equal((await kept())[0].seenAt, null);
+  await app.prisma.$executeRaw`ALTER TABLE "SessionGone" RENAME TO "Session"`;
+  await inbox.drain();
+  // Nor does a row without a message keep the others waiting.
+  await app.prisma.$executeRaw`UPDATE "ProcessedMessage" SET "seenAt" = now() - interval '2 minutes'`;
+  await leftBehind(text(user, 'wamid.other', 'petrol 700'));
+  await pickUp();
+  assert.deepEqual(await saved(), ['Coffee 45', 'Petrol 700']);
+});
+
 test('cut off after something was saved: they hear about it, and it is not saved twice', async () => {
   await leftBehind(text(user, 'wamid.half', 'coffee 45, lunch 120'), { changedAt: new Date() });
   await leftBehind(from(user, 'wamid.photo', { type: 'image', image: { id: 'x' } }), { changedAt: new Date() });

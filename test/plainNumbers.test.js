@@ -67,6 +67,14 @@ test('several days in one message: each has its own', () => {
   assert.deepEqual(dated('petrol 600 on 1 nov'), [['Petrol', 600, '2026-11-01']]);
 });
 
+test('the last letter of a word is no rand sign', () => {
+  // Without a comma or a word between them, "r 85" is not how "dinner 85" ends.
+  for (const [thing, sum] of [['dinner 85 each for 4', 340], ['beer 45 each x 3', 135], ['gardener 80 an hour 3 hours', 240], ['uber 45 each way', 90], ['supper 350 + 120', 470]]) {
+    assert.equal(parseQuickAdd(inPlainWords(thing), { today: TODAY, custom: [], accounts: [] })[0].amount, sum, thing);
+  }
+  assert.deepEqual(sumsIn('dinner r 350 + r 120').map(s => [s.value, s.mark.toLowerCase()]), [[470, 'r']]);
+});
+
 test('only what is meant to be added up is added up', () => {
   assert.deepEqual(sumsIn('groceries 350 + 120'), [{ said: '350 + 120', how: '350 + 120', value: 470, mark: '' }]);
   assert.deepEqual(sumsIn('groceries R470 (350 + 120)'), [{ said: 'R470 (350 + 120)', how: '350 + 120', value: 470, mark: 'R' }]);

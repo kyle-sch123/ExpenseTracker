@@ -6,7 +6,7 @@ import { isWhen } from './bills.js';
 import { markOf, valueOf } from './plainNumbers.js';
 
 // "3000, 500 deposit": a comma with a space behind it ends an amount.
-const SUM = '((?:(?:r|zar|us\\$|[$€£])\\s?)?(?:\\d{1,3}(?:\\s\\d{3}(?!\\d))+|\\d+(?:[.,]\\d+)*)k?(?![\\p{L}\\d%]))';
+const SUM = '((?:(?:(?<!\\p{L})(?:r|zar)|us\\$|[$€£])\\s?)?(?:\\d{1,3}(?:\\s\\d{3}(?!\\d))+|\\d+(?:[.,]\\d+)*)k?(?![\\p{L}\\d%]))';
 const rule = source => new RegExp(`^(?:${source})$`, 'iu');
 const LAY_BY = '(?:(?:on|as|for)\\s+)?(?:an?\\s+)?lay[\\s-]?(?:a?way|bye?|buy)';
 const ONLY_LAY_BY = rule(LAY_BY);
@@ -143,9 +143,12 @@ export function readPartPaid(text, today) {
 // ── A part of it from somewhere else ─────────────────────────────────────────
 
 const FROM_ELSEWHERE = new RegExp(`^(\\p{L}\\D*?\\d.*?)[\\s,]+(?:and\\s+|but\\s+)?(?:(?:i|we)\\s+(?:am\\s+|are\\s+)?)?(?:(?:by\\s+)?taking|took|using|used|with|of\\s+which)?\\s*${SUM}\\s+(?:(?:of\\s+(?:it|that)|is|was|came|comes|coming)\\s+)*(?:out\\s+)?(?:from|of)\\s+(?:(?:my|the|our)\\s+)?((?:\\p{L}+\\s+)?savings|emergency\\s+fund)(?:\\s+account)?(?:\\s+for\\s+(?:it|that))?[.!]*$`, 'iu');
+// Behind the price: where and when it was bought, and no other thing. "Groceries 850 and petrol 600 from savings" is two.
+const AROUND_PRICE = /^\s*(?:$|(?:at|from|for|by|on|in|with|via|yesterday|today|last|this|card|cash|eft)\b(?!.*(?:[,;&]|\band\b)))/i;
 /** "Microwave 1200, taking 200 from savings": { bought: "microwave 1200", sum: "200", from: "savings" } */
 export function readFromSavings(text) {
   const [, bought, sum, from] = text.match(FROM_ELSEWHERE) || [];
-  const price = bought && valueOf(bought.match(new RegExp(SUM, 'iu'))?.[0]);
-  return price && valueOf(sum) < price && !NO_THING.test(bought) ? { bought: bought.trim(), sum, from } : null;
+  const said = bought?.match(new RegExp(SUM, 'iu'));
+  const price = said && valueOf(said[0]);
+  return price && valueOf(sum) < price && AROUND_PRICE.test(bought.slice(said.index + said[0].length)) && !NO_THING.test(bought) ? { bought: bought.trim(), sum, from } : null;
 }

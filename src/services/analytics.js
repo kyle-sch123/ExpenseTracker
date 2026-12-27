@@ -14,7 +14,7 @@ import { visibleTo } from './expenses.js';
 import { getHousehold, memberName } from './household.js';
 import { plainName } from './debts.js';
 import { monthsLeft } from './goals.js';
-import { dueBetween, isBillFor, listRecurring, monthlyCost } from './recurring.js';
+import { dueBetween, isBillFor, isOnce, listRecurring, monthlyCost, shiftDue } from './recurring.js';
 import { ownAccounts } from './accounts.js';
 import { cardsToPay } from './reminders.js';
 import { budgetStatus } from './budgets.js';
@@ -56,7 +56,7 @@ const like = text => ({ contains: literal(text), mode: 'insensitive' });
 /** Filters shared by the dashboard, the exports and chat questions. */
 export function buildWhere(user, filters = {}) {
   const {
-    start, end, view, type, category, merchant, item, search, paymentMethod, tag, business, review, member, source, taxCategory, tax, slip, invoice, account, owedBy,
+    start, end, view, type, category, merchant, item, search, paymentMethod, tag, business, review, member, source, taxCategory, tax, slip, invoice, account, bank, owedBy,
   } = filters;
   const and = [visibleTo(user, view)];
   if (start || end) and.push({ date: { ...(start && { gte: start }), ...(end && { lt: end }) } });
@@ -68,7 +68,8 @@ export function buildWhere(user, filters = {}) {
   if (review) and.push({ needsReview: true, userId: user.id });
   if (member) and.push({ userId: member });
   if (source) and.push({ source });
-  if (account) and.push({ accountId: account, userId: user.id });
+  // `bank`: also what they said was paid from there before they kept that account here.
+  if (account) and.push({ userId: user.id, OR: [{ accountId: account }, ...(bank ? [{ accountId: null, note: like(bank) }] : [])] });
   if (taxCategory) and.push({ taxCategory: taxCategory === 'any' ? { not: null } : taxCategory });
   if (tax) and.push({ OR: [{ isBusiness: true }, { taxCategory: { not: null } }] });
   if (owedBy) {
@@ -254,7 +255,13 @@ export async function leftToSpend(user, today) {
     const i = received.findIndex(e => Math.abs(e.homeTotal - d.homeAmount) <= d.homeAmount * 0.1 && Math.abs(diffDays(d.date, toYmd(e.date))) <= 10);
     return i >= 0 && received.splice(i, 1).length > 0;
   };
-  const comingIncome = sum(due.filter(d => d.bill.type === 'income' && !isIn(d)), d => d.homeAmount);
+  // Last month's salary came in then, also when nobody said so, and this month's counts. An invoice that is not paid yet can still come.
+  const lastDue = d => {
+    let { date } = d;
+    if (d.overdue && !isOnce(d.bill)) for (let next = shiftDue(d.bill, date); next < today; next = shiftDue(d.bill, date)) date = next;
+    return { ...d, date };
+  };
+  const comingIncome = sum(due.filter(d => d.bill.type === 'income').map(lastDue).filter(d => (d.date >= toYmd(range.start) || isOnce(d.bill)) && !isIn(d)), d => d.homeAmount);
   // "My salary is 25000 on the 25th", said on the 27th: what came in this month was not logged, and is known all the same.
   const regular = sum(bills.filter(b => b.active && b.type === 'income'), monthlyCost);
   const expected = Math.max(user.monthlyIncome || 0, income + comingIncome) || regular;

@@ -561,7 +561,7 @@ async function save(ctx, text, sign = 1, loose = false) {
   const target = name ? await findGoal(ctx.user, name) : (goals.filter(g => !g.completedAt).length === 1 ? goals[0] : null);
   if (!target) {
     const sum = await inOwnMoney(ctx, amount);
-    if (sign > 0 && name && await moved(ctx, `${typed(ctx, amount)} to ${name}`, { onlyKept: true })) return true; // "put 500 in savings"
+    if (sign > 0 && name && await moved(ctx, `${typed(ctx, amount)} to ${name}`, { onlyOwn: true }) !== false) return true; // "put 500 in savings"
     // "saved 200 on groceries" and "save 20% at Checkers" are about a bargain, not a goal.
     if (sign < 0 || /^(?:on|at|by|with|when|if|using|a|per|every|each)\b/i.test(said) || /%/.test(text)) return false;
     if (loose && !/^(?:in|into|towards|to|aside)\b/i.test(said)) return false;

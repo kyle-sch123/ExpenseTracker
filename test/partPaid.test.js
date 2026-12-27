@@ -43,6 +43,8 @@ test('what is the price, what was paid, and what is left', () => {
     'rent 8500, 450 on the 5th', 'car loan 200000, paid 150000 so far', 'spar 340, rest of the slip is for sam', 'fridge 6000, 12 payments of 550']) assert.equal(read(text), null, text);
   assert.deepEqual(readFromSavings('microwave 1200, taking 200 from savings'), { bought: 'microwave 1200', sum: '200', from: 'savings' });
   assert.equal(readFromSavings('moved 200 from savings'), null);
+  assert.equal(readFromSavings('groceries 850 and petrol 600 from savings'), null, 'two things, and both are paid from there');
+  assert.deepEqual(readFromSavings('dinner 640 at spur, 300 from savings'), { bought: 'dinner 640 at spur', sum: '300', from: 'savings' });
 });
 
 test('only what was paid counts, and the bot asks when the rest must be paid', async () => {

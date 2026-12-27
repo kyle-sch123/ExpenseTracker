@@ -32,7 +32,7 @@ const LARGE_LOAN = new RegExp(`^(?!(?:i|we|paid|pay|bought|got|settled|applied)\
 // "Edgars account 1850" and "fnb 18400": what is there, or what was paid?
 const AT_A_STORE = new RegExp(`^(?:(?:my|our|the)\\s+)*([^\\d]{2,30}\\s(?:account|card))\\s+${SUM}$`, 'i');
 const PAID_THERE = new RegExp(`^(?:(?:my|our|the)\\s+)*([^\\d]{2,30}?)(?:\\s+(?:account|card))?\\s+(?:(?:re)?payment|instal+ment)\\s+(?:of\\s+)?${SUM}$`, 'i');
-const IN_A_BANK = new RegExp(`^(?:(?:my|our|the)\\s+)*((?:fnb|absa|capitec|nedbank|standard\\s+bank|tyme\\s?bank|investec|discovery\\s+bank|bank\\s+zero)(?:\\s+(?:bank|account|acc))*)\\s+${SUM}$`, 'i');
+const IN_A_BANK = new RegExp(`^(?:(?:my|our|the)\\s+)*((?:fnb|absa|capitec|nedbank|standard\\s+bank|tyme\\s?bank|investec|discovery\\s+bank|bank\\s+zero|bank)(?:\\s+(?:bank|account|acc))*)\\s+${SUM}$`, 'i');
 const EVERYTHING = /^(?:(?:total|monthly|average|usual|normal|living|household)\s+)*(?:expenses|spending|costs|outgoings)$/i;
 
 const NO_FACT = /^(?:it|that|this|these|those|they|he|she|there|what|how|who|which|where|when|why|if)\b|\b(?:claims?|refund|payout)$/i;
@@ -69,11 +69,13 @@ async function isInstalment(ctx, name, { amount }) {
   return amount <= (bill?.amount || 0) * 1.5 || amount < -(known?.current || 0) / 2;
 }
 
-/** "FNB 18400": in the account, or bank charges? */
-async function askWhatIsThere(ctx, name, amount) {
-  await ctx.refuse(`🤔 Is *${inFull(ctx, amount)}* what is in your ${name.toUpperCase()} account, or what you paid?`, [
-    { id: `say:balance ${name.replace(/\s+acc(?:ount)?$/, '')} ${typed(ctx, amount)}`, title: '🏦 It is in there', also: '(?:(?:it|that) is )?(?:(?:what is )?in (?:there|it|my account|the account)|(?:the|my) balance|balance|what i have)' },
-    { id: `log:${name.replace(/\s+acc(?:ount)?$/, '')} bank charges ${typed(ctx, amount)}`, title: '💸 I paid it', also: PAID_IT },
+/** "FNB 18400", "bank 12000": in the account, or bank charges? */
+async function askWhatIsThere(ctx, said, amount) {
+  const name = said.replace(/\s+acc(?:ount)?$/, '');
+  const [account, which] = name === 'bank' ? ['bank', ''] : [`${name.toUpperCase()} account`, `${name} `];
+  await ctx.refuse(`🤔 Is *${inFull(ctx, amount)}* what is in your ${account}, or what you paid?`, [
+    { id: `say:balance ${which}${typed(ctx, amount)}`, title: '🏦 It is in there', also: '(?:(?:it|that) is )?(?:(?:what is )?in (?:there|it|my account|the account)|(?:the|my) balance|balance|what i have)' },
+    { id: `log:${which}bank charges ${typed(ctx, amount)}`, title: '💸 I paid it', also: PAID_IT },
   ]);
   return true;
 }
@@ -103,6 +105,7 @@ export async function tryFact(ctx, text) {
 
   const [, store, storeSum] = said.match(AT_A_STORE) || [];
   const atStore = storeSum && storeOf(store) && extractAmount(storeSum);
+  if (atStore && !atStore.rest && /^(?:re-?)?paid\s/i.test(store)) return `paid ${accountAt(store.replace(/^\S+\s+/, '')).replace(/ account$/i, '').toLowerCase()} ${typed(ctx, atStore)}`; // "paid my Edgars account 250"
   if (atStore && !atStore.rest) return await isInstalment(ctx, store, atStore) ? `paid ${clean(store).toLowerCase()} ${typed(ctx, atStore)}` : askAboutLoan(ctx, clean(store).toLowerCase(), atStore);
   // "Edgars instalment 250" goes off what they owe there.
   const [, payee, paid] = said.match(PAID_THERE) || [];

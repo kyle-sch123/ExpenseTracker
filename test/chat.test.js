@@ -868,7 +868,7 @@ test('help is short, and its menu tells the rest by topic', async () => {
 
 test('every example in the help is something the bot understands', async () => {
   // A few expenses, a bill and accounts for the examples to be about.
-  for (const text of ['balance 12000', 'balance savings 5000', 'balance credit card 3500', 'spar 100', 'bill netflix 199 monthly on the 5th', 'goal holiday 10000 by december', 'coffee 45']) await say(text);
+  for (const text of ['balance 12000', 'balance savings 5000', 'balance credit card 3500', 'spar 100', 'bill adobe 350 monthly on the 8th', 'bill netflix 199 monthly on the 5th', 'goal holiday 10000 by december', 'coffee 45']) await say(text);
   const [help] = await app.say(user, 'help');
   const texts = [help.text];
   for (const row of help.rows.filter(r => r.id.startsWith('cmd:help '))) texts.push((await app.tap(user, row.id))[0].text);

@@ -14,7 +14,7 @@ import { takeNumbers } from './longNumbers.js';
 import { PERSON, canBeName } from './names.js';
 import { storeOf } from './owed.js';
 import { isForWork, nameOfPlace, readPlace } from './places.js';
-import { areClear, extractAmount, extractPayment, partsIn, paymentMethod, readRhythm, takeAccount, takePrivate, takePromises } from './quickAdd.js';
+import { areClear, extractAmount, extractPayment, partsIn, paymentMethod, readRhythm, takePrivate, takePromises, takeSource } from './quickAdd.js';
 
 const LAST_ONE = '(?:(?:the |my )?last(?: one| expense| entry| thing)?)';
 const UNDOING = `(?:undo(?: (?:that|it|this|${LAST_ONE}))?|reverse (?:that|it|this|${LAST_ONE})|take (?:that|it|this) back)`;
@@ -379,9 +379,9 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
   }
   if ((m = text.match(/^(?:payment|paid)\s*(?:method)?\s*(?:is|was|by|with|via|using|:)?\s+(.+)$/i))) {
     // "Paid car loan" is about the loan, "paid with savings" about where it came from.
-    const { accountId } = /^\w+\s+(?:method\s+)?(?:from|with|by|via|using|is|was)\s/i.test(text) ? takeAccount(` with ${m[1]}`, accounts) : {};
+    const source = /^\w+\s+(?:method\s+)?(?:from|with|by|via|using|is|was)\s/i.test(text) ? sourceOf(m[1], accounts) : null;
     const { method } = extractPayment(`x ${m[1]}`);
-    if ((method || accountId) && !extractAmount(m[1])) return patch(accountId ? { accountId } : { paymentMethod: method });
+    if ((method || source) && !extractAmount(m[1])) return patch(source || { paymentMethod: method });
   }
 
   const how = readHowPaid(text, { today, accounts });
@@ -618,6 +618,12 @@ const KIND = /^(?:food|meals?|drinks?|cloth(?:es|ing)|electronics?|hardware|appl
 const isThing = (text, category) => !KIND.test(text)
   && ![category.replace(/-/g, ' '), categoryLabel(category)].some(label => normalizeMerchant(label).replace(/s$/, '') === normalizeMerchant(text).replace(/s$/, ''));
 
+/** What it was paid with, as a change: "my fnb card", "savings". Null when that is not all there is. */
+function sourceOf(what, accounts) {
+  const { rest, from, ...source } = takeSource(` with ${what}`, accounts);
+  return rest.trim() || !(from || 'accountId' in source) ? null : { ...source, ...(from && { addNote: from }) };
+}
+
 const SWIPED = /^(?:(?:i|we)\s+)?(?:swiped|tapped)(?:\s+(?:it|(?:(?:my|the|our)\s+)?(?:card|phone|watch)))?$/i;
 const PAID_HOW = /^((?:(?:i|we)\s+)?(?:(?:paid|payed|used|charged|put)\s+)?(?:(?:it|that|this|them)\s+)?(?:(?:is|was|were)\s+)?(?:(?:with|by|via|using|on|in|from|off|out\s+of)\s+)?(?:(?:my|the|our)\s+)?)(\S.*)$/i;
 /** "Cash", "on my card", "put it on FNB", "I paid cash yesterday": how it was paid, and nothing else but when. */
@@ -637,8 +643,8 @@ export function readHowPaid(input, { today, accounts = [] }) {
   const method = paymentMethod(what);
   if (method) return { ...when, paymentMethod: method };
   // "Savings" by itself asks what is in it, and "paid savings" is where the money went.
-  const { accountId, rest: left } = /\b(?:with|by|via|using|used|charged|on|in|from|off|of)\b/i.test(cue) ? takeAccount(` with ${what}`, accounts) : {};
-  return accountId && !left.trim() ? { ...when, accountId } : null;
+  const source = /\b(?:with|by|via|using|used|charged|on|in|from|off|of)\b/i.test(cue) || /\s(?:card|app)$/i.test(what) ? sourceOf(what, accounts) : null;
+  return source && { ...when, ...source };
 }
 
 // "I mean takkies": a few words that can be what something is called, and nothing they want done.
@@ -657,8 +663,8 @@ function readFields(input, { today, custom, accounts }) {
 
   const { date, rest } = extractDate(text, today);
   if (date) { fields.date = date; text = rest; }
-  const { accountId, rest: others } = takeAccount(` ${text}`, accounts);
-  if (accountId) { fields.accountId = accountId; text = others.trim(); }
+  const { rest: others, from, ...source } = takeSource(` ${text}`, accounts);
+  if (source.accountId || from) { Object.assign(fields, source, from && { addNote: from }); text = others.trim(); }
   const paid = extractPayment(`x ${text}`);
   if (paid.method) { fields.paymentMethod = paid.method; text = paid.rest.replace(/^x\b\s*/, ''); }
   const money = extractAmount(text);

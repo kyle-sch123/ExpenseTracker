@@ -15,7 +15,7 @@ import {
 import { MOST_IN_BUTTON, billLine, cardsToPay, reminded } from '../services/reminders.js';
 import { PAY_OFF_COMMANDS, paysCard } from './accounts.js';
 import { EACH_MONTH, PAID_IT, onADay, paidOn } from './answers.js';
-import { billName, dueNote, findNamed, knownBill, knownNote, saveBill, saveEntries } from './entries.js';
+import { billName, dueNote, findNamed, justNow, knownBill, knownNote, saveBill, saveEntries } from './entries.js';
 import { cardLines, clean, money, plural } from './messages.js';
 import { PERSON, PRONOUN, canBeName, whoItIs } from './names.js';
 import { ON_PAYDAY, PAYDAY, PAY_THEN } from './payday.js';
@@ -60,7 +60,7 @@ const isPaidOff = async (ctx, bill, payment, options) => (await paysBack(ctx, bi
  * @param {Object} [payment.source] - where the money came from, as takeSource() read it
  */
 export async function payBills(ctx, bills, payment = {}) {
-  const { amount, currency, date = ctx.today, isPart, source: { rest, paymentMethod, ...source } = {} } = payment;
+  const { amount, currency, date = ctx.today, isPart, isAnother, source: { rest, from, paymentMethod, ...source } = {} } = payment;
   if (bills.length === 1 && await isPaidOff(ctx, bills[0], payment)) return;
   const [texts, list, bought] = [[], [], []];
   const quietly = { ...ctx, reply: async text => { texts.push(text); }, done: async (kind, data) => { list.push({ kind, ...data }); } };
@@ -80,7 +80,7 @@ export async function payBills(ctx, bills, payment = {}) {
   }
   await saveEntries(together, bought.map(bill => ({
     type: bill.type, amount: amount ?? toPay(bill), currency: currency || bill.currency, merchant: bill.merchant,
-    category: bill.category, categoryIsExplicit: true, paymentMethod: paymentMethod || bill.paymentMethod, date, bill, isPart, ...source,
+    category: bill.category, categoryIsExplicit: true, paymentMethod: paymentMethod || bill.paymentMethod, note: from, date, bill, isPart, isAnother, ...source,
   })), { note: texts.join('\n\n') || undefined });
 }
 
@@ -180,6 +180,9 @@ const SAME_PAYMENT_DAYS = 3;
 const isLogged = (bill, day) => bill.lastPaidAt && !(bill.paidSoFar > 0) && (toYmd(bill.lastPaidAt) === day
   || (bill.remaining === null && bill.frequency !== 'weekly' && toYmd(bill.nextDue) > day && Math.abs(diffDays(day, toYmd(bill.lastPaidAt))) <= SAME_PAYMENT_DAYS));
 
+// "Paid cash", "paid by card", "paid from savings": how, and not what.
+const SAYS_HOW = /^(?:with|by|from|via|using|out\s+of|in\s+cash|cash|kontant|eft)\b/i;
+
 async function paid(ctx, text) {
   if (looksLikeQuestion(text)) return false;
   const { date, rest } = extractDate(text, ctx.today);
@@ -189,7 +192,15 @@ async function paid(ctx, text) {
   // "Paid sars 12000 from savings": where it came from is not part of the name.
   const from = takeSource(` ${rest}`, ctx.accounts.filter(a => a !== card));
   // "Paid rent with my card": how it was paid is not part of the name either.
-  const how = extractPayment(from.rest.trim());
+  const left = from.rest.trim();
+  const alone = SAYS_HOW.test(rest) && (left ? extractPayment(`x ${left}`) : { method: null, rest: 'x' });
+  const isOnlyHow = alone && alone.rest === 'x';
+  if (isOnlyHow) {
+    // About what they logged last, unless a reminder came after it.
+    const [entry, { due, sentAt }] = await Promise.all([justNow(ctx), reminded(ctx.user, ctx.today)]);
+    if (entry && !(due.length && sentAt > entry.createdAt)) return false;
+  }
+  const how = isOnlyHow ? { ...alone, rest: '' } : extractPayment(left);
   const source = { ...from, ...(how.method && { paymentMethod: how.method }) };
   const said = extractAmount(how.rest);
   const words = clean(said ? said.rest : how.rest).replace(ASIDES, '');
@@ -207,7 +218,7 @@ async function paid(ctx, text) {
     if (share) return false; // half of what?
     if (!isRest) return (await paidReminded(ctx, { ...payment, amount: said?.amount, isAll: ALL_OF_THEM.test(name), isBoth: /\bboth\b/i.test(name) })) ?? (said ? false : whichBill(ctx));
     const [begun, ...others] = (await listRecurring(ctx.user)).filter(b => b.paidSoFar > 0);
-    return begun && !others.length ? payBills(ctx, [begun], { ...payment, amount: said?.amount }) : false;
+    return begun && !others.length ? payBills(ctx, [begun], { ...payment, amount: said?.amount, isAnother: true }) : false;
   }
   const ofCard = card && (await listRecurring(ctx.user)).find(b => isBillFor(b, card));
   const bills = ofCard ? [ofCard] : await billsCalled(ctx.user, name, said?.amount);
@@ -228,7 +239,7 @@ async function paid(ctx, text) {
     return ctx.reply(`👍 You already logged ${bill.merchant} for ${relativeDay(bill.lastPaidAt, ctx.today, { inline: true })}. Send *paid ${bill.merchant.toLowerCase()} ${bill.amount}* to log it again.`);
   }
   const isPart = isAll ? false : Boolean(share) || SAYS_PART.test(link) || undefined;
-  return payBills(ctx, [bill], { ...payment, amount, isPart });
+  return payBills(ctx, [bill], { ...payment, amount, isPart, isAnother: isRest || /\b(?:another|more|extra|again)\b/i.test(link) });
 }
 
 // ── After a reminder ─────────────────────────────────────────────────────────

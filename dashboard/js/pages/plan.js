@@ -225,7 +225,7 @@ function bills(url) {
 
   function billForm(b) {
     let type = b?.type || 'expense';
-    const cats = () => categoriesOf(type).map(c => [c.key, `${c.emoji} ${c.label}`]);
+    const cats = () => [...(b ? [] : [['', 'Choose for me']]), ...categoriesOf(type).map(c => [c.key, `${c.emoji} ${c.label}`])];
     const name = field({ label: 'Name', value: b?.merchant || '', required: 'Give it a name, for example Rent.', attrs: { maxlength: 120, autocomplete: 'off' }, hint: 'Use the name it has on slips or your statement, so payments are matched.', class: 'wide' });
     const amount = amountField('Amount', b?.amount);
     const currency = field({ label: 'Currency', type: 'select', value: b?.currency || app.currency, options: currencyOptions(b?.currency), hint: 'Totals are worked out in your own currency.' });
@@ -233,7 +233,7 @@ function bills(url) {
     const now = !b ? 'monthly 1' : isOnce(b) ? 'once' : `${b.frequency} ${b.interval}`;
     const often = field({ label: 'How often', type: 'select', value: now, options: [['once', 'Just once'], ...[...new Set([...RHYTHMS, ...(now === 'once' ? [] : [now])])].map(key => [key, rhythm(readRhythm(key))])] });
     const nextDue = field({ label: 'Next due', type: 'date', value: b?.nextDue || app.today, required: 'Choose the next due date.' });
-    const cat = field({ label: 'Category', type: 'select', value: b?.category || '', options: [...(b ? [] : [['', 'Choose for me']]), ...cats()] });
+    const cat = field({ label: 'Category', type: 'select', value: b?.category || '', options: cats() });
     const payment = field({ label: 'Paid by', type: 'select', value: b?.paymentMethod || '', options: [['', 'Not set'], ...new Set([...app.paymentMethods, 'Debit order', b?.paymentMethod].filter(Boolean))].map(o => (Array.isArray(o) ? o : [o, o])) });
     const remaining = field({ label: 'Payments left', type: 'number', optional: true, value: b && !isOnce(b) ? b.remaining ?? '' : '', hint: 'For instalments. Leave empty if it carries on.', attrs: { min: 1, max: 600, inputmode: 'numeric' } });
     const autoLog = checkbox({ label: 'Log it by itself on the due date', hint: 'For fixed amounts such as rent. Otherwise you are asked first.', checked: b?.autoLog });

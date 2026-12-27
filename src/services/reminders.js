@@ -85,8 +85,8 @@ const ANSWER_DAYS = 3; // after that, "paid" by itself is no longer about a remi
 /**
  * What the reminders of the last days were about, so that "paid" by itself can mean it. The
  * notices themselves tell which messages were reminders, also after a restart.
- * @returns {Promise<{ due: Object[], paid: Object[] }>} what is still to pay, as dueBetween() gives it and
- *   each bill once, and the bills that were paid since
+ * @returns {Promise<{ due: Object[], paid: Object[], sentAt?: Date }>} what is still to pay, as dueBetween() gives it and
+ *   each bill once, the bills that were paid since, and when the last of them went out
  */
 export async function reminded(user, today, now = new Date()) {
   const sent = await prisma.notice.findMany({
@@ -98,7 +98,7 @@ export async function reminded(user, today, now = new Date()) {
   const all = sent.flatMap(notice => dueIn(notice, bills, [notice.dedupeKey.split(':')[1], today].sort().pop()) || []);
   const due = all.filter((d, i) => all.findIndex(o => o.bill.id === d.bill.id) === i);
   const named = billsInButton(bills, sent.flatMap(notice => notice.buttons[0].id.split(':')[2]?.split(',') || []));
-  return { due, paid: named.filter(b => b.lastPaidAt && !due.some(d => d.bill.id === b.id)) };
+  return { due, paid: named.filter(b => b.lastPaidAt && !due.some(d => d.bill.id === b.id)), sentAt: sent[0].sentAt };
 }
 
 // ── Once it can go out ───────────────────────────────────────────────────────

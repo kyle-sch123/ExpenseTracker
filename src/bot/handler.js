@@ -187,8 +187,13 @@ async function askHowMuch(ctx, text) {
   return true;
 }
 
+const MOST_READINGS = 6; // of one message: "debit order vodacom 299" becomes another sentence, and that can become one more
+
 async function followRules(ctx, input, how = {}) {
-  const { source = 'text', heard, isSaid } = how;
+  const { source = 'text', heard, isSaid, read = [] } = how;
+  // What a rule says to read in the place of this, unless that goes around in a circle.
+  const canRead = next => typeof next === 'string' && next !== input && !read.includes(next) && read.length < MOST_READINGS;
+  const readThis = next => followRules(ctx, next, { ...how, read: [...read, input] });
   const { user } = ctx;
   // "Paid Sam 200 on 0821234567": the number is a note for an expense, and in the way of anything else.
   const numbers = takeNumbers(input);
@@ -199,9 +204,10 @@ async function followRules(ctx, input, how = {}) {
   if (/\bcash[\s-]?back\b/i.test(text) && await tryCashBack(ctx, text)) return null;
   if (/\d.*\b(?:off|cheaper|discount|voucher|coupon)\b/i.test(text) && !ctx.replyTo && await tryDiscount(ctx, text)) return null;
   const same = await tryAllOfThem(ctx, text);
-  if (same) return same === true ? null : followRules(ctx, same, how);
+  if (same === true) return null;
+  if (canRead(same)) return readThis(same);
   const division = saysDivision(text, ctx);
-  if (typeof division === 'string') return followRules(ctx, division, how); // people in the place of categories
+  if (canRead(division)) return readThis(division); // people in the place of categories
   if (await severalThings(ctx, text, { source })) return null;
   // Someone who replies to a message, or says "undo", means an earlier expense.
   const followed = ctx.replyTo ? await tryFollowUp(ctx, text) : null;
@@ -210,7 +216,8 @@ async function followRules(ctx, input, how = {}) {
   if (!followed && (await tryReturned(ctx, text) || await runCommand(ctx, text))) return null;
   // These two can say what to read in its place.
   const instead = followed || (followed === null && await tryFollowUp(ctx, text)) || await tryCorrection(ctx, text) || await changeByName(ctx, text) || await tryFact(ctx, text) || await tryPlan(ctx, text);
-  if (instead) return instead === true ? null : followRules(ctx, instead, how);
+  if (instead === true) return null;
+  if (canRead(instead)) return readThis(instead);
 
   const entries = parseQuickAdd(input, ctx);
   // A transcript is read by Gemini, except bills: those need dates our own parser knows best.
