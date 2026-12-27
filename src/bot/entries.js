@@ -15,7 +15,9 @@ import {
 } from '../services/expenses.js';
 import { askToDelete, askWhatToUndo, cancel, replyBack, replyRemoved, restorePatch, reverse } from './undo.js';
 import { listAccounts, withCards } from '../services/accounts.js';
-import { asListed, claimEntry, dropShares, firstName, lastClaimant, nameKey, shareEntry, sharesOf, splitEntry } from '../services/debts.js';
+import {
+  asListed, claimEntry, dropShares, firstName, housemateCalled, housematesOf, lastClaimant, nameKey, shareEntry, sharesOf, splitEntry,
+} from '../services/debts.js';
 import { getHousehold, memberName } from '../services/household.js';
 import { divideEntry, joinParts, slipParts, suggestParts } from '../services/parts.js';
 import { createRecurring, dueAfter, isOnce, listRecurring, rhythm, shiftDue } from '../services/recurring.js';
@@ -63,8 +65,8 @@ const movesOf = ({ accountId, loanId }) => [accountId, loanId];
 
 /** Ask what an amount was for when someone sends only a number. */
 export async function askWhatFor(ctx, entry) {
-  const { type, amount, currency, date, paymentMethod, accountId, tags, isBusiness, isPrivate } = entry;
-  await setSession(ctx.user.phone, 'what-for', { type, amount, currency, date, paymentMethod, accountId, tags, isBusiness, isPrivate });
+  const { type, amount, currency, date, paymentMethod, accountId, tags, note, isBusiness, isPrivate } = entry;
+  await setSession(ctx.user.phone, 'what-for', { type, amount, currency, date, paymentMethod, accountId, tags, note, isBusiness, isPrivate });
   const sum = `*${formatMoney(Math.abs(amount), currency || ctx.user.currency)}*${isPrivate && ctx.user.householdId ? ' 🔒' : ''}`;
   await ctx.reply(type === 'income' ? `Where did the ${sum} come from?\n_For example: salary_`
     : amount < 0 ? `↩️ What did you get the ${sum} back for?\n_For example: takkies, or the name of the shop_` : `What was the ${sum} for?\n_For example: lunch at Nando's_`);
@@ -814,6 +816,12 @@ async function removeEntry(ctx, entry) {
   await (isWhole ? askToDelete(ctx, entry) : replyRemoved(ctx, await deleteEntry(ctx.user, entry.id)));
 }
 
+/** What was done with an entry, under its line. A reply to that message is about the same entry. */
+export async function replyAbout(ctx, entry, note) {
+  await ctx.remember(await ctx.reply(paragraphs(entryLine(entry, ctx.user, ctx.today, ctx.custom), note)), [entry]);
+  return true;
+}
+
 /**
  * Do what someone said about an entry.
  * @param {Object} change - from parseCorrection(). isWorkedOut: the new amount is for this entry, also when it is a part of a slip
@@ -832,13 +840,17 @@ export async function applyChange(ctx, entry, change, text) {
     return true;
   }
   if (change.action === 'split') {
+    // "Share it", when it was kept private: it can be seen again.
+    if (change.isShare && entry.type === 'expense' && user.householdId && !entry.householdId) {
+      const housemates = await housematesOf(user);
+      if (change.people.every(name => housemateCalled(housemates, name))) return applyChange(ctx, entry, { action: 'patch', patch: { isPrivate: false } }, text);
+    }
     if (!change.people.length) {
       await setSession(user.phone, 'split', { id: entry.id, ways: change.ways });
       await ctx.reply(`Who are you splitting ${entry.merchant} with?`);
       return true;
     }
-    await ctx.reply(paragraphs(entryLine(entry, user, today, custom), await splitAs(ctx, entry, change)));
-    return true;
+    return replyAbout(ctx, entry, await splitAs(ctx, entry, change));
   }
   if (change.action === 'repeat') {
     await repeatEntry(ctx, entry, change.recurring);

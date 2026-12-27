@@ -24,11 +24,15 @@ import { isAboutLast } from './corrections.js';
 import { askWhatFor, replyWithSlip, saveEntries, tryCorrection } from './entries.js';
 import { continueFlow, handleAction, offerImport } from './flows.js';
 import { tryCashBack, tryDiscount, tryFollowUp, tryReturned } from './followUps.js';
+import { takeNumbers } from './longNumbers.js';
 import { changeByName } from './named.js';
 import { answerQuestionAtHome, askAboutPerson } from './people.js';
 import { severalThings } from './several.js';
 import { findAmount, looksLikeQuestion, looksPrivate, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
 
+// Longer than any amount, so without one there is nothing to save.
+const ONLY_A_NUMBER = '🔢 I see a phone or account number there, but no amount. With one I can save it, like *airtime 50 for 082 555 0100*.';
+const HAS_A_SECRET = '🔒 That looks like a PIN or a code, so I left it alone and did not keep it. Was it something you paid for? Then send it without the code.';
 const HINT = "🤔 I didn't get that. Tell me what you spent (*coffee 45*), send a slip, or ask *how much on groceries this month?*\n\nSend *help* to see everything.";
 const IS_THANKS = /^(?:ok(?:ay)?|k|sure|👍)\b|^👍/iu; // also said when nothing was asked
 const TOO_LONG = "📜 That's more than I can read in one go. Please send it in shorter parts.";
@@ -100,11 +104,14 @@ async function handleText(ctx, input, heard) {
 }
 
 /** What somebody says, when it answers no question. */
-async function readText(ctx, text, heard) {
+async function readText(ctx, input, heard) {
   const { user } = ctx;
+  // "Paid Sam 200 on 0821234567": the number is a note for an expense, and in the way of anything else.
+  const numbers = takeNumbers(input);
+  const text = numbers && findAmount(numbers.rest) ? numbers.rest : input;
   ctx.said = text;
   if ((IS_YES.test(text) || IS_NO.test(text)) && !IS_THANKS.test(text) && await answerQuestionAtHome(ctx, IS_YES.test(text))) return;
-  if (!heard && isAdmin(user) && await runAdminCommand(ctx, text)) return;
+  if (!heard && isAdmin(user) && await runAdminCommand(ctx, input)) return;
   if (/\bcash[\s-]?back\b/i.test(text) && await tryCashBack(ctx, text)) return;
   if (/\d.*\b(?:off|cheaper|discount|voucher|coupon)\b/i.test(text) && !ctx.replyTo && await tryDiscount(ctx, text)) return;
   const same = await tryAllOfThem(ctx, text);
@@ -119,7 +126,7 @@ async function readText(ctx, text, heard) {
   const instead = followed || (followed === null && await tryFollowUp(ctx, text)) || await tryCorrection(ctx, text) || await changeByName(ctx, text);
   if (instead) return instead === true ? undefined : readText(ctx, instead, heard);
 
-  const entries = parseQuickAdd(text, ctx);
+  const entries = parseQuickAdd(input, ctx);
   // A transcript is read by Gemini, except bills: those need dates our own parser knows best.
   if (heard && !entries?.some(e => e.recurring) && await useInterpretation(ctx, heard, 'voice')) return;
   const save = async () => {
@@ -132,8 +139,9 @@ async function readText(ctx, text, heard) {
   const query = entries ? null : parseQuestion(text, ctx);
   if (query) { await ctx.reply(await answerQuestion(user, query, ctx)); return; }
 
-  // PINs, codes and phone numbers stay here.
-  const worthAsking = !looksPrivate(text) && (/\d/.test(text) || looksLikeQuestion(text) || NUMBER_WORDS.test(text) || text.split(/\s+/).length >= 5);
+  // PINs, codes and long numbers stay here.
+  const hasNumber = numbers && text === input;
+  const worthAsking = !looksPrivate(text) && !hasNumber && (/\d/.test(text) || looksLikeQuestion(text) || NUMBER_WORDS.test(text) || text.split(/\s+/).length >= 5);
   if (!heard && worthAsking) {
     try {
       const read = await askGemini(ctx, text);
@@ -144,6 +152,8 @@ async function readText(ctx, text, heard) {
       return save();
     }
   }
+  if (hasNumber) { await ctx.reply(ONLY_A_NUMBER); return; }
+  if (looksPrivate(text)) { ctx.said = 'the message with a code'; await ctx.refuse(HAS_A_SECRET); return; } // none of its words are kept
   await (findAmount(text) ? ctx.refuse(HINT) : ctx.reply(HINT));
 }
 

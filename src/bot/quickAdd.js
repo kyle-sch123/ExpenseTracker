@@ -11,6 +11,8 @@ import { wordsToDigits } from '../utils/numberWords.js';
 import { cut } from '../utils/text.js';
 import { findMerchant, normalizeMerchant } from '../config/merchants.js';
 import { categoryLabel, isIncomeCategory, matchCategory } from '../config/categories.js';
+import { spellOut } from './emoji.js';
+import { takeNumbers } from './longNumbers.js';
 
 export const PAYMENT_METHODS = ['Cash', 'Card', 'Online', 'EFT'];
 
@@ -364,6 +366,12 @@ const squeeze = s => s.replace(/\s{2,}/g, ' ').trim();
 // written with stand-in characters so they are not taken for the amount.
 const hide = s => s.replace(/\d/g, d => String.fromCharCode(0xe000 + Number(d)));
 const show = s => (s ? s.replace(/[\ue000-\ue009]/g, c => String(c.charCodeAt(0) - 0xe000)) : s);
+const ASIDE = /⟦([^⟧]*)⟧/g;
+/** "Airtime 50 for 0821234567": that number is a note. Its digits are out of sight until parseSegment() takes it out. */
+function setNumbersAside(text) {
+  const numbers = takeNumbers(text, note => `⟦${hide(note)}⟧`);
+  return numbers && extractAmount(numbers.rest) ? numbers.rest.replace(/\s*[,;:-]\s*(?=⟦)/g, ' ') : text;
+}
 
 const SMALL_WORDS = new Set(['a', 'an', 'and', 'at', 'by', 'for', 'from', 'in', 'my', 'of', 'on', 'or', 'the', 'to', 'with']);
 
@@ -632,15 +640,18 @@ export function takeAccount(text, accounts = []) {
 // ── Hidden from the household ────────────────────────────────────────────────
 
 const IT = '(?:it|this|that|them|these|those|both|all|everything)';
+const WHOM = '(?:(?:my|the|our)\\s+)?[^\\s\\d,;:.!)]+(?:\\s+[^\\s\\d,;:.!)]+)?';
 const KEEP = `(?:keep|make|mark|log|save)\\s+(?:${IT}\\s+|one\\s+)*(?:as\\s+|a\\s+)*`;
 // "Private lessons" and "private hospital" say what it was, and not who may see it.
 const KIND_OF_PRIVATE = 'schools?|lessons?|tuition|tut(?:or|ori)\\w*|teachers?|class(?:es)?|doctors?|dr|gp|hospitals?|clinics?|nurses?|wards?|rooms?|physio\\w*|dentists?|specialists?|practice|consult\\w*|medical|health\\w*|cars?|drivers?|taxis?|cabs?|shuttles?|transfers?|jets?|charters?|plates?|tours?|guides?|guided|chefs?|cooks?|coach\\w*|train(?:er|ing)|sessions?|part(?:y|ies)|functions?|events?|dining|hire|parking|security|propert(?:y|ies)|beach|game|villas?|cabins?|bank\\w*|clients?|wealth|equity|loans?|label|investigators?|detectives?|college|creche|nursery|sale|skool|lesse?|dokter|hospitaal|kliniek';
 const HIDDEN = `(?:please\\s+)?(?:${[
   `(?:${KEEP})?(?:private|privaat)(?!\\s+(?:${KIND_OF_PRIVATE})\\b)(?:\\s+(?:expenses?|purchases?))?`,
-  `${IT}(?:'s|\\s+(?:is|was))\\s+(?:a\\s+|still\\s+|meant\\s+to\\s+be\\s+|supposed\\s+to\\s+be\\s+)*(?:private|privaat|secret|hidden|surprise)(?=[\\s.!)]*(?:$|[,;:]))`,
+  `${IT}(?:'?s|\\s+(?:is|was))\\s+(?:a\\s+|still\\s+|meant\\s+to\\s+be\\s+|supposed\\s+to\\s+be\\s+)*(?:private|privaat|secret|hidden|surprise(?:\\s+for\\s+${WHOM})?)(?=[\\s.!)]*(?:$|[,;:]))`,
   // "Gift 350 secret" and "secret gift 350", but not "Victoria's Secret 500".
   '(?<=\\d(?:\\s?rands?)?[\\s,;:.(–-]*)(?:in\\s+|a\\s+)?(?:secret(?:ly)?|hidden|privately)(?=[\\s.!)]*$)',
-  '(?:secret|hidden)(?=\\s+(?:gifts?|presents?|surprise|expenses?|purchases?)\\b)',
+  '(?:secret|hidden|surprise)(?=\\s+(?:gifts?|presents?|surprise|expenses?|purchases?)\\b)',
+  // "Ring 9000 surprise for Naledi", but not "kinder surprise 25".
+  `(?:(?:as\\s+)?a\\s+|(?<!\\bkinder\\s))surprise(?:\\s+for\\s+${WHOM})?(?=[\\s.!)]*$)`,
   `${KEEP}(?:secret|hidden|to\\s+myself)`,
   `hide\\s+${IT}(?:\\s+one)?(?:\\s+from\\s+.+)?`,
   '(?:don\'?t|do\\s+not)\\s+(?:show|share|tell)\\b.*',
@@ -650,6 +661,7 @@ const IS_PRIVATE = new RegExp(`(?:^|[\\s,;:.([*_#])\\s*(?:(?:and|but)\\s+)?${HID
 const NOT_PRIVATE = /(?:^|[\s,;:.(])\s*(?:and\s+|but\s+)?(?:(?:it|this|that)(?:'s|\s+is)\s+)?(?:not|no\s+longer)\s+(?:private|privaat)(?:\s+(?:any\s?more|now))?(?=[\s,;:.)!]|$)[\s,;:.)!]*/i;
 // "private: gift 350, flowers 200" and "gift 350, flowers 200, keep it private" are about both.
 const PRIVATE_FROM_HERE = new RegExp(`^\\s*${HIDDEN}(?:\\s*:|\\s+[–-]\\s)\\s*`, 'i');
+const SURPRISE = /\bsurprise\s+(?:part(?:y|ies)|birthday|dinner|lunch|trip|holiday|weekend|visit|for)\b|\S(?<!\bkinder)\s+surprise\s+r?\s?\d/i; // hidden as well, and that is what it is called
 const PRIVATE_UP_TO_HERE = new RegExp(`\\s*(?:[,;.]|\\s[–-]\\s)\\s*(?:(?:and|but)\\s+)?${HIDDEN}[\\s.!)]*$`, 'i');
 
 /**
@@ -659,7 +671,7 @@ const PRIVATE_UP_TO_HERE = new RegExp(`\\s*(?:[,;.]|\\s[–-]\\s)\\s*(?:(?:and|b
 export function takePrivate(text) {
   const not = text.match(NOT_PRIVATE);
   const m = not || text.match(IS_PRIVATE);
-  if (!m) return { isPrivate: false, rest: text };
+  if (!m) return { isPrivate: SURPRISE.test(text), rest: text };
   const rest = squeeze(`${text.slice(0, m.index)} ${text.slice(m.index + m[0].length)}`);
   return { isPrivate: !not, rest: /[\p{L}\d]/u.test(rest) ? rest : '' };
 }
@@ -890,6 +902,8 @@ function parseSegment(input, context) {
     entry.tags.push(tag.toLowerCase());
     return lead;
   });
+  const numbers = [];
+  text = text.replace(ASIDE, (_, note) => { numbers.push(show(note)); return ' '; });
   text = text.replace(/\b(?:note|notes)\s*:\s*(.+)$/i, (_, note) => { entry.note = note.trim(); return ''; });
   const promised = asBill ? null : takePromises(text, today);
   if (promised && /\p{L}{2}/u.test(extractAmount(promised.rest)?.rest || '')) {
@@ -1043,6 +1057,8 @@ function parseSegment(input, context) {
   const saysNothingNew = [merchant, entry.category?.replace(/-/g, ' '), categoryLabel(entry.category)]
     .some(name => name && normalizeMerchant(name) === normalizeMerchant(description));
   if (merchant && description && !entry.note && !saysNothingNew) entry.note = show(description);
+  // Not for a bill: there the note becomes a part of its name.
+  if (numbers.length && !entry.recurring) entry.note = [entry.note, ...numbers].filter(Boolean).join(', ');
   entry.tags = [...new Set(entry.tags)];
   // "Tell me about the 7 dwarfs" has a number too. Worth a second opinion.
   const words = description.split(' ').length;
@@ -1068,7 +1084,7 @@ function removeAlias(text, alias) {
 const INTERJECTION = /^(?:(?:oh|ja|yes|yeah|yep|yup|so|hey|plus|ok(?:ay)?|hold\s+on|hang\s+on)\b[\s,!.]*)+(?=\S)/i;
 /** Drop filler words from both ends, keep the ones in the middle. */
 function cleanName(text) {
-  const words = squeeze(text).replace(INTERJECTION, '').replace(/^((?:i|we)\s+)?(?:just\s+)?(?:re)?pa(?:id|y)\s+off\s+/i, '').split(' ').filter(Boolean);
+  const words = squeeze(text.replace(ASIDE, ' ')).replace(INTERJECTION, '').replace(/^((?:i|we)\s+)?(?:just\s+)?(?:re)?pa(?:id|y)\s+off\s+/i, '').split(' ').filter(Boolean);
   while (words.length && FILLER.has(words[0].toLowerCase())) words.shift();
   while (words.length && FILLER.has(words[words.length - 1].toLowerCase())) words.pop();
   return cut(words.join(' ').replace(/^[^\p{L}\d\ue000-\ue009]+|[^\p{L}\d)!'+\ue000-\ue009]+$/gu, ''), 80);
@@ -1255,8 +1271,16 @@ function oneVisit(shop, entries, total, custom) {
  *   `isPlan`: a day still to come made it a single payment, "dentist 800 tomorrow".
  *   `unsure` marks a reading that needs a second opinion before it is saved.
  */
-export function parseQuickAdd(text, { today, custom = [], accounts = [], asBill = false, once = false }) {
-  const typed = tidyMessage(wordsToDigits(String(text || '')));
+export function parseQuickAdd(text, options) {
+  const read = readTyped(text, options);
+  // "☕ 45" says it with a picture.
+  const isNamed = read?.every(e => /\p{L}{2}/u.test(e.merchant || '') && !e.unsure);
+  const spelled = isNamed ? null : spellOut(text, options.custom);
+  return (spelled && readTyped(spelled, options)) || read;
+}
+
+function readTyped(text, { today, custom = [], accounts = [], asBill = false, once = false }) {
+  const typed = setNumbersAside(tidyMessage(wordsToDigits(String(text || ''))));
   const toPay = !asBill && MUST_PAY.test(typed);
   const input = toPay ? typed.replace(MUST_PAY, 'pay ') : typed;
   if (!input || looksLikeQuestion(input)) return null;

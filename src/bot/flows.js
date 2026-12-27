@@ -25,6 +25,7 @@ import { PAID_CARD, answerCard } from './cards.js';
 import { IS_NO, IS_YES, chosenButton } from './answers.js';
 import { answerTripPurpose, isRoute, leaveNow, ownBudget, runCommand } from './commands.js';
 import { isUndo, parseCorrection, parseNamedChange, saysUndo } from './corrections.js';
+import { spellOut } from './emoji.js';
 import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, shareNote, splitAs } from './entries.js';
 import { followUpOn, sameWithPerson } from './followUps.js';
 import { changeByName } from './named.js';
@@ -78,8 +79,10 @@ const STEPS = {
     return true;
   },
 
-  async 'what-for'(ctx, pending, text) {
+  async 'what-for'(ctx, pending, typed) {
     const again = async change => { await askWhatFor(ctx, { ...pending, ...change }); return true; };
+    const text = spellOut(typed, ctx.custom) || typed; // "🍕" says what it was, and "🍕 120" is a new expense
+    if (IS_YES.test(text)) return again({});
     // "it was 60" corrects the amount that was asked about; "yesterday" and "cash" add to it.
     const money = onlyAmount(ctx, text);
     if (money) return again({ amount: Math.sign(pending.amount) * money.amount, currency: money.currency || pending.currency });
@@ -106,6 +109,7 @@ const STEPS = {
       tags: [...new Set([...(pending.tags || []), ...entry.tags])],
       isBusiness: entry.isBusiness || pending.isBusiness,
       isPrivate: entry.isPrivate || pending.isPrivate,
+      note: entry.note || pending.note,
     }]);
     return true;
   },
@@ -155,6 +159,9 @@ const STEPS = {
 
   /** "Who pays it back?" A name, also with an amount: "Discovery 800". */
   async claim(ctx, { id, ...asked }, text) {
+    // "Discovery 800" is who pays how much of it, and "coffee 45" a new expense.
+    const thing = !/^(?:claim|from)\b/i.test(text) && extractAmount(text) && parseQuickAdd(text, ctx)?.[0];
+    if (thing && thing.type === 'expense' && thing.category && !['insurance', 'health'].includes(thing.category)) return false;
     const said = parseCorrection(/^(?:claim|from)\b/i.test(text) ? text.replace(/^from\b/i, 'claim from') : `claim from ${text}`, { ...ctx, replying: true });
     if (said?.action !== 'claim' || !said.person || text.split(/\s+/).length > 5) return false;
     await claimFor(ctx, await ownEntry(ctx.user, id), { ...asked, ...said });

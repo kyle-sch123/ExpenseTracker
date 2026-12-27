@@ -209,6 +209,48 @@ test('their own note and the one of the housemate are paid together', async () =
 test('someone who left can still have their payment confirmed', async () => {
   await app.talk(lerato, [['paid Sam 100', 'I will ask']]);
   await call(lerato, 'POST', '/household/leave', {});
-  const [{ buttons: [yes] }] = await notices(sam);
+  const { buttons: [yes] } = (await notices(sam)).find(n => n.buttons.length);
   assert.match((await app.tap(sam, yes.id))[0].text, /Still open with Lerato: R 200\.00/);
+});
+
+// ── One of them leaves ───────────────────────────────────────────────────────
+
+const listOf = async who => (await call(who, 'GET', '/debts')).people.map(p => [p.person, p.amount]);
+
+test('whoever leaves takes along what they still owe', async () => {
+  await app.talk(lerato, [['paid Sam 100', 'I will ask Sam Smith'], ['leave household', 'Leave *Home*?'], ['yes', 'You left *Home*', 'You still owe Sam Smith *R 200.00* (Dinner). That is on your own list now']]);
+  assert.deepEqual([await listOf(lerato), await listOf(sam)], [[['Sam Smith', -200]], [['Lerato', 300]]]);
+  const [left, question] = await notices(sam);
+  assert.match(left.text, /\*Lerato M\* is no longer in \*Home\*, and what they logged went with them\.\nWhat they owe you stays on your list\./);
+  assert.match(question.text, /says they paid you back \*R 100\.00\*/);
+  await app.tap(sam, question.buttons[0].id);
+  assert.deepEqual(await listOf(sam), [['Lerato', 200]]);
+  await app.talk(lerato, [['paid Sam 200', 'All settled with Sam Smith']]);
+  assert.deepEqual(await listOf(lerato), []);
+});
+
+test('who stays keeps what they still owe the one who left', async () => {
+  await call(sam, 'POST', '/household/leave');
+  assert.match((await notices(lerato))[0].text, /\*Sam Smith\* is no longer in \*Home\*[\s\S]*You still owe Sam Smith \*R 300\.00\* \(Dinner\)\. That is on your own list now/);
+  assert.deepEqual([await listOf(lerato), await listOf(sam)], [[['Sam Smith', -300]], [['Lerato', 300]]]);
+});
+
+test('what they wrote down themselves is not written down twice', async () => {
+  await app.talk(lerato, [['I owe Sam 300 for dinner', 'You owe Sam *R 300.00*']]);
+  await call(sam, 'POST', '/household/leave');
+  assert.deepEqual(await listOf(lerato), [['Sam', -300]]);
+  assert.doesNotMatch((await notices(lerato))[0].text, /You still owe/);
+});
+
+test('another debt that they wrote down does not take the place of this one', async () => {
+  await app.talk(lerato, [['I owe Sam 100 for airtime', 'You owe Sam *R 100.00*']]);
+  await call(lerato, 'POST', '/household/leave');
+  assert.deepEqual((await app.prisma.debt.findMany({ where: { userId: lerato.id }, orderBy: { amount: 'asc' } })).map(d => [d.person, d.amount, d.note]), [['Sam Smith', -300, 'Dinner'], ['Sam', -100, 'airtime']]);
+});
+
+test('somebody who is taken out of the household hears about it', async () => {
+  await call(sam, 'DELETE', `/household/members/${lerato.id}`);
+  assert.match((await notices(lerato))[0].text, /\*Sam Smith\* took you out of \*Home\*\. Your own expenses came with you[\s\S]*You still owe Sam Smith \*R 300\.00\*/);
+  assert.equal((await fresh(lerato)).householdId, null);
+  assert.equal((await app.api(lerato, 'DELETE', `/household/members/${sam.id}`)).status, 404);
 });

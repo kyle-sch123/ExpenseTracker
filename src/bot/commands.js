@@ -24,8 +24,9 @@ import { changeCurrency } from '../services/expenses.js';
 import { MIME, buildExport, buildLogbook } from '../services/exporter.js';
 import { contribute, createGoal, deleteGoal, findGoal, listGoals, updateGoal } from '../services/goals.js';
 import {
-  createHousehold, getHousehold, joinHousehold, leaveHousehold, memberName,
+  createHousehold, getHousehold, joinHousehold, memberName,
 } from '../services/household.js';
+import { leaveHome } from '../services/leaving.js';
 import { listRecurring } from '../services/recurring.js';
 import { applyRuleToPast, deleteRule, learnRule, listRules } from '../services/rules.js';
 import { taxYearOverview } from '../services/tax.js';
@@ -366,6 +367,16 @@ async function deleteByName(ctx, said) {
     return named.amount ? ctx.refuse(answer) : ctx.reply(answer); // "it was 54" can then be about that amount
   }
   return askToDelete(ctx, entry);
+}
+
+/** "Cancel gym" stops a bill. "Cancel lunch", right after it, can only mean the expense. */
+async function cancelByName(ctx, said, isExpense) {
+  const stopped = await stopBill(ctx, said);
+  if (stopped !== false) return stopped;
+  const named = isExpense && readName(said, ctx.today);
+  const { entry } = (named && (named.name || named.amount) && await findNamed(ctx, named, { days: 1 })) || {};
+  if (entry) return askToDelete(ctx, entry);
+  return ctx.reply(`I don't track a bill called "${nameOfPlace(said)}". Send *bills* to see them.`);
 }
 
 // ── Goals ────────────────────────────────────────────────────────────────────
@@ -729,10 +740,10 @@ async function askToLeave(ctx) {
 export async function leaveNow(ctx, householdId) {
   if (householdId === 'no') return ctx.reply('👍 Nothing changed.');
   if (ctx.user.householdId !== householdId) return ctx.reply('You are no longer in that household.');
-  const { name, others, budgets } = await leaveHousehold(ctx.user);
+  const { name, others, budgets, owes } = await leaveHome(ctx.user);
   await ctx.done('final', { text: others.length ? 'You left the household. To come back you need a new code: ask someone in it to send me *household*.' : 'The household is closed. *create household* starts a new one.' });
   return ctx.reply([
-    `👋 You left *${name}*. Your own expenses came with you and are no longer shared.`,
+    `👋 You left *${name}*. Your own expenses came with you and are no longer shared.`, ...owes,
     budgets > 0 && (others.length ? 'The shared budgets stay with the others. Send *budget groceries 3000* to set one for yourself.' : 'Its budgets are yours now. Send *budgets* to see them.'),
   ].filter(Boolean).join('\n'));
 }
@@ -1019,7 +1030,7 @@ const COMMANDS = [
   }],
   ...BACK_COMMANDS,
   [/^(?:remove|delete|undo)\s+(.+)$/i, (ctx, m) => deleteByName(ctx, m[1])],
-  [/^(?:stop|cancel|unsubscribe(?:\s+from)?)\s+(.+)$/i, async (ctx, m) => (await stopBill(ctx, m[1])) || ctx.reply(`I don't track a bill called "${nameOfPlace(m[1])}". Send *bills* to see them.`)],
+  [/^(stop|cancel|unsubscribe(?:\s+from)?)\s+(.+)$/i, (ctx, m) => cancelByName(ctx, m[2], /^cancel$/i.test(m[1]))],
 
   // A period by itself: "last week", "november", "today"
   [/^.{3,40}$/, (ctx, m) => {

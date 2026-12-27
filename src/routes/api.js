@@ -28,9 +28,10 @@ import {
 import { buildPersonalData } from '../services/exporter.js';
 import { contribute, createGoal, deleteGoal, listGoals, updateGoal } from '../services/goals.js';
 import {
-  createHousehold, getHousehold, joinHousehold, leaveHousehold, memberName, removeMember, renameHousehold, renewCode,
+  createHousehold, getHousehold, joinHousehold, memberName, renameHousehold, renewCode,
 } from '../services/household.js';
 import { commitImport, previewCsv, previewTransactions } from '../services/importer.js';
+import { leaveHome, removeMember } from '../services/leaving.js';
 import { divideEntry, joinParts, suggestParts } from '../services/parts.js';
 import { extractStatement } from '../services/gemini.js';
 import {
@@ -532,7 +533,7 @@ router.get('/household', route(currentHousehold));
 router.post('/household', route(async (req, res) => { await createHousehold(req.user, req.body?.name); res.status(201); return currentHousehold(req); }));
 router.patch('/household', route(async req => { await renameHousehold(req.user, req.body?.name); return currentHousehold(req); }));
 router.post('/household/join', route(async req => { await joinHousehold(req.user, req.body?.code); return currentHousehold(req); }));
-router.post('/household/leave', route(async req => { await leaveHousehold(req.user); return currentHousehold(req); }));
+router.post('/household/leave', route(async req => { await leaveHome(req.user); return currentHousehold(req); }));
 router.post('/household/code', route(async req => { await renewCode(req.user); return currentHousehold(req); }));
 router.delete('/household/members/:id', route(async req => { await removeMember(req.user, req.params.id); return currentHousehold(req); }));
 

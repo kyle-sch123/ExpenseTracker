@@ -335,3 +335,22 @@ test('a typed answer counts for the last question only', async () => {
   assert.doesNotMatch(reply?.text || '', /You owe Sam/);
   assert.deepEqual(await open(), {});
 });
+
+test('"Naledi paid the rent" asks what it cost, or knows it from the bill', async () => {
+  await talk(['my mom bought groceries yesterday', 'How much did my mom pay for groceries?'], ['850', 'If my mom paid for you', '*I owe my mom 850 for groceries yesterday*'], ['[🤝 I owe it back]', 'You owe My mom *R 850.00*']);
+  await talk(['rent 8500 monthly on the 1st'], ['sam paid the rent', '*I owe Sam 8500 for rent*', '*Rent* is on your list of bills. Send *skip rent*'], ['skip rent', 'Skipped Rent']);
+  assert.deepEqual(await entries(), []);
+  // Neither of these is somebody who paid for them.
+  for (const text of ['the tenant paid the rent', 'acme paid the invoice', 'my boss paid for lunch']) assert.doesNotMatch((await app.say(user, text))[0].text, /How much did/, text);
+});
+
+test('"share it" shows a private expense to the household again, or splits it', async () => {
+  const naledi = await atHome();
+  const seen = async () => (await get('/receipts?view=all&limit=50', naledi)).entries.map(e => e.merchant).sort();
+  await talk(['ring 9000 surprise for naledi', '🔒 Private'], ['gift 350 private', '🔒 Private'], ['flowers 200 private', '🔒 Private']);
+  assert.deepEqual(await seen(), []);
+  await talk(['share it', '*Flowers*: *R 200.00*'], ['share the gift with naledi', '*Gift*: *R 350.00*']);
+  assert.deepEqual(await seen(), ['Flowers', 'Gift']);
+  await talk(['lunch 120'], ['share it', 'Who are you splitting Lunch with?'], ['sam', 'Sam owes you *R 60.00*'], ['share it with kim', 'Kim owes you *R 60.00*']);
+  assert.deepEqual(await open(), { Kim: 60 });
+});

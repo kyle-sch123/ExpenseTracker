@@ -69,7 +69,7 @@ async function budgetsToKeep(user, household) {
 }
 
 /**
- * Leaving takes your own expenses with you. The last one out closes it, and keeps its budgets.
+ * Leaving takes your own expenses with you. The last one out closes it, and keeps its budgets. What they owe each other: see leaving.js.
  * @param {string} [from] - only this household: when someone else removes them
  * @returns {Promise<Object>} the household as it was; `others` are the members who stay, `budgets` how many shared budgets it had
  */
@@ -99,30 +99,22 @@ export const leaveHousehold = inTurn(async (user, from) => {
 
 const notMember = () => new UserError('That person is not in your household.', { status: 404 });
 
-function requireOwner(user, household) {
+/** The household, for whoever started it. */
+export async function ownHousehold(user) {
+  const household = await getHousehold(user);
   if (!household) throw new UserError('You are not in a household.', { status: 404 });
   if (household.ownerId !== user.id) throw new UserError('Only the person who started the household can do that.', { status: 403 });
-}
-
-export async function removeMember(user, memberId) {
-  const household = await getHousehold(user);
-  requireOwner(user, household);
-  const member = household.members.find(m => m.id === memberId);
-  if (!member || member.id === user.id) throw notMember();
-  await leaveHousehold(member, household.id);
-  return member;
+  return household;
 }
 
 export const renewCode = inTurn(async (user) => {
-  const household = await getHousehold(user);
-  requireOwner(user, household);
-  return prisma.household.update({ where: { id: household.id }, data: { inviteCode: newCode() } });
+  const { id } = await ownHousehold(user);
+  return prisma.household.update({ where: { id }, data: { inviteCode: newCode() } });
 });
 
 export const renameHousehold = inTurn(async (user, name) => {
-  const household = await getHousehold(user);
-  requireOwner(user, household);
+  const { id } = await ownHousehold(user);
   const data = { name: cleanName(name, 40) };
   if (!data.name) throw new UserError('Please enter a name.');
-  return prisma.household.update({ where: { id: household.id }, data });
+  return prisma.household.update({ where: { id }, data });
 });

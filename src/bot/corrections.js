@@ -10,6 +10,7 @@
 import { SPAN_OF_TIME, addDays, addMonths, daysInMonth, extractDate, extractPeriod, findDate, makeYmd, monthNumber, readDeadline, toYmd } from '../utils/dates.js';
 import { findMerchant, normalizeMerchant } from '../config/merchants.js';
 import { categoryLabel, matchCategory } from '../config/categories.js';
+import { takeNumbers } from './longNumbers.js';
 import { PERSON } from './names.js';
 import { extractAmount, extractPayment, paymentMethod, readRhythm, takeAccount, takePrivate, takePromises } from './quickAdd.js';
 
@@ -265,12 +266,19 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
   const patch = value => ({ action: 'patch', patch: value });
   let m;
 
+  // "Token 1234 5678 9012 3456 7890", straight after the electricity.
+  const numbers = takeNumbers(text);
+  if (numbers && !numbers.rest && /\p{L}/u.test(numbers.notes[0])) return { ...patch({ note: numbers.notes.join(', ') }), onlyNow: true };
+
   // ── Splits and repeats ─────────────────────────────────────────────────────
-  if ((m = text.match(/^split\s+(?:(?:this|it|that)\s+)?(?:(\d{1,2})\s*ways?\s*)?(?:with\s+(.+))?$/i)) && (m[1] || m[2])) {
+  // "Share it" can also be said of what was kept private, see applyChange() in entries.js.
+  const isShare = /^shared?\b/i.test(text) && { isShare: true };
+  if (/^share\s+(?:it|this|that)$/i.test(text)) return { action: 'split', people: [], ...isShare };
+  if ((m = text.match(/^(?:split|shared?)\s+(?:(?:this|it|that)\s+)?(?:(\d{1,2})\s*ways?\s*)?(?:with\s+(?!(?:every(?:one|body)|the\s+(?:household|family|others))$)(.+))?$/i)) && (m[1] || m[2])) {
     const { people = [], shares, ways = m[1] } = m[2] ? readPeople(m[2], today) : {};
     const count = m[2]?.match(/^(\d{1,2})\s+(?:(?:other|of\s+my)\s+)?\p{L}+$/u); // "with 2 friends": their names are asked
     const isNames = !count && people.every(name => !/\d/.test(name));
-    return { action: 'split', people: isNames ? people : [], ...(isNames && shares && { shares }), ...((ways || count) && { ways: count ? Number(count[1]) + 1 : Number(ways) }) };
+    return { action: 'split', people: isNames ? people : [], ...isShare, ...(isNames && shares && { shares }), ...((ways || count) && { ways: count ? Number(count[1]) + 1 : Number(ways) }) };
   }
   if ((m = text.match(REPEATS))) {
     const recurring = m[1] ? readRhythm(m[1].replace(/^annual(?:ly)?\b/i, 'yearly').replace(/ (?:bill|expense|payment|cost|thing)\b/i, ''), today) : { frequency: 'monthly' };
@@ -454,12 +462,14 @@ const PAYS_FOR = /^(.{2,40}?)\s+(?:(?:will\s+)?(?:pays?|covers?|refunds?|reimbur
 const WARRANTY_OF = /^(?:the\s+)?(?:warranty|guarantee)\s+(?:on|for|of)\s+(.+)$/i;
 const RETURN_IT = /^(?:i\s+(?:can|must|have\s+to|need\s+to)\s+)?(?:return|exchange)\s+(?:the\s+|my\s+)?(.+?)\s+((?:by|before|within|until|till)\s+.+)$/i;
 const POINTS_BACK = /\b(?:it|last|latest|previous|that|this|one)\b/i;
-const SPLIT_IT = /^split\s+(?!with\b)(.+?)\s+(\d{1,2}\s*ways?\b.*|with\s+.+)$/i;
+const SPLIT_IT = /^(split|shared?)\s+(?!with\b)(.+?)\s+(\d{1,2}\s*ways?\b.*|with\s+.+)$/i;
 const HIDE_IT = /^hide\s+(.+?)(?:\s+from\s+.+)?$/i;
+const SHOW_IT = /^(?:unhide\s+(.+)|(?:show|share)\s+(.+?)\s+(?:to|with)\s+(?:every(?:one|body)|them|us|the\s+(?:household|family|others)))$/i;
+const SHARE_IT = /^share\s+(?!(?:.*\s)?(?:with|to)\b)(\D+)$/i;
 const TAG_IT = /^tag\s+([^#,]+?)\s+(?:(?:as|with|for)\s+)?(#?[\p{L}\d_-]+)$/iu;
 // "Make netflix monthly", "keep the ring private", "mark petrol as business", in the words that parseCorrection() reads.
 const MARK_AS = [
-  ['(?:private|hidden|secret|to\\s+myself)', () => 'private'], ['(?:shared|public|visible)', () => 'shared'],
+  ['(?:not|no\\s+longer)\\s+(?:private|hidden|secret)', () => 'not private'], ['(?:private|hidden|secret|to\\s+myself)', () => 'private'], ['(?:shared|public|visible)', () => 'shared'],
   ['(?:business|work)(?:\\s+expense)?', () => 'for work'], ['personal(?:\\s+expense)?', () => 'mark as personal'],
   ['(?:my\\s+)?(?:tax(?:es)?|sars)', () => 'for tax'],
   ['(monthly|weekly|yearly|annual(?:ly)?|every\\s+\\p{L}+)(?:\\s+(?:bill|expense|payment))?', often => often],
@@ -524,11 +534,13 @@ export function parseNamedChange(input, { today, custom = [] }) {
   }
 
   if ((m = text.match(HIDE_IT))) return about(m[1], 'private', 'sure');
+  if ((m = text.match(SHOW_IT))) return about(m[1] || m[2], 'not private', 'sure');
+  if ((m = text.match(SHARE_IT))) return about(m[1], 'share it', 'likely');
   if ((m = text.match(TAG_IT))) return about(m[1], `tag ${m[2]}`, 'likely');
   for (const [pattern, say] of MARK_AS) if ((m = text.match(pattern))) return about(m[1], say(m[2]), 'sure');
   if ((m = text.match(RETURN_IT))) return about(m[1], `return ${m[2]}`, 'likely');
   if ((m = text.match(CLAIM_IT))) return about(m[2], `claim ${m[1] || ''} from ${m[3]}`.replace(/\s+/g, ' '), 'sure');
-  if ((m = text.match(SPLIT_IT)) && !/^r?\s?\d/i.test(m[1])) return about(m[1], `split ${m[2]}`, 'sure'); // "split 600 with Sam" is new
+  if ((m = text.match(SPLIT_IT)) && !/^r?\s?\d/i.test(m[2])) return about(m[2], `${m[1]} ${m[3]}`, /^split$/i.test(m[1]) ? 'sure' : 'likely'); // "split 600 with Sam" is new
   if ((m = text.match(PAYS_FOR)) && !NO_NAME.test(m[1])) return about(m[2], `claim from ${m[1]}`, 'likely');
   if ((m = text.match(MOVE_TO))) {
     const place = readPlace(m[2], custom);

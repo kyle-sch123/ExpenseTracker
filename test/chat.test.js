@@ -435,9 +435,8 @@ test('a list without a shop is saved line by line, and the total line is not one
 });
 
 test('PINs, codes and phone numbers are not saved and not sent to AI', async () => {
-  for (const text of ['my pin is 1234', 'otp 482913', 'the code is 482913', 'call me on 082 555 0100']) {
-    assert.match(await say(text), /didn't get that/, text);
-  }
+  for (const text of ['my pin is 1234', 'otp 482913', 'the code is 482913']) assert.match(await say(text), /looks like a PIN or a code/, text);
+  assert.match(await say('call me on 082 555 0100'), /a phone or account number there, but no amount/);
   assert.equal(app.state.aiRequests.length, 0);
   assert.equal((await entries()).length, 0);
   assert.equal((await app.prisma.user.findUnique({ where: { id: user.id } })).name, 'Sam');
@@ -903,4 +902,30 @@ test('which bills were paid can be answered in words', async () => {
   const soon = days => new Date(Date.now() + 2 * 3_600_000 + days * 86_400_000).toISOString().slice(0, 10);
   await app.talk(user, [[`bill gym 450 monthly from ${soon(1)}`, '*Gym*'], ['paid', 'Do you mean this one?'], ['yes', '*Gym*: *R 450.00*', 'Counts as your Gym bill']]);
   await app.talk(user, [[`bill rent 5000 monthly from ${soon(2)}`, '*Rent*'], [`bill water 300 monthly from ${soon(3)}`, '*Water*'], ['paid all my bills', 'Did you pay all of these?'], ['yes', '2 saved: R 5,300.00']]);
+});
+
+test('"yes" does not say what an amount was for, and an emoji does', async () => {
+  for (const text of ['yes', 'yes please', 'ok']) await app.talk(user, [['45', 'What was the *R 45.00* for?'], [text, 'What was the *R 45.00* for?']]);
+  await app.talk(user, [['🍕', '✅ *Pizza*: *R 45.00*'], ['45'], ['☕ 60', '✅ *Coffee*: *R 60.00*'], ['sent 500 to 0821234567', 'What was the *R 500.00* for?'], ['mom', '✅ *Mom*: *R 500.00*', '📝 0821234567']]);
+  assert.equal((await entries()).length, 3);
+});
+
+test('"cancel lunch" is about the expense when no bill is called that', async () => {
+  await app.talk(user, [['lunch 120'], ['cancel lunch', 'Delete this one?', '*Lunch*: R 120.00'], ['yes', '🗑️ Removed'], ['cancel lunch', `I don't track a bill called "lunch"`]]);
+  await app.talk(user, [['gym 450 monthly'], ['cancel gym', '🛑 Stopped tracking Gym']]);
+});
+
+test('a new expense is no answer to "who pays it back?"', async () => {
+  await app.talk(user, [['petrol 600'], ['claim it', 'Who pays *Petrol* back?'], ['coffee 45', '✅ *Coffee*: *R 45.00*']]);
+  await app.talk(user, [['doctor 900'], ['claim it', 'Who pays *Doctor* back?'], ['discovery 800', '*Discovery* pays back *R 800.00* of it']]);
+});
+
+test('nothing of a code is kept, and a token is a note', async () => {
+  await app.talk(user, [
+    ['lunch 85'], ['coffee 45 pin 1234', 'looks like a PIN or a code'], ['it was 50', 'Do you mean *the message with a code*? Nothing was saved'],
+    ['call sam 0821234567', 'a phone or account number there, but no amount'], ['electricity 200'], ['token 1234 5678 9012 3456 7890', '📝 token 1234 5678 9012 3456 7890'],
+  ]);
+  const session = JSON.stringify(await app.prisma.session.findMany());
+  assert.doesNotMatch(session, /1234\b(?! 5678)/);
+  assert.deepEqual((await entries()).map(e => [e.merchant, e.total, e.note]), [['Lunch', 85, null], ['Electricity', 200, 'token 1234 5678 9012 3456 7890']]);
 });

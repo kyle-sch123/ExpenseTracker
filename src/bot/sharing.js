@@ -10,9 +10,9 @@ import { setSession } from '../services/conversationState.js';
 import { asListed, isKnown, nameKey, sharesOf } from '../services/debts.js';
 import { inOwnMoney, typed } from './amounts.js';
 import { readPeople } from './corrections.js';
-import { claimFor, justNow, saveEntries, shareNote, splitAs, splitNote } from './entries.js';
+import { claimFor, justNow, replyAbout, saveEntries, shareNote, splitAs, splitNote } from './entries.js';
 import { tryFollowUp } from './followUps.js';
-import { clean, entryLine, money } from './messages.js';
+import { clean, money } from './messages.js';
 import { EVERYONE, PERSON, PRONOUN, SUM, canBeName, canPayForMe, inSentence, people } from './names.js';
 import { askSum } from './people.js';
 import { parseQuickAdd, readMoney } from './quickAdd.js';
@@ -78,7 +78,7 @@ async function partOrNew(ctx, words) {
   const entry = await justNow(ctx);
   // "Split with Sam 200 and Lebo 100" can only be about something that is there already.
   if (shares.length > 1) {
-    if (entry) return ctx.reply(`${entryLine(entry, ctx.user, ctx.today, ctx.custom)}\n\n${await splitAs(ctx, entry, said)}`);
+    if (entry) return replyAbout(ctx, entry, await splitAs(ctx, entry, said));
     await ctx.refuse(`🤔 What do you share? Send it with the names, like *dinner 640 split with ${listOf(shares.map(s => `${inSentence(s.person)} ${typed(ctx, s)}`))}*.`);
     return true;
   }
@@ -172,7 +172,7 @@ async function shareOfLast(ctx, person, words, { isAsked = false } = {}) {
     return true;
   }
   if (!entry) return isAsked && waysIn(clean(words)) ? askSum(ctx, `Half of how much? What does ${inSentence(person)} owe you?`, `${person} owes me`) : false;
-  return ctx.reply(`${entryLine(entry, ctx.user, ctx.today, ctx.custom)}\n\n${await share(entry)}`);
+  return replyAbout(ctx, entry, await share(entry));
 }
 
 /** Who "he" is: the one person who shares this. Null when that can be anybody. */
@@ -205,7 +205,7 @@ async function paysOfLast(ctx, said, sum, { how, isOfIt }) {
     // Not somebody they had dinner with, but the medical aid.
     const isClaim = theirs ? theirs.isClaim : !canPayForMe(person, today) || (isOfIt && /^(?:pays?|(?:will|is)\s+pay(?:ing)?)\b/i.test(how) && !(await isKnown(user, name)));
     if (isClaim) await claimFor(ctx, entry, { person: name, amount, currency: user.currency });
-    else await ctx.reply(`${entryLine(entry, user, today, ctx.custom)}\n\n${await shareNote(ctx, entry, [{ person: name, amount }])}`);
+    else await replyAbout(ctx, entry, await shareNote(ctx, entry, [{ person: name, amount }]));
     return true;
   }
   if (isOwed) return false; // a debt by itself, see people.js

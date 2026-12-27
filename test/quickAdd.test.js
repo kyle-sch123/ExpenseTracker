@@ -874,3 +874,54 @@ test('bills keep the date they are first due', () => {
   assert.deepEqual(due('cleaner 350 every friday starting 8 jan'), ['Cleaner', 350, 'weekly', '2027-01-08']);
   assert.deepEqual(due('insurance 1200 monthly from Discovery'), ['Discovery', 1200, 'monthly', null]);
 });
+
+test('a phone, meter or account number is a note, and never the amount or a part of the name', () => {
+  const read = text => parse(text)?.map(e => [e.merchant, e.amount, e.note]);
+  const cases = {
+    'airtime 50 mtn 0821234567': ['MTN', 50, '0821234567'],
+    'airtime 50 for 0821234567': ['Airtime', 50, '0821234567'],
+    '0821234567 airtime 50': ['Airtime', 50, '0821234567'],
+    'airtime 50 082 123 4567': ['Airtime', 50, '082 123 4567'],
+    'airtime 50 +27 82 123 4567': ['Airtime', 50, '+27 82 123 4567'],
+    'airtime 50 to 27821234567 yesterday': ['Airtime', 50, '27821234567'],
+    'lunch with sam (0821234567) 200': ['Lunch with Sam', 200, '0821234567'],
+    'electricity 200 meter 04123456789': ['Electricity', 200, 'meter 04123456789'],
+    'electricity 200 token 1234 5678 9012 3456 7890': ['Electricity', 200, 'token 1234 5678 9012 3456 7890'],
+    'electricity 200, token: 12345678901234567890': ['Electricity', 200, 'token 12345678901234567890'],
+    'paid plumber 850 to account 62001234567': ['Plumber', 850, 'account 62001234567'],
+    'eft 850 plumber fnb 62001234567 branch 250655': ['Plumber', 850, 'fnb 62001234567, branch 250655'],
+    'sent 500 to 0821234567': [null, 500, '0821234567'],
+    // These are no such numbers.
+    'water meter 12500': ['Water Meter', 12500, null],
+    'car 1200500.50': ['Car', 1200500.5, null],
+    'petrol 600 12/12/2026': ['Petrol', 600, null],
+  };
+  for (const [text, expected] of Object.entries(cases)) assert.deepEqual(read(text), [expected], text);
+  assert.deepEqual(read('airtime 50 0821234567, airtime 30 0837654321'), [['Airtime', 50, '0821234567'], ['Airtime', 30, '0837654321']]);
+  for (const text of ['0821234567', 'call sam 0821234567', 'my number is 0821234567']) assert.equal(read(text), undefined, text);
+  const [bill] = parse('rent 8500 to account 62001234567 monthly');
+  assert.deepEqual([bill.merchant, bill.amount, bill.note, bill.recurring.frequency], ['Rent', 8500, null, 'monthly'], 'the note of a bill is a part of its name');
+});
+
+test('an emoji says what it was when no word does', () => {
+  const read = text => parse(text).map(e => [e.merchant, e.amount, e.category]);
+  const cases = {
+    '☕ 45': [['Coffee', 45, 'dining']], '45 ☕️': [['Coffee', 45, 'dining']], '⛽ 600': [['Petrol', 600, 'gas']], '🍔🍟 95': [['Burger', 95, 'dining']],
+    '🛒 850': [['Groceries', 850, 'groceries']], '💇🏽‍♀️ 250': [['Haircut', 250, 'personal']], '✈️ 2500': [['Flight', 2500, 'travel']],
+    '☕ 45, 🍕 120': [['Coffee', 45, 'dining'], ['Pizza', 120, 'dining']], 'lunch 120, ☕ 45': [['Lunch', 120, 'dining'], ['Coffee', 45, 'dining']],
+    'lunch 🍔 120': [['Lunch', 120, 'dining']], '☕ 45 at spar': [['Spar', 45, 'groceries']], '😀 45': [[null, 45, null]], '👍 45': [[null, 45, null]],
+  };
+  for (const [text, expected] of Object.entries(cases)) assert.deepEqual(read(text), expected, text);
+  const custom = [{ name: 'car', label: 'Car', emoji: '🚗' }];
+  assert.equal(parse('🚗 600', custom)[0].merchant, 'Car', 'the emoji of a category of their own');
+});
+
+test('a surprise is not for the others to see', () => {
+  const read = text => parse(text).map(e => [e.merchant, Boolean(e.isPrivate)]);
+  const hidden = {
+    'ring 9000 surprise for naledi': 'Ring', 'ring 9000 its a surprise': 'Ring', "ring 9000, it's a surprise for my wife": 'Ring', 'ring 9000 as a surprise': 'Ring', 'surprise gift 350': 'Gift',
+    'surprise party 3000': 'Surprise Party', 'surprise for naledi 500': 'Surprise for Naledi', 'ring for naledi surprise 9000': 'Ring for Naledi Surprise',
+  };
+  for (const [text, name] of Object.entries(hidden)) assert.deepEqual(read(text), [[name, true]], text);
+  for (const text of ['kinder surprise 25', '25 kinder surprise']) assert.deepEqual(read(text), [['Kinder Surprise', false]], text);
+});

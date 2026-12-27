@@ -307,3 +307,21 @@ test('tags, bills and tax in other words', () => {
   says('claim from Acme', { action: 'claim', person: 'Acme' });
   says('tax medical', { action: 'patch', patch: { taxCategory: 'medical' } });
 });
+
+test('sharing is splitting with somebody, or showing it to the household again', () => {
+  assert.deepEqual(read('share it'), { action: 'split', people: [], isShare: true });
+  assert.deepEqual(read('share it with sam'), { action: 'split', people: ['sam'], isShare: true });
+  assert.deepEqual(read('shared with sam and kim'), { action: 'split', people: ['sam', 'kim'], isShare: true });
+  for (const text of ['share it with everyone', 'share it with the household', 'not private', 'no longer private']) assert.deepEqual(patchOf(text), { isPrivate: false }, text);
+  const named = text => { const { name, said, certainty } = parseNamedChange(text, { today: TODAY }) || {}; return [name, said, certainty]; };
+  assert.deepEqual(named('make the gift not private'), ['gift', 'not private', 'sure']);
+  assert.deepEqual(named('unhide the gift'), ['gift', 'not private', 'sure']);
+  assert.deepEqual(named('show the gift to everyone'), ['gift', 'not private', 'sure']);
+  assert.deepEqual(named('share the lunch with sam'), ['lunch', 'share with sam', 'likely']);
+});
+
+test('a token or a meter number is a note', () => {
+  assert.deepEqual(read('token 1234 5678 9012 3456 7890'), { action: 'patch', patch: { note: 'token 1234 5678 9012 3456 7890' }, onlyNow: true });
+  assert.deepEqual(patchOf('meter: 04123456789'), { note: 'meter 04123456789' });
+  assert.equal(read('0821234567'), null, 'whose number is that?');
+});

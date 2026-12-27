@@ -1,7 +1,7 @@
 // Chat about money between people: lending, paying back, who paid for whom, and
 // what an employer, client or medical aid pays back. Sharing a new expense is in sharing.js.
 
-import { matchCategory } from '../config/categories.js';
+import { isIncomeCategory, matchCategory } from '../config/categories.js';
 import { findMerchant, merchantKey } from '../config/merchants.js';
 import { inOwnMoney, typed } from './amounts.js';
 import { I, PAID, PERSON, PRONOUN, SUM, THEY, canBeName, canPayForMe, inSentence, people } from './names.js';
@@ -15,6 +15,7 @@ import {
   addDebt, asListed, housemateCalled, housematesOf, isCalled, isKnown, nameKey, openDebts, openWith, openWithAny, openWithUser, whoIs, writeOffDebt,
 } from '../services/debts.js';
 import { updateEntry } from '../services/expenses.js';
+import { findRecurring } from '../services/recurring.js';
 import { denyPayment, openQuestions, owedAtHome, repayAtHome, settleWith } from '../services/repayments.js';
 import { accountNote, justNow, saveEntries } from './entries.js';
 import { clean, money, plural } from './messages.js';
@@ -572,7 +573,7 @@ function paidBy(ctx, person, text) {
 }
 
 /** "Sam paid for lunch 150" could be read two ways, so it asks. */
-async function paidForMe(ctx, person, text) {
+async function paidForMe(ctx, person, text, { bill } = {}) {
   const isSomeone = PRONOUN.test(person) || /^(?:someone|somebody)$/i.test(person);
   const paid = paidBy(ctx, isSomeone ? 'Sam' : person, text);
   if (!paid) return false;
@@ -584,6 +585,7 @@ async function paidForMe(ctx, person, text) {
   return ctx.refuse(paragraphs(
     `🤝 If ${paid.name} paid for you, send *${owe}*.\nIf it was your own money, just send *${own}*.`,
     mate && `👪 Is it for both of you? Then let ${paid.name} send *${own}*, and it counts once for your household.`,
+    bill && `🔁 *${bill.merchant}* is on your list of bills. Send *skip ${bill.merchant.toLowerCase()}*, and I leave it for this time.`,
   ), [
     { id: `cmd:${owe}`, title: '🤝 I owe it back' }, { id: `log:${own}`, title: '💸 My own money' }, { id: 'never-mind', title: '🎁 Nothing to log', also: '(?:(?:an?|his|her|their|my) )?(?:treat|gift|present)|nothing|(?:for )?free' },
   ]);
@@ -595,6 +597,19 @@ async function boughtFor(ctx, person, text, { isForMe = false } = {}) {
   if (!canPayForMe(person, ctx.today) || (!isForMe && !thingBefore(text))) return false;
   const known = isForMe || await isKnown(ctx.user, person) || !matchCategory(person, ctx.custom);
   return known ? paidForMe(ctx, person, text) : false;
+}
+
+/** "Naledi paid the rent", "my mom bought groceries": what did it cost, or is it a bill of theirs? */
+async function paidSomething(ctx, person, words) {
+  if (/\d/.test(words) || PRONOUN.test(person) || !canPayForMe(person, ctx.today)) return false;
+  const { rest, date, found = '' } = findDate(words, ctx.today);
+  const what = cut(thingIn(clean(rest).replace(/^(?:for\s+)?(?:(?:me|us)\s+)?(?:for\s+)?/i, '')), 60).trim();
+  const bill = what && await findRecurring(ctx.user, what);
+  const category = matchCategory(what, ctx.custom);
+  if (!bill && (!category || isIncomeCategory(category))) return false; // "Sam paid the rest", "Acme paid the invoice"
+  const after = `for ${what}${date ? ` ${found.trim()}` : ''}`;
+  if (!bill) return askSum(ctx, `How much did ${inSentence(person)} pay for ${what.toLowerCase()}?`, `${person} paid`, after);
+  return paidForMe(ctx, person, `${typed(ctx, bill)} ${after}`, { bill });
 }
 
 /** "Sam and I paid 300 for dinner": who put the money down decides who owes what. "300 each" is what each of them paid. */
@@ -734,4 +749,5 @@ export const PEOPLE_COMMANDS = [
   people(`${SUM}\\s+(?:back\\s+)?from\\s+${PERSON}${TAIL}`, (ctx, m) => settle(ctx, m[2], `${m[1]} ${m[3] || ''}`, 1)),
   people(`${SUM}\\s+(?:back\\s+)?to\\s+${PERSON}${TAIL}`, (ctx, m) => settle(ctx, m[2], `${m[1]} ${m[3] || ''}`, -1)),
   people(`${I}${PAID}(?:\\s+back)?\\s+${PERSON}${TAIL}`, (ctx, m) => iPaid(ctx, m[1], m[2])),
+  people(`${THEY}(?:paid|bought|got|covered|treated|sponsored)\\s+(.+)`, (ctx, m) => paidSomething(ctx, m[1], m[2])),
 ];
