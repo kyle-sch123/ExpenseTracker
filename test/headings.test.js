@@ -183,6 +183,36 @@ test('"bills:" with a list can be what was paid, or what comes back every month'
   }
 });
 
+test('a rhythm or a day at the end is for the whole list', async () => {
+  const [RENT, GYM, NETFLIX] = ['bill Rent 8500 monthly', 'bill Gym 450 monthly', 'bill Netflix 199 monthly'];
+  await each([
+    ['bills: rent 8500, gym 450 and netflix 199 a month', RENT, GYM, NETFLIX], ['bills: rent 8500, gym 450, all on the 1st', RENT, GYM], ['debit orders: gym 450, netflix 199 on the 5th', GYM, NETFLIX],
+    ['bill rent 8500, gym 450', RENT, GYM], ['bill gym 450 monthly, coffee 45', 'Coffee 45 dining', GYM],
+  ]);
+  await newUser();
+  await talk(['bills: rent 8500, gym 450 and netflix 199 a month on the 1st', /^🔁 \*Rent\*: R 8,500\.00 monthly\n🔁 \*Gym\*: R 450\.00 monthly\n🔁 \*Netflix\*: R 199\.00 monthly\nNext due: [^\n]*\b1 [A-Z]/]);
+  await newUser();
+  await talk(['bill rent 8500 monthly on the 1st and netflix 199 monthly on the 5th', /\*Rent\*: R 8,500\.00 monthly\nNext due: [^\n]*\b1 [A-Z]/, /\*Netflix\*: R 199\.00 monthly\nNext due: [^\n]*\b5 [A-Z]/]);
+});
+
+test('the day of a bill can come in the next message', async () => {
+  const due = async () => (await app.prisma.recurring.findMany({ orderBy: { createdAt: 'asc' } })).map(b => b.anchorDay);
+  await talk(['bill rent 8500 monthly'], ['its due on the 1st', /\*Rent\*[^\n]*\n?[^\n]*\b1 [A-Z]/]);
+  assert.deepEqual(await due(), [1]);
+  await talk(['bill gym 450 monthly'], ['rent on the 3rd, gym on the 5th', '*Rent*', '*Gym*']);
+  assert.deepEqual(await due(), [3, 5]);
+  // A day that has passed is one to look at.
+  const next = async () => (await app.prisma.recurring.findMany({ orderBy: { createdAt: 'asc' } })).map(b => b.nextDue);
+  const before = await next();
+  await talk(['bill netflix 199 monthly'], ['yesterday', '📊 *Yesterday*']);
+  assert.deepEqual((await next()).slice(0, 2), before);
+  assert.equal((await stored(app.prisma, today)).length, 3);
+  // Without those bills it is unknown what they mean.
+  await newUser();
+  app.state.answerAi = () => heard({ intent: 'other' });
+  await talk(['rent on the 3rd, gym on the 5th', "I didn't get that"]);
+});
+
 test('one question asks when several things must be paid', async () => {
   await talk(['must pay\nrent 8500\nplumber 900\ngardener 300', 'When must *Rent*, *Plumber* and *Gardener* be paid?'], ['friday', '*Rent*', '*Plumber*', '*Gardener*']);
   assert.deepEqual(await stored(app.prisma, today), ['bill Rent 8500 once', 'bill Plumber 900 once', 'bill Gardener 300 once']);

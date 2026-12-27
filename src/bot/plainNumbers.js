@@ -28,6 +28,26 @@ const WHEN = `(?:on\\s+)?(?:(?:last|this)\\s+)?(?:yesterday|today|(?:mon|tues?|w
 const IS_WHEN = new RegExp(`(?:^|\\s)${WHEN}$`, 'iu');
 const PAID_FOR_LONG = '(?:payments?|re-?payments?|instal+ments?|loan|finance|lease|contract|rent|policy|insurance|subscription|membership|bond|levy)';
 
+const GAVE_ON = '(?:(?:i|we)\\s+)?(?:(?:have|just|already)\\s+)*(sent|gave|transferred|handed)(?!\\s+(?:me|us)\\s)';
+const MY_PAY = '(?:my|our)\\s+(?:(?:whole|full|entire|last)\\s+)?(?:salary|wages?|pay|bonus|income)';
+
+// "Got 50 change", "my change is 50", "50 change"
+const GOT_BACK = `(?:and\\s+|with\\s+)?(?:(?:(?:i|we)\\s+)?(?:got|received|had|have)\\s+(?:back\\s+)?(?:only\\s+)?)?(?:(?:(?:my|the)\\s+)?change\\s+(?:(?:is|was|of|=|:)\\s*)?(${N})|(${N})\\s+(?:in\\s+|back\\s+(?:in\\s+|as\\s+)?)?change(?:\\s+back)?)`;
+// Where one thing begins, and where it ends
+const START = '^|[,;\\n]\\s*|\\b(?:and|but)\\s+';
+const STOPS = '(?=\\s*(?:$|[.!,;\\n]|(?:and|but)\\s))';
+// "a month", "on the 1st of every month"
+const EVERY_SO_OFTEN = '(?:on\\s+)?(?:the\\s+\\d{1,2}(?:st|nd|rd|th)\\s+(?:of\\s+)?)?(?:(?:a|per|each|every)\\s+(?:month|week|friday|weekend)|monthly|weekly)(?:\\s+on\\s+the\\s+\\d{1,2}(?:st|nd|rd|th))?';
+
+const WEEKDAY = '(?:mon|tues|wednes|thurs|fri|satur|sun)day';
+const RHYTHM = `(?:weekly|monthly|(?:every|each)\\s+(?:week|month|${WEEKDAY}))`;
+const A_MONTH = `(?:${RHYTHM}|(?:a|per)\\s+(?:week|month))`;
+
+const RIDE = '(?:taxi|uber|bolt|indriver?|cab|bus|train|gautrain|metrorail|flights?|ferry|lift|ride|transport)';
+const BACK = '(?:back(?:\\s+home)?|home)';
+const AND = '(?:\\s*[,;&+]\\s*(?:and\\s+)?|\\s+(?:(?:and|en|then|plus)\\s+)?)';
+const bothWays = (sum, other) => `${markOf(sum)}${round2(valueOf(sum) + valueOf(other))}`;
+
 const isProduct = (sum, count, one) => valueOf(sum) === round2(Number(count) * valueOf(one));
 const SUM_BEFORE = new RegExp(`(${N})\\s+(?:for\\s+)?$`, 'iu');
 
@@ -62,6 +82,18 @@ const RULES = [
   rule(`(${N})(?:\\s?-?ish|\\s+or\\s+so|\\s+odd|\\s+rand\\s+or\\s+so)(?![\\p{L}])`, '$1'),
   // "KFC 120, I think, and uber 60"
   rule(`(${N})[\\s,]+(?:i\\s+(?:think|guess|believe|reckon|suppose)|if\\s+i\\s+remember(?:\\s+(?:correctly|right))?|or\\s+something(?:\\s+like\\s+that)?)(?=\\s*(?:$|[,;.]|(?:and|&|en)\\s))`, '$1'),
+  // "I'm paid 2300 weekly", "I get paid weekly 2300 on fridays", "I earn every month 23000", in the words that are read
+  rule(`^(?:i\\s*['’]?m|i\\s+am|we\\s*['’]?re|we\\s+are)\\s+paid\\s+(?=(?:${RHYTHM}\\s+)?${N}(?!\\s+(?:for|by|from)\\s))`, 'i get paid '),
+  rule(`^((?:(?:i|we)\\s+(?:get\\s+paid|earn|make|get)))\\s+(${RHYTHM})[\\s,]+(${N})(?=\\s*(?:$|[,;.]|(?:and|on|after|before|but)\\s))`, '$1 $3 $2'),
+  rule(`^((?:(?:i|we)\\s+(?:get\\s+paid|earn|make|get)))\\s+(${N})\\s+(?:weekly|(?:every|each|a|per)\\s+week)\\s+on\\s+(?:a\\s+)?(${WEEKDAY})s?(?![\\p{L}])`, '$1 $2 every $3'),
+  // "I earn 23000 a month at the moment", "I earn 23000 a month and 3000 from tutoring"
+  rule(`((?:${START})(?:i|we)\\s+(?:earn|make|get\\s+paid)\\s+${N}\\s+${A_MONTH})\\s+(?:at\\s+(?:the\\s+moment|present)|(?:right\\s+)?now|currently|these\\s+days)${STOPS}`, '$1'),
+  rule(`((?:${START})(?:i|we)\\s+(?:earn|make|get|get\\s+paid)\\s+${N}\\s+(${A_MONTH})\\s+and\\s+)(${N})(?:\\s+(${A_MONTH}))?(?=\\s+(?:from|with)\\s)`,
+    (found, salary, often, sum, rhythm) => `${salary}i get ${sum} ${rhythm || often}`),
+  // "I make 3000 a month from tutoring", "we earn 800 a week selling clothes", "I earn an extra 500 a week": money that comes in next to a salary
+  rule(`(${START})((?:i|we)\\s+)(?:(?:also|usually|normally|sometimes)\\s+)?(?:make|earn|bring\\s+in|get\\s+paid)\\s+(?:(?:an?\\s+)?(extra)\\s+)?(?:(?:about|around|roughly)\\s+)?(${N})\\s+(?:(extra)\\s+)?(${A_MONTH})(?:\\s+(extra))?`
+    + `(?:\\s+(?:(?:from|with|by|as|at|for|through|via)\\s+|(?=\\p{L}+ing\\s?))(?:(?:my|an?|the)\\s+)?(?:doing\\s+)?([^\\d,;.\\n]{3,30}?))?${STOPS}`,
+    (found, start, who, extra, sum, extra2, rhythm, extra3, from) => (from || extra || extra2 || extra3 ? `${start}${who}get ${sum} ${rhythm} from ${from || 'extra work'}` : found)),
   // "My salary is 22000 paid rent 8500"
   rule(`(\\s(?:is|are|=|earn|make)\\s+${N})\\s+(?=(?:(?:i|we)\\s+)?(?:(?:have|just|already|today)\\s+)*(?:paid|bought|spent)\\s+(?!(?:on|in|by|at|via|with|from|for|today|yesterday|cash|card|eft|already|now|last|this)\\b)\\p{L}[^,;\\d]*\\d)`, '$1, '),
   rule('(\\d.*?)[\\s,;.]+(?:units?\\s*:|(?<!\\d\\s+)units?)\\s*(\\d+(?:[.,]\\d+)?)(?:\\s*kwh)?(?=\\s*(?:$|[.,;]))', '$1 ($2 units)'),
@@ -90,6 +122,15 @@ const RULES = [
   // "Lent Sam 200 (for petrol)"
   rule(`^((?:(?:i|we)\\s+)?(?:lent|borrowed|gave|owe)\\s.*${N}|\\p{L}.*\\sowes?\\s.*${N})\\s*\\((?:for\\s+)?([^()\\d]{2,60})\\)$`, (found, said, what) => `${said}${IS_WHEN.test(what) ? '' : ' for'} ${what}`),
 
+  // "Taxi 15 there and 18 back", "uber 120 to town and 95 back", "uber to work 80, home 95", "taxi 15 to and 15 from work"
+  rule(`(?<![\\p{L}\\d.,])(${N})\\s+(?:there|going(?:\\s+there)?|one\\s+way)${AND}(${N})\\s+(?:(?:coming|going)\\s+)?${BACK}${END}`, (found, sum, back) => `${bothWays(sum, back)} (there and back)`),
+  rule(`(?<![\\p{L}\\d.,])(${N})(\\s+for\\s+(?:(?:the|a|an|my)\\s+)?${RIDE})\\s+there${AND}(${N})\\s+(?:coming\\s+)?${BACK}${END}`, (found, sum, ride, back) => `${bothWays(sum, back)}${ride} (there and back)`),
+  rule(`(\\b${RIDE}\\s+)(${N})\\s+(to\\s+[^\\d,;()]{2,25}?)${AND}(${N})\\s+(?:coming\\s+)?${BACK}${END}`, (found, ride, sum, where, back) => `${ride}${bothWays(sum, back)} (${where} and back)`),
+  rule(`(\\b${RIDE}\\s+(?:there|to\\s+[^\\d,;()]{2,25}?)\\s+)(${N})${AND}(?:(${N})\\s+(?:coming\\s+)?${BACK}${END}|${BACK}\\s+(${N}))`,
+    (found, ride, sum, before, after) => `${ride.replace(/\s+there\s+$/i, ' ')}${bothWays(sum, before || after)} (there and back)`),
+  rule(`(?<![\\p{L}\\d.,])(${N})\\s+to\\s+and\\s+(${N})\\s+from\\s+([^\\d,;()]{2,25}?)(?=\\s*(?:$|[,;.]))`, (found, sum, back, where) => `${bothWays(sum, back)} (to and from ${where})`),
+  rule(`(\\b${RIDE}\\s+(?:${N}\\s+)?)there\\s+and\\s+back${END}`, '$1(there and back)'),
+
   // "Lunch 85 each for 4", "tyres 800 each x4", "airbnb 800 pn 3 nights", "lunch 4 people 85 each", "taxi 18 twice", "taxi 18 each way"
   rule(`(?<=\\p{L}[\\s,]+)(?:for\\s+)?(\\d{1,2})\\s+${THEM}[\\s,]+(?:at\\s+|@\\s*)?(${N})\\s*${EACH}${STOP}`, (found, count, sum, at, line) => (
     // "Sam owes me 200 for 2 tickets at 100 each" says it already.
@@ -100,6 +141,33 @@ const RULES = [
 
   // "Fridge 6000 in 12 payments of 550": what is paid is the payments.
   rule(`(?<=\\p{L})\\s+${N}[\\s,]+(?:(?:in|over|as|with|on|paid\\s+(?:off\\s+)?in)\\s+)?(?=\\d{1,2}\\s+(?:(?:equal|monthly|easy)\\s+)*(?:payments|instal+ments)\\s+of\\s+(?:r\\s?)?\\d)`, ' '),
+  // "Paid 500 at PnP, got 50 change": 450 was spent. "PnP 450, my change is 50": the 50 is no expense.
+  rule(`^((?:(?:i|we)\\s+)?(?:(?:have|just)\\s+)*(?:paid|gave|handed(?:\\s+over)?|used))\\s+(?:(?:with|them|him|her|the\\s+(?:cashier|till))\\s+)?(${N})(\\s+(?:cash\\s+)?(?:at|for|to|in)\\s+[^\\d,;]+?|\\s+cash)?[\\s,.;]+${GOT_BACK}$`,
+    (found, paid, given, where = '', before, after) => { const [sum, change] = [valueOf(given), valueOf(before || after)]; return sum > change ? `paid ${markOf(given)}${round2(sum - change)} (change ${(before || after).trim()})${where}` : found; }),
+  rule(`(${N}(?:\\s+(?:cash|card))?(?:\\s+(?:at|from)\\s+[^\\d,;]{2,25}?)?)(?:\\s*[,.;]\\s*|\\s+)${GOT_BACK}(?=\\s*(?:$|[,.;]))`, (found, what, before, after) => `${what} (change ${(before || after).trim()})`),
+  // "My target was 300 but I spent 450 at Woolies"
+  rule(`^(?:my|our|the)\\s+(?:\\p{L}+\\s+)?(?:target|budget|limit|max(?:imum)?|goal)\\s+(?:was|is)\\s+(?:only\\s+)?${N}[\\s,]+(?:but|and|so)\\s+(?=(?:i|we)\\s+(?:(?:already|still|just|actually|ended\\s+up)\\s+)*(?:spent|paid|bought|spending|paying)\\s.*\\d)`, ''),
+  // "I get paid 14500 on the 25th", "I get paid 2300 every friday"
+  rule(`(${START})(?:i|we)\\s+(?:always\\s+|usually\\s+)?get\\s+paid\\s+(${N})\\s+(?:every\\s+month\\s+|monthly\\s+|a\\s+month\\s+)?on\\s+(?:the\\s+)?(\\d{1,2}(?:st|nd|rd|th))(?:\\s+(?:of\\s+)?(?:the|every|each)\\s+month)?${STOPS}`, '$1salary $2 monthly on the $3'),
+  rule(`(${START})(?:i|we)\\s+(?:always\\s+|usually\\s+)?get\\s+paid\\s+(${N})\\s+(every\\s+(?:(?:second|other|2nd)\\s+)?(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|two\\s+weeks|2\\s+weeks|fortnight))${STOPS}`, '$1salary $2 $3'),
+  // "I make 6000 to 8000 a month": at least the lower one
+  rule(`((?:i|we)\\s+(?:earn|make|get|take\\s+home)\\s+)(?:(?:between|from|about|around)\\s+)?(${N})\\s*(?:to|-|–|and|or)\\s*${N}(?=\\s+(?:(?:a|per|each|every)\\s+(?:month|week|day)|monthly|weekly|p\\.?m\\.?)${END})`, '$1$2'),
+  // "I have a balance of 3200 in my account", "I have 3200 left till payday", "my credit card is maxed out at 15000"
+  rule(`((?:i|we)\\s+have\\s+)a\\s+balance\\s+of\\s+(?=${N})`, '$1'),
+  rule(`((?:i|we)\\s+(?:only\\s+)?have\\s+(?:only\\s+)?${N}(?:\\s+left)?)\\s+(?:to\\s+last\\s+(?:me\\s+)?)?(?:till?|until)\\s+(?:the\\s+(?:\\d{1,2}(?:st|nd|rd|th)|end\\s+of\\s+(?:the\\s+)?month)|\\d{1,2}(?:st|nd|rd|th)|(?:next\\s+)?pay\\s?day|month[\\s-]?end|(?:next\\s+)?(?:week|month|(?:mon|tues|wednes|thurs|fri|satur|sun)day))${STOPS}`, '$1'),
+  rule(`(${START})(?:my\\s+)?([^\\d,;\\n]{0,20}?\\bcredit\\s?card)\\s+is\\s+(?:now\\s+)?(?:maxed(?:\\s+out)?|full)\\s+(?:(?:at|on|with)\\s+)?(${N})${STOPS}`, '$1balance $2 $3'),
+  // "Salary 32000 after tax" is what came in.
+  rule(`^((?:(?:got|received|my)\\s+)*(?:salary|wages?|pay|bonus|income)${END}.*?)\\s+after\\s+(?:tax|deductions)${END}`, '$1'),
+  // "My boyfriend gives me 2000 every month (for groceries)" is what they get.
+  rule(`(?<=${START})(?!(?:i|we|it|that|this|which|who)\\s)((?:(?:my|our|the)\\s+)?\\p{L}[\\p{L}'’-]*(?:\\s+(?!(?:and|or)\\s)\\p{L}[\\p{L}'’-]*)?)\\s+(?:(?:always|still|also|now|usually)\\s+)*(?:gives?|sends?|pays?|transfers?|deposits?)\\s+(?:me|us)\\s+(${N})\\s+(?:for\\s+([^\\d,;]{2,30}?)\\s+)?(${EVERY_SO_OFTEN})(?:\\s+for\\s+([^\\d,;\\n]{2,30}?))?${STOPS}`,
+    (found, who, sum, what, often, what2) => (/\b(?:boss|work|employer|company|job)$/i.test(who) ? `i earn ${sum} ${often}` : `i get ${sum} ${what || what2 ? `${(what || what2).replace(/^(?:the|my|our)\s+/i, '')} money ` : ''}from ${who} ${often}`)),
+  // "Sam gives me 200": it is there. "Sam pays me 200" may still have to come.
+  rule(`^((?!(?:i|we|it|that|this|which|who)\\s)(?:(?:my|our|the)\\s+)?\\p{L}[\\p{L}'’-]*)\\s+(give|send)s\\s+(me|us)\\s+(${N})$`, (found, who, does, me, sum) => `${who} ${does === 'give' ? 'gave' : 'sent'} ${me} ${sum}`),
+  // "Gave my wife 5000 from my salary", "gave my wife my salary 5000", "sent my salary to my wife 5000"
+  rule(`^${GAVE_ON}\\s+([^\\d,]{2,40}?)\\s+(${N})\\s+(?:out\\s+)?(?:of|from)\\s+${MY_PAY}$`, '$1 $3 to $2'),
+  rule(`^${GAVE_ON}\\s+([^\\d,]{2,40}?)\\s+${MY_PAY}\\s+(?:of\\s+)?(${N})$`, '$1 $3 to $2'),
+  rule(`^${GAVE_ON}\\s+${MY_PAY}\\s+(?:of\\s+)?(?:(${N})\\s+)?to\\s+(?!(?:my\\s+|the\\s+)?(?:\\p{L}+\\s+)?(?:savings?|account|bank|card)${END})([^\\d,]{2,40}?)(?:\\s+(${N}))?$`,
+    (found, sent, sum, who, later) => (Boolean(sum) === Boolean(later) ? found : `${sent} ${sum || later} to ${who}`)),
   // "Spent 500 of my salary" is spent, and not earned.
   rule(`^((?:i|we)\\s+)?(?:have\\s+|just\\s+)?(?:spent|used|blew|wasted)\\s+(${N})\\s+(?:of|from)\\s+(?:my|our)\\s+(?:salary|wages?|pay|bonus|income)(?=\\s|$)`, '$1spent $2'),
 ];

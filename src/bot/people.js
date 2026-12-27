@@ -4,7 +4,7 @@
 import { isIncomeCategory, matchCategory } from '../config/categories.js';
 import { findMerchant, merchantKey } from '../config/merchants.js';
 import { inOwnMoney, typed } from './amounts.js';
-import { I, PAID, PERSON, PRONOUN, SUM, THEY, canBeName, canPayForMe, inSentence, people } from './names.js';
+import { ABOUT_A_DEBT, I, PAID, PERSON, PRONOUN, SUM, THEY, canBeName, canPayForMe, inSentence, people } from './names.js';
 import { parseQuickAdd, readMoney, takePayment, takeSource, paymentMethod } from './quickAdd.js';
 import { addDays, findDate, formatDay } from '../utils/dates.js';
 import { formatMoney, round2 } from '../utils/money.js';
@@ -15,10 +15,11 @@ import {
   addDebt, asListed, housemateCalled, housematesOf, isCalled, isKnown, nameKey, openDebts, openWith, openWithAny, openWithUser, whoIs, writeOffDebt,
 } from '../services/debts.js';
 import { updateEntry } from '../services/expenses.js';
-import { findRecurring } from '../services/recurring.js';
+import { findRecurring, listRecurring, tickOff, toPay } from '../services/recurring.js';
 import { denyPayment, openQuestions, owedAtHome, repayAtHome, settleWith } from '../services/repayments.js';
 import { accountNote, justNow, saveEntries } from './entries.js';
-import { clean, money, plural } from './messages.js';
+import { billNote, clean, money, plural } from './messages.js';
+import { storeOf } from './owed.js';
 
 const capital = text => text.replace(/^\p{Ll}/u, c => c.toUpperCase());
 const paragraphs = (...parts) => parts.filter(Boolean).join('\n\n');
@@ -141,12 +142,12 @@ async function claims(ctx) {
 const standing = (ctx, person, amount) => (amount > 0 ? `${person} owes you *${money(ctx, amount)}*` : amount < 0 ? `You owe ${person} *${money(ctx, -amount)}*` : `You and ${person} are even`);
 
 /**
- * @param {{ sign: number, moves?: boolean, isTotal?: boolean, tip?: string }} how - sign 1: they owe me. moves: the money changed hands just now.
- *   isTotal: "Sam still owes me 200" is what it comes to, and not another 200. tip: what else to say.
+ * @param {{ sign: number, moves?: boolean, isTotal?: boolean, tip?: string, about?: string }} how - sign 1: they owe me. moves: the money changed hands just now.
+ *   isTotal: "Sam still owes me 200" is what it comes to, and not another 200. tip: what else to say. about: the note, when it has a number in it
  * @returns {Promise<*>|false} false when it has no amount, or is about nobody
  */
-async function debt(ctx, person, words, { sign, moves = false, isTotal = false, tip }) {
-  const said = readSum(ctx, words);
+async function debt(ctx, person, words, { sign, moves = false, isTotal = false, tip, about }) {
+  const said = { ...readSum(ctx, words), ...(about && { note: about }) };
   if (!said.amount || !canBeName(person)) return false;
   const { note, how } = said;
   const { amount: stated, note: rate } = await inOwnMoney(ctx, said);
@@ -194,9 +195,18 @@ async function willPay(ctx, person, words, { isReminder = false } = {}) {
   return debt(ctx, person, `${typed(ctx, said)}${said.note ? ` for ${said.note}` : ''}`, { sign: 1, isTotal: true, tip });
 }
 
+// "I owe Truworths 2400 and pay 350 a month", "3000 (he wants 900 interest)": the first is what is owed, the rest is said about it.
+const FIRST_SUM = new RegExp(`^${SUM}[\\s,(]+(?:(?:and|but|en|(plus))\\s+)?(.*\\d.*?)\\)?$`, 'iu');
+const INTEREST = new RegExp(`^${SUM}\\s+(?:in\\s+)?(?:interest|rente)$`, 'i');
+
 /** "Sam owes me", "Sam owes me half", "Sam owes me nothing": without an amount. */
 async function owes(ctx, person, words, { sign, isTotal }) {
   if (!canBeName(person)) return false;
+  const [, first, isPlus, about = ''] = words.match(FIRST_SUM) || [];
+  if (ABOUT_A_DEBT.test(about)) {
+    const [said, more] = [readMoney(first), isPlus && readMoney(about.match(INTEREST)?.[1] || '')];
+    if (said) return debt(ctx, person, typed(ctx, { ...said, amount: round2(said.amount + (more?.amount || 0)) }), { sign, isTotal, about: clean(about) });
+  }
   if (/^(?:nothing|zero|0|niks|not\s+a\s+(?:thing|cent))(?:\s+(?:any\s?more|now))?$/i.test(words)) return owesNothing(ctx, person, sign);
   if (isTotal && !readSum(ctx, words).amount) return owed(ctx); // "Sam still owes me"
   return debt(ctx, person, words, { sign, isTotal });
@@ -284,11 +294,11 @@ async function whoIsOpen(ctx, person, direction, amount) {
  * Tick off what was paid back.
  * @param {number} direction - 1: they paid me, so it only settles what they owe me.
  *   -1: I paid them, so it only settles what I owe them. 0: "settle Sam", either way.
- * @param {{ bySum?: boolean, question?: string }} [options] - see paysFor(); `question` when this is the answer to one
+ * @param {{ bySum?: boolean, question?: string, said?: Object }} [options] - see paysFor(); `question` when this is the answer to one;
+ *   `said`: what the words say, when that was read already
  * @returns {Promise<*>|false} false when nothing like that is open
  */
-async function settle(ctx, person, words = '', direction = 0, { bySum = true, question } = {}) {
-  const said = readSum(ctx, words);
+async function settle(ctx, person, words = '', direction = 0, { bySum = true, question, said = readSum(ctx, words) } = {}) {
   const isFor = p => (!direction || Math.sign(p.amount) === direction) && paysFor(ctx, words, p, bySum);
   const open = await whoIsOpen(ctx, person, direction, said.amount);
   const [mine, ...others] = open.length > 1 ? open.filter(isFor) : open;
@@ -313,6 +323,9 @@ async function settle(ctx, person, words = '', direction = 0, { bySum = true, qu
 
   const { person: who, theyPaid, left, over, undo, transfer } = settled;
   const balances = await accountNote(ctx.user, [transfer?.fromId, transfer?.toId], said.how.date);
+  const bill = theyPaid ? null : (await listRecurring(ctx.user)).find(b => isBillTo(b, who));
+  const ticked = bill && due >= toPay(bill) ? await tickOff(ctx.user, bill.id, { total: settled.settled, ymd: said.how.date || ctx.today }) : null;
+  const mayStop = bill && !left && (ticked?.bill || bill).active;
   // "I owe Kim 100 for lunch" was noted, and is no expense by itself.
   const [bought, ...rest] = new Set(theyPaid || over ? [] : mine.entries.map(e => (e.receiptId ? '' : thingIn(e.note))));
   const isBought = bought && !rest.length && !IS_LOAN.test(bought);
@@ -326,15 +339,45 @@ async function settle(ctx, person, words = '', direction = 0, { bySum = true, qu
       { id: `count:${theyPaid ? 'in' : 'out'}:${over}:${who}`, title: theyPaid ? '💰 Money received' : '💸 Count as spent' },
     ] : []),
     ...(more && !isBought ? spentButton(more) : []),
+    ...(mayStop ? [{ id: `cmd:stop ${bill.merchant}`, title: '🛑 Stop the bill' }] : []),
   ];
-  await ctx.done('settle', { person: who, undo, payment: more?.undo, transfers: idsOf(transfer, more?.transfer), ...(buttons.length && { buttons }) });
+  await ctx.done('settle', {
+    person: who, undo, payment: more?.undo, transfers: idsOf(transfer, more?.transfer), ...(ticked && { bills: [{ id: bill.id, before: ticked.before }] }), ...(buttons.length && { buttons }),
+  });
   return ctx.reply(paragraphs(
     `${left ? `✅ Noted ${money(ctx, settled.settled)}. Still open with ${who}: ${money(ctx, left)}.` : `✅ ${about} (${money(ctx, settled.settled)}).`}${note ? `\n${note}` : ''}`,
     more?.state === 'asked' && repaidLines(ctx, more).join('\n'),
     over && `That is *${money(ctx, over)} more* than was open. What is it?`,
     isBought && `_Did you log ${bought} already? If not, add it._`,
+    ticked && billNote(ticked.bill, ctx.today),
+    mayStop && `Nothing is open any more. Does the bill of ${formatMoney(bill.amount, bill.currency)} stop too?`,
     balances,
   ), buttons);
+}
+
+/** "Remind me to pay Sam 350 every month": a bill that is there to pay somebody back. */
+const isBillTo = (bill, person) => bill.type === 'expense' && [bill.merchant, storeOf(bill.merchant)].some(name => name && nameKey(name) === nameKey(person));
+
+/**
+ * They owe Sam 2400, and pay the bill "Sam 350 monthly": that is no new spending, and they owe less after it.
+ * @param {Object} payment - as for payBills()
+ * @returns {Promise<boolean>} false when the bill is for something else
+ */
+export async function paysBack(ctx, bill, { amount, currency, date = ctx.today, source = {} }, { mayAsk = true } = {}) {
+  if ([bill.currency, currency || bill.currency].some(c => c !== ctx.user.currency)) return false;
+  const open = (await openDebts(ctx.user)).find(p => p.amount < 0 && isBillTo(bill, p.person));
+  if (!open) return false;
+  const [due, sum] = [Math.abs(open.amount), amount ?? toPay(bill)];
+  if (due < sum) { // the last of it, or wages for someone who is owed for milk as well
+    if (amount || !mayAsk) return false;
+    await ctx.refuse(`🤝 You still owe ${inSentence(open.person)} *${money(ctx, due)}*. Did you pay that, or the bill of *${money(ctx, sum)}*?`, [
+      { id: `cmd:paid ${open.person} ${due}`, title: `🤝 The ${money(ctx, due)}`.length <= 20 ? `🤝 The ${money(ctx, due)}` : '🤝 What I owe' }, { id: `log:${bill.merchant} ${sum}`, title: '🔁 The bill' },
+    ]);
+    return true;
+  }
+  const { accountId, paymentMethod: how } = source;
+  const via = accountId !== undefined ? { via: accountId } : how ? { via: accountFor(ctx.accounts, how)?.id ?? null } : {};
+  return (await settle(ctx, open.person, '', -1, { said: { amount: sum, note: '', how: { ...via, ...(date < ctx.today && { date }) } } })) !== false;
 }
 
 /** What "half", "everything" or "for dinner" comes to. Undefined is all of it, "part" is not said, and null is about something else. */
@@ -732,7 +775,7 @@ export const PEOPLE_COMMANDS = [
   // Who owes what.
   people(`${PERSON}\\s+(?:has\\s+|have\\s+)?${STILL}(?:owes?|skuld)\\s+(?:me|us|my|ons)(?:\\s+(.+))?`, (ctx, m) => owes(ctx, m[1], m[3] || '', { sign: 1, isTotal: isTotal(`${m[2]} ${m[3] || ''}`) })),
   people(`${PERSON}\\s+${STILL}owes\\s+(.*\\d.*)`, (ctx, m) => owes(ctx, m[1], m[3], { sign: 1, isTotal: isTotal(`${m[2]} ${m[3]}`) })),
-  people(`(?:i|we)\\s+${STILL}owe\\s+${SUM}\\s+to\\s+${PERSON}${TAIL}`, (ctx, m) => owes(ctx, m[3], `${m[2]} ${m[4] || ''}`, { sign: -1, isTotal: isTotal(`${m[1]} ${m[4] || ''}`) })),
+  people(`(?:i|we)\\s+${STILL}owe\\s+${SUM}\\s+(?:to|at)\\s+${PERSON}${TAIL}`, (ctx, m) => owes(ctx, m[3], `${m[2]} ${m[4] || ''}`, { sign: -1, isTotal: isTotal(`${m[1]} ${m[4] || ''}`) })),
   people(`(?:(?:i|we|ek|ons)\\s+)?${STILL}(?:owe|skuld)\\s+(?:vir\\s+)?${PERSON}\\s+(.+)`, (ctx, m) => owes(ctx, m[2], m[3], { sign: -1, isTotal: isTotal(`${m[1]} ${m[3]}`) })),
   people(`${PERSON}\\s+(?:does\\s+not|doesn'?t|no\\s+longer)\\s+owes?\\s+(?:me|us)(?:\\s+(?:anything|a\\s+thing|a\\s+cent|money|it|that|any|more|anymore|now))*`, (ctx, m) => owesNothing(ctx, m[1], 1)),
   people(`(?:i|we)\\s+(?:do\\s+not|don'?t|no\\s+longer)\\s+owe\\s+${PERSON}(?:\\s+(?:anything|a\\s+thing|a\\s+cent|money|it|that|any|more|anymore|now))*`, (ctx, m) => owesNothing(ctx, m[1], -1)),

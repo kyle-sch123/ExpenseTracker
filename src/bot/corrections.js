@@ -147,7 +147,9 @@ export function readDivision(input, { custom = [], today }) {
 
 // "Monthly", "make it a monthly bill", "every 3 months", and "make it a bill", which does not say how often.
 const IT_IS = "(?:(?:it|this|that)(?:'s|\\s+is)|(?:make|set|mark)\\s+(?:it|this|that)(?:\\s+as)?)\\s+(?:an?\\s+)?";
-const REPEATS = new RegExp(`^(?:(?:${IT_IS}|an?\\s+)?((?:every|each|monthly|weekly|yearly|annual(?:ly)?)\\b(?:\\s+\\S+){0,6})|${IT_IS}(?:bill|recurring(?:\\s+(?:bill|expense|payment))?|debit\\s+order))$`, 'i');
+// "That's what I pay every month", "I pay it monthly", "it comes off every month on the 1st"
+const I_PAY_IT = "(?:(?:(?:it|this|that)(?:'s|\\s+is)\\s+)?what\\s+(?:i|we)\\s+(?:always\\s+)?pay|(?:i|we)\\s+(?:always\\s+)?pay\\s+(?:for\\s+)?(?:it|this|that)|(?:it|this|that)\\s+(?:comes?|goes|repeats)(?:\\s+(?:back|off|out))?)\\s+";
+const REPEATS = new RegExp(`^(?:(?:${IT_IS}|${I_PAY_IT}|an?\\s+)?((?:every|each|monthly|weekly|yearly|annual(?:ly)?)\\b(?:\\s+\\S+){0,6})|${IT_IS}(?:bill|recurring(?:\\s+(?:bill|expense|payment))?|debit\\s+order))$`, 'i');
 // Kept for the tax return, but it does not say as what. "Claim from SARS" is no claim on somebody who pays it back.
 const FOR_TAX = /^(?:(?:it|this|that)(?:'s|\s+(?:is|was))\s+)?(?:(?:keep|save|mark|flag|use|claim|file)\s+(?:(?:it|this|that)\s+)?)?(?:(?:back\s+)?(?:for|from|on|against)\s+(?:my\s+|the\s+)?(?:tax(?:es)?(?:\s+return)?|sars)|(?:(?:as\s+)?tax[\s-]+)?deductible)$/i;
 

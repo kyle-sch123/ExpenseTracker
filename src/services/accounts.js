@@ -11,7 +11,7 @@ import { addDays, addMonths, fromYmd, isYmd, nearestMonthDay, toYmd, todayIn } f
 import { forget, inTurn, remember } from '../utils/turns.js';
 import { oneLine } from '../utils/text.js';
 import { normalizeMerchant } from '../config/merchants.js';
-import { matchPayments, undoPayments } from './recurring.js';
+import { checkOpen, isBillFor, matchPayments, ownRecurring, toPay, undoPayments } from './recurring.js';
 import { checkRoom } from './room.js';
 
 // `owed`: a balance below zero is normal, so "3500" means 3500 to pay back.
@@ -53,10 +53,13 @@ function readAmount(value) {
 
 // ── Which account? ───────────────────────────────────────────────────────────
 
-/** Someone's accounts without their current balance, the main one first. */
-export const ownAccounts = user => remember(`accounts:${user.id}`, () => prisma.account.findMany({
-  where: { userId: user.id }, orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
-}));
+/** Someone's accounts without their current balance, the main one first. `isOnlyCard` is for isBillFor(). */
+export const ownAccounts = user => remember(`accounts:${user.id}`, async () => {
+  const accounts = await prisma.account.findMany({ where: { userId: user.id }, orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }] });
+  const [card, ...others] = accounts.filter(a => a.kind === 'card');
+  if (card && !others.length) card.isOnlyCard = true;
+  return accounts;
+});
 
 /** The account that a way of paying belongs to, or null. */
 export function accountFor(accounts, paymentMethod) {
@@ -328,11 +331,12 @@ export const payoffsIn = (transfers, accounts) => new Map(transfers.map(t => [t,
 
 /**
  * Record money that only moved.
- * @param {{ from?: string|null, to?: string|null, amount: number, date?: string, note?: string }} input
- *   `from` and `to` are account ids; leave one out for money that came from or went to somewhere else
+ * @param {{ from?: string|null, to?: string|null, amount: number, date?: string, note?: string, isPart?: boolean }} input
+ *   `from` and `to` are account ids; leave one out for money that came from or went to somewhere else;
+ *   `isPart`: whether it is only a part of the bill it pays, when they said so
  * @returns {Promise<Object>} the transfer, and in `bill` what it did to the bill of a card it paid off
  */
-export const addTransfer = inTurn(async (user, { from, to, amount, date, note, batchId }) => {
+export const addTransfer = inTurn(async (user, { from, to, amount, date, note, batchId, isPart }) => {
   const value = readAmount(amount);
   if (!(value > 0)) throw new UserError('Please enter how much moved.');
   const [accounts] = await Promise.all([ownAccounts(user), checkRoom(user, 'transfer')]);
@@ -351,9 +355,37 @@ export const addTransfer = inTurn(async (user, { from, to, amount, date, note, b
     userId: user.id, fromId: source?.id || null, toId: target?.id || null, amount: value, date: fromYmd(day),
     note: oneLine(note, 200) || null, ...(batchId && { batchId }),
   };
-  const { updates, bills } = await matchPayments(user, [], payoffsIn([data], accounts));
+  const { updates, bills } = await matchPayments(user, [], payoffsIn([data], accounts), { isPart });
   const [transfer] = await prisma.$transaction([prisma.transfer.create({ data, include: { from: true, to: true } }), ...updates]);
   return { ...transfer, bill: bills[0] || null };
+});
+
+/**
+ * The account that a bill pays off, when what was bought with it counted as spent already: then paying is only
+ * moving money. That is a credit card, or a store account of which the old debt is paid. Null for any other bill.
+ */
+export async function cardOfBill(user, bill) {
+  const account = bill.currency === user.currency && (await ownAccounts(user)).find(a => isBillFor(bill, a));
+  if (account?.kind !== 'loan') return account?.kind === 'card' ? account : null;
+  const [accounts, { _sum: { homeTotal: bought } }] = await Promise.all([
+    listAccounts(user),
+    prisma.receipt.aggregate({ where: { accountId: account.id, type: 'expense', createdAt: { gt: account.balanceAt } }, _sum: { homeTotal: true } }),
+  ]);
+  return bought > 0 && -accounts.find(a => a.id === account.id).current <= bought ? account : null;
+}
+
+/**
+ * Pay such a bill out of the main account.
+ * @param {{ amount?: number, date?: string, due?: string, isPart?: boolean }} [payment] - amount: all that is open when it is
+ *   left out; due: the due date they saw, see checkOpen()
+ * @returns {Promise<Object|null>} the transfer, or null when paying this bill is spending
+ */
+export const payCardBill = inTurn(async (user, bill, { amount, date, due, isPart } = {}) => {
+  const card = await cardOfBill(user, bill);
+  if (!card) return null;
+  const open = await ownRecurring(user, bill.id); // it may have been paid a moment ago
+  checkOpen(open, due);
+  return addTransfer(user, { from: (await ownAccounts(user)).find(a => a.isMain)?.id, to: card.id, amount: amount ?? toPay(open), date, isPart });
 });
 
 export const listTransfers = (user, { take = 50 } = {}) => prisma.transfer.findMany({
@@ -379,5 +411,5 @@ export async function moveThroughMain(user, amount, note, { via, date } = {}) {
 }
 
 /** What the dashboard sees of an account. */
-export const accountJson = ({ userId, balanceAt, balanceDay, ...account }) => ({ ...account, setOn: toYmd(balanceDay) });
+export const accountJson = ({ userId, balanceAt, balanceDay, isOnlyCard, ...account }) => ({ ...account, setOn: toYmd(balanceDay) });
 export const transferJson = ({ userId, batchId, recurringId, billChange, bill, from, to, date, ...transfer }) => ({ ...transfer, from: from?.name || null, to: to?.name || null, date: toYmd(date) });

@@ -79,7 +79,7 @@ export const EXPENSE_CATEGORIES = [
   { key: 'subscriptions', label: 'Subscriptions',  emoji: '🔁', color: '#e879f9', words: list(`
     subscription, membership, streaming, software, app, cloud storage, domain, hosting, tv licence, tv license`) },
   { key: 'insurance',     label: 'Insurance',      emoji: '🛡️', color: '#818cf8', words: list(`
-    car insurance, life insurance, life cover, funeral cover, funeral policy, household insurance, policy, burial society, society, gap cover, car cover, funeral plan,
+    car insurance, life insurance, income protection, income protector, life cover, funeral cover, funeral policy, household insurance, policy, burial society, society, gap cover, car cover, funeral plan,
     disability cover, begrafnispolis`) },
   { key: 'travel',        label: 'Travel',         emoji: '✈️', color: '#0ea5e9', words: list(`
     flight, flights, hotel, airbnb, holiday, vacation, accommodation, visa, passport, car hire, car rental, luggage, guesthouse, lodge, bed and breakfast, plane ticket,

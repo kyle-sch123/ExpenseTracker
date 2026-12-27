@@ -15,12 +15,13 @@ import {
   answerSuggestion, deleteRecurring, listRecurring, ownRecurring, rhythm, updateRecurring,
 } from '../services/recurring.js';
 import { billsInButton } from '../services/reminders.js';
-import { claimEntry, dropShares } from '../services/debts.js';
+import { listAccounts } from '../services/accounts.js';
+import { claimEntry, dropShares, openDebts } from '../services/debts.js';
 import { deleteTrip } from '../services/trips.js';
 import { deleteUser } from '../services/userService.js';
 import { handleAccountAction } from './accounts.js';
 import { handleAdminAction } from './admin.js';
-import { isWhen, moveBill, newBill, payBills, skipOne } from './bills.js';
+import { dueThen, isWhen, moveBill, newBill, payBills, skipOne } from './bills.js';
 import { redo } from './bringBack.js';
 import { PAID_CARD, answerCard } from './cards.js';
 import { IS_NO, IS_OK, IS_YES, chosenButton } from './answers.js';
@@ -29,9 +30,11 @@ import { isUndo, parseCorrection, parseNamedChange, readDivision, saysUndo } fro
 import { spellOut } from './emoji.js';
 import { answerEdit, answerSlip, applyChange, askWhatFor, claimFor, dueNote, evenly, handleEntryAction, saveEntries, shareNote, splitAs } from './entries.js';
 import { followUpOn, sameWithPerson } from './followUps.js';
+import { asBills } from './headings.js';
 import { changeByName } from './named.js';
 import { plural } from './messages.js';
 import { canBeName } from './names.js';
+import { eachMonth, payingOff } from './owed.js';
 import { answerLender, gotBack, notGotBack, paidByOther, shareSaid } from './people.js';
 import { answerTripPurpose, isRoute } from './trips.js';
 import { replyRemoved, reverse, undoLast } from './undo.js';
@@ -62,6 +65,9 @@ function amountAnswer(ctx, text) {
   const words = extractDate(money.after, ctx.today).rest.trim().replace(/^(?:paid\s+)?(?:(?:with|by|on|in|via)\s+)?(?:my\s+)?/i, '').trim();
   return !words || paymentMethod(words) ? parsed[0] : null;
 }
+
+// "300 split with Sam", "640, we shared it"
+const AMOUNT_TO_SHARE = /^r?\s?\d[\d\s.,]*\s+(?:and\s+)?(?:(?:i|we)\s+)?(?:split|shared?|halves)\b/i;
 
 // "It's not a payment", "no amount", "free", "just a reminder": the answer to what something costs, when it costs nothing.
 const NO_PAYMENT = /^(?:(?:it'?s|its|it\s+is|that'?s|this\s+is|there\s+is|there'?s)\s+)?(?:(?:not|no|isn'?t)\s+(?:a\s+|an\s+|any\s+)?(?:payment|bill|amount|money|cost|price|charge)|nothing\s+to\s+pay|(?:for\s+)?free|(?:just|only)\s+(?:a\s+)?reminder|(?:it\s+)?(?:costs?|is)\s+nothing|r?\s?0+|gratis|mahala|niks)[.!]*$/i;
@@ -154,8 +160,9 @@ const STEPS = {
 
   /** "How much did Sam pay?" The amount completes the sentence, and that is read as usual. */
   async sum(ctx, { before, after }, text) {
-    const isAmount = onlyAmount(ctx, text) || amountAnswer(ctx, text) || (shareSaid(text.toLowerCase()) && !IS_YES.test(text));
-    return Boolean(isAmount) && `${before} ${text.replace(/^(?:(?:it|that)(?:'s|\s+(?:is|was))\s+|(?:about|around|only|just)\s+)+/i, '')} ${after}`.trim();
+    const sum = text.replace(/^(?:(?:it|that)(?:'s|\s+(?:is|was))\s+|(?:about|around|only|just)\s+)+/i, '');
+    const isAmount = onlyAmount(ctx, text) || amountAnswer(ctx, sum) || AMOUNT_TO_SHARE.test(sum) || (shareSaid(text.toLowerCase()) && !IS_YES.test(text));
+    return Boolean(isAmount) && `${before} ${sum} ${after}`.trim();
   },
 
   /** "Who is the loan from?" */
@@ -237,6 +244,28 @@ async function sameWithAmount(ctx, note, text) {
   return `${old.before}${money.amount}${currency && currency !== ctx.user.currency ? ` ${currency}` : ''}${old.after}`;
 }
 
+/** "I pay him 350 a month", "I pay 4200 a month on it": right after they said what they owe. Gives what to read in its place. */
+async function payItMonthly(ctx, note, text) {
+  const { paid, day } = (['balance', 'debt'].includes(note.kind) && eachMonth(text)) || {};
+  if (!paid) return null;
+  if (note.kind === 'balance') {
+    const account = (await listAccounts(ctx.user)).find(a => a.id === note.id);
+    return account?.kind === 'loan' ? `bill ${account.name} ${paid} monthly${day}` : null;
+  }
+  const open = (await openDebts(ctx.user)).find(p => p.person === note.person);
+  if (!(open?.amount < 0)) return null;
+  // A store account is better kept like a loan: then what they pay off counts as spent, and what they buy on it adds to it.
+  const isNew = open.entries.length === 1 && payingOff(open.person, String(-open.amount), paid, day);
+  if (!isNew || !(await reverse(ctx, note, { quiet: true }))) return `bill ${open.person} ${paid} monthly${day}`;
+  return isNew.join('\n');
+}
+
+/** "My bills are 8000 a month." "Which ones are they?" "Rent 5000, gym 450": what to read in its place. */
+function theseBills({ buttons }, text) {
+  const list = buttons?.find(b => b.id.startsWith('list:'));
+  return list ? asBills(text, list.id.slice(5)) : null;
+}
+
 /** "Yesterday" and nothing more, or a day further back. */
 function isDay(ctx, text) {
   const { date, rest } = extractDate(text, ctx.today);
@@ -294,6 +323,11 @@ export async function continueFlow(ctx, text) {
     const answered = await answerTyped(ctx, session.data, text);
     if (answered) return answered;
     if (session.data.asksDay && !ctx.replyTo && isDay(ctx, text)) return `${session.data.asksDay} ${text}`;
+    if (!(ctx.replyTo && ctx.replyTo !== messageId) && await dueThen(ctx, session.data, text)) return true;
+    const monthly = !(ctx.replyTo && ctx.replyTo !== messageId) && await payItMonthly(ctx, session.data, text);
+    if (monthly) return monthly;
+    const bills = !(ctx.replyTo && ctx.replyTo !== messageId) && theseBills(session.data, text);
+    if (bills) return bills;
     const other = await sameWithAmount(ctx, session.data, text) || await sameWithPerson(ctx, session.data, text);
     if (other) return other;
     // "Make it private" after a budget is about that budget.

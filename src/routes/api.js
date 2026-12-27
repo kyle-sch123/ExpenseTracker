@@ -15,8 +15,8 @@ import { MB, takeTurns } from '../utils/limiter.js';
 import { round2 } from '../utils/money.js';
 import { oneLine } from '../utils/text.js';
 import {
-  ACCOUNT_KINDS, accountJson, addTransfer, createAccount, deleteAccount, deleteTransfer, listAccounts, listTransfers, ownAccounts, withCards,
-  payOff, setBalance, together, transferJson, updateAccount,
+  ACCOUNT_KINDS, accountJson, addTransfer, createAccount, deleteAccount, deleteTransfer, listAccounts, listTransfers, ownAccounts, payCardBill,
+  payOff, setBalance, together, transferJson, updateAccount, withCards,
 } from '../services/accounts.js';
 import { buildWhere, byDay, comingUp, loadEntries, overview, paidBackOf, priceHistory } from '../services/analytics.js';
 import { budgetStatus, removeBudget, setBudget } from '../services/budgets.js';
@@ -392,10 +392,13 @@ router.post('/bills/:id/skip', route(async req => billJson(await skipRecurring(r
 router.post('/bills/:id/pay', route(async req => {
   const bill = await ownRecurring(req.user, req.params.id);
   const { amount, date, due, isPart } = req.body || {};
+  const said = { ...(isYmd(due) && { due }), ...(typeof isPart === 'boolean' && { isPart }) };
+  const transfer = await payCardBill(req.user, bill, { amount, date, ...said });
+  if (transfer) return { transfer: transferJson(transfer), bill: transfer.bill && billJson(transfer.bill) };
   return outcome(req, await createEntry(req.user, {
     type: bill.type, amount: amount ?? toPay(bill), currency: bill.currency, merchant: bill.merchant,
     category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date,
-  }, { source: 'web', today: today(req), findDuplicates: 'home', bill, ...(isYmd(due) && { due }), ...(typeof isPart === 'boolean' && { isPart }) }));
+  }, { source: 'web', today: today(req), findDuplicates: 'home', bill, ...said }));
 }));
 
 // ── Accounts ─────────────────────────────────────────────────────────────────

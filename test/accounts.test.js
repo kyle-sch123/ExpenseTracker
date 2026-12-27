@@ -326,6 +326,28 @@ test('a card that is also a bill is not taken off the money that is left twice',
   assert.equal((await call('GET', '/overview')).left.comingBills, 100);
 });
 
+test('paying the bill of a card in the dashboard moves money, and is no spending', async () => {
+  await account({ name: 'Cheque', balance: 10000 });
+  const card = await account({ name: 'FNB credit card', kind: 'card', balance: -5000 });
+  assert.ok(!('isOnlyCard' in card), 'only for the app itself');
+  const { id } = await call('POST', '/bills', { merchant: 'Credit card', amount: 2000, nextDue: day(0) });
+  // So close to all of it that it would be another price, if they had not said that it is a part.
+  const part = await call('POST', `/bills/${id}/pay`, { amount: 1900, isPart: true });
+  assert.deepEqual([part.entry, part.transfer.from, part.transfer.to, part.transfer.amount, part.bill.toPay], [undefined, 'Cheque', 'FNB credit card', 1900, 100]);
+  for (const amount of [0, -5, 'abc']) await refused('POST', `/bills/${id}/pay`, { amount });
+  await call('POST', `/bills/${id}/pay`, {}); // the rest
+  assert.deepEqual([await balances(), (await call('GET', '/overview')).totals.spent], [{ Cheque: 8000, 'FNB credit card': -3000 }, 0]);
+  assert.equal((await call('GET', '/bills')).bills[0].lastPaidAt, day(0));
+  const { transfers } = await call('GET', '/accounts');
+  await call('DELETE', `/transfers/${transfers[0].id}`);
+  const [bill] = (await call('GET', '/bills')).bills;
+  assert.deepEqual([bill.paidSoFar, bill.toPay, bill.nextDue, await balances()], [1900, 100, day(0), { Cheque: 8100, 'FNB credit card': -3100 }]);
+
+  // With two cards nobody can tell which one "Credit card" is, so that bill is spending, as it is without any card.
+  await account({ name: 'Absa credit card', kind: 'card', balance: -100 });
+  assert.equal((await call('POST', `/bills/${id}/pay`, {})).entry.merchant, 'Credit card');
+});
+
 test('what is coming up has the credit card in it, but not as a bill', async () => {
   const card = await account({ kind: 'card', balance: -500, dueDay: Number(day(5).slice(8)) });
   await call('POST', '/bills', { merchant: 'Netflix', amount: 199, nextDue: day(9) });

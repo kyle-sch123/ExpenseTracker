@@ -11,6 +11,7 @@ import { settings } from '../config/settings.js';
 import { byCategory, costOf, loadEntries, previousPeriod, purchases, totals } from './analytics.js';
 import { budgetStatus, describeBudget } from './budgets.js';
 import { customCategories } from './categories.js';
+import { payCardBill } from './accounts.js';
 import { createEntry, repairExchangeRates } from './expenses.js';
 import { deliverNotices, queueNotice } from './notifications.js';
 import { dueBetween, listRecurring, ownRecurring, rhythm, suggestRecurring, toPay } from './recurring.js';
@@ -57,13 +58,16 @@ async function remindBills(user, today) {
   for (const { bill: { id }, date } of dueBetween(bills.filter(b => b.autoLog), addDays(today, -30), addDays(today, 1))) {
     const bill = await ownRecurring(user, id); // the payment before this one changed it
     if (!bill.active || toYmd(bill.nextDue) > date) continue; // they were faster
-    const { entry } = await createEntry(user, {
-      type: bill.type, amount: toPay(bill), currency: bill.currency, merchant: bill.merchant,
-      category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date,
-    }, { source: 'recurring', today, bill, due: date });
+    const amount = toPay(bill);
+    if (!(await payCardBill(user, bill, { date, due: date }))) {
+      await createEntry(user, {
+        type: bill.type, amount, currency: bill.currency, merchant: bill.merchant,
+        category: bill.category, categoryIsExplicit: true, paymentMethod: bill.paymentMethod, date,
+      }, { source: 'recurring', today, bill, due: date });
+    }
     await queueNotice(user, {
       kind: 'bill', dedupeKey: `logged:${bill.id}:${date}`, expiresAt: fromYmd(addDays(today, 7)),
-      body: `🔁 Logged ${entry.merchant}: ${formatMoney(entry.total, entry.currency)}`,
+      body: `🔁 Logged ${bill.merchant}: ${formatMoney(amount, bill.currency)}`,
     });
   }
 

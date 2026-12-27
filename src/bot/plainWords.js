@@ -2,10 +2,11 @@
 // rest of the bot reads. Only what is clear from its shape. Other sentences go to Gemini (see handler.js).
 
 import { inOneWord } from '../config/merchants.js';
-import { introduced } from './aboutMe.js';
+import { aboutTheirMoney, introduced } from './aboutMe.js';
 import { inEnglish } from './afrikaans.js';
 import { spreadOut } from './headings.js';
 import { plainNumbers } from './plainNumbers.js';
+import { outOfBrackets } from './quickAdd.js';
 import { withPeople } from './withPeople.js';
 
 const MAX_LENGTH = 300;
@@ -66,6 +67,7 @@ const EXTRA = '(?:[\\s,]+((?:including|incl\\.?|with|plus)\\s+[^\\d,]{2,60}))?';
 const note = words => (words ? ` (${words.trim()})` : '');
 const isIt = words => /^(?:it|that|this|them|everything|all\s+of\s+(?:it|us))$/iu.test(words);
 
+const FAMILY = '(?:bab(?:y|ies)|toddler|kids?|children|child|sons?|daughters?|wife|husband|hubby|partner|girlfriend|boyfriend|mo?m|mum|mother|dad|father|gran(?:ny|ny|dma|dpa|d(?:mother|father))?|gogo|oupa|ouma|brother|sister|family|dogs?|pupp(?:y|ies)|cats?|kittens?|pets?)';
 // What goes wrong before somebody has to pay. "Sam and I paid 300" has none of these.
 const MISHAP = '(?:burst|broke|broken|died|leaks?|leaked|leaking|crashed|stopped|failed|was|were|got|ran|blew|cracked|needed|needs|smashed|lost|fell|blocked|tripped|finished|packed|conked|jammed|exploded|collapsed|flooded|damaged|scratched|dented|locked|punctured|burnt|burned|missed|forgot|called|visited|sick|ill|hungry|thirsty)';
 
@@ -78,6 +80,8 @@ const STORIES = [
     m => (m[3] && !isIt(m[3]) ? `${m[3]} ${m[2]} at ${m[1]}` : `${m[1]} ${m[2]}${note(m[4])}`)],
   // "We had pizza and it was 180"
   [`^${I}(?:${GOT}|tried|saw|watched)\\s+${THE}([^\\d,]{2,50}?)[\\s,]+(?:and\\s+)?(?:it|that|which|they)\\s+(?:cost|was|were|came\\s+to|set\\s+(?:me|us)\\s+back)${FOR_IT}\\s+${N}${EXTRA}$`, m => `${m[1]} ${m[2]}${note(m[3])}`],
+  // "Baby needs nappies 289 at Clicks", "my wife wanted pizza 189". "The car needs tyres 4500" and "my son wants a phone 5000" may be a plan.
+  [`^((?:(?:my|our|the)\\s+)?${FAMILY})\\s+(?:needs?|wants?|needed|wanted)\\s+(?!(?:to|money|cash|help|about|around|only|another|some\\s+money)\\s)${THE}([^\\d,]{3,50}?)\\s+(?:for\\s+)?${N}(\\s+(?:at|from)\\s+[^\\d,]{2,40})?$`, m => (/\swants?\s/i.test(m[0]) && /\d[.,\s]?\d{3}|\dk/i.test(m[3]) ? null : `${m[2]} ${m[3]}${m[4] || ''} (for ${m[1]})`)],
   // "The geyser burst and I had to pay 4500 for a plumber"
   [`^(?=[^\\d,]*\\s${MISHAP}\\b)([^\\d,]{4,60}?)[\\s,]+(?:(?:and|so)\\s+)*(?:i|we)\\s+(?:had\\s+to\\s+pay|have\\s+paid|ended\\s+up\\s+paying|paid|spent)${FOR_IT}\\s+${N}\\s+(?:for|on)\\s+${THE}([^\\d,]{2,60})$`, m => (isIt(m[3]) ? `${m[1]} ${m[2]}` : `${m[3]} ${m[2]}${note(m[1])}`)],
   // "They charged me 60 for delivery", "the plumber charged 800"
@@ -176,8 +180,11 @@ function inShort(typed) {
  */
 export function inPlainWords(typed) {
   if (typed.length > MAX_LENGTH) return typed;
-  const text = plainNumbers(spreadOut(inEnglish(typed).split('\n').map(inOneWord).join('\n')));
-  const facts = introduced(text);
+  const said = outOfBrackets(inEnglish(typed));
+  const first = said.replace(HELLO_FIRST, '');
+  const about = aboutTheirMoney(first);
+  const text = plainNumbers(spreadOut((/\d/.test(about) ? about : said).split('\n').map(inOneWord).join('\n')));
+  const facts = introduced(text, { isNew: about !== first });
   if (facts) return facts;
   if (ONLY_HELLO.test(text)) return 'hi';
   if (ONLY_THANKS.test(text) || ONLY_PRAISE.test(text)) return 'thanks';

@@ -8,7 +8,8 @@ import { extractDate, findDate } from '../utils/dates.js';
 import { round2 } from '../utils/money.js';
 import { isWhen } from './bills.js';
 import { isUndo, readDivision } from './corrections.js';
-import { FULL_NAME, I, PAID, PERSON, SUM, THEY, canBeName, people } from './names.js';
+import { PAYDAY } from './aboutMe.js';
+import { ABOUT_A_DEBT, FULL_NAME, I, PAID, PERSON, SUM, THEY, canBeName, people } from './names.js';
 import { extractAmount, isAside, looksLikeQuestion, parseQuickAdd, paymentMethod, readMoney, saysDivision, takeSource, tidyMessage } from './quickAdd.js';
 import { isRoute } from './trips.js';
 
@@ -32,11 +33,11 @@ const TAIL = '(\\s+.+)?';
 const TO_ME = '(?:me|us|my|ons)';
 const verbIn = text => text.match(new RegExp(`\\b${PAID}\\b`, 'i'))?.[0] || 'paid';
 
-/** Each rule reads who it is about and how much, and says the same again of somebody else. `theyOwe`: what is left is theirs to pay. */
+/** Each rule reads who it is about and how much, and says the same again of somebody else. `theyOwe`: what is left is theirs to pay. `isOwed`: it says so, also of a shop. */
 const ABOUT = [
-  { theyOwe: true, isDebt: true, isShare: true, said: only(`${PERSON}\\s+(?:has\\s+|have\\s+)?${STILL}(?:owes?|skuld)\\s+${TO_ME}\\s+(.*\\d.*)`), read: m => [m[1], m[2]], say: (who, sum) => `${who} owes me ${sum}` },
-  { isDebt: true, said: only(`(?:i|we)\\s+${STILL}owe\\s+${SUM}\\s+to\\s+${PERSON}${TAIL}`), read: m => [m[2], `${m[1]}${m[3] || ''}`], say: (who, sum) => `i owe ${who} ${sum}` },
-  { isDebt: true, said: only(`(?:(?:i|we|ek|ons)\\s+)?${STILL}(?:owe|skuld)\\s+(?:vir\\s+)?${PERSON}\\s+(.*\\d.*)`), read: m => [m[1], m[2]], say: (who, sum) => `i owe ${who} ${sum}` },
+  { theyOwe: true, isDebt: true, isShare: true, isOwed: true, said: only(`${PERSON}\\s+(?:has\\s+|have\\s+)?${STILL}(?:owes?|skuld)\\s+${TO_ME}\\s+(.*\\d.*)`), read: m => [m[1], m[2]], say: (who, sum) => `${who} owes me ${sum}` },
+  { isDebt: true, isOwed: true, said: only(`(?:i|we)\\s+${STILL}owe\\s+${SUM}\\s+(?:to|at)\\s+${PERSON}${TAIL}`), read: m => [m[2], `${m[1]}${m[3] || ''}`], say: (who, sum) => `i owe ${who} ${sum}` },
+  { isDebt: true, isOwed: true, said: only(`(?:(?:i|we|ek|ons)\\s+)?${STILL}(?:owe|skuld)\\s+(?:vir\\s+)?${PERSON}\\s+(.*\\d.*)`), read: m => [m[1], m[2]], say: (who, sum) => `i owe ${who} ${sum}` },
   { theyOwe: true, isDebt: true, said: only(`${I}${LENT}\\s+${SUM}\\s+to\\s+${PERSON}${TAIL}`), read: m => [m[2], `${m[1]}${m[3] || ''}`], say: (who, sum) => `lent ${who} ${sum}` },
   { theyOwe: true, isDebt: true, said: only(`${I}${LENT}\\s+${PERSON}\\s+(.*\\d.*)`), read: m => [m[1], m[2]], say: (who, sum) => `lent ${who} ${sum}` },
   { isDebt: true, said: only(`${I}borrowed\\s+${SUM}\\s+(?:from|off)\\s+${PERSON}${TAIL}`), read: m => [m[2], `${m[1]}${m[3] || ''}`], say: (who, sum) => `borrowed from ${who} ${sum}` },
@@ -125,14 +126,17 @@ const GOES_ON = [
   [/^((?:(?:i|we)\s+)?(?:still\s+)?(?:must|have\s+to|need\s+to|should)\s+(?:still\s+)?pay\s+|(?:please\s+)?remind\s+me\s+to\s+pay\s+)\D*\d/i, (text, { today }) => /^(?:the|my|our)\s+\D+\d/i.test(text) || (/\d/.test(text) && extractDate(text, today, { future: true }).date > today)],
 ];
 
-const HOLDS = /^(?:(?:my|the)\s+)?(?:\S+\s+)?balance\s.*\d|^(?:i|we)(?:\s+have|'ve\s+got|\s+have\s+got)\s+\S*\d\S*\s+(?:left\s+)?(?:(?:in|on)\s|cash\b)/i;
+const HOLDS = /^(?:(?:my|the)\s+)?(?:\S+\s+)?balance\s.*\d|^(?:i|we)\s+(?:still\s+)?owe\s+\S*\d\S*(?:\s\d{3})*\s+on\s+\S.*\s(?:account|card|loan|bond)$|^(?:i|we)(?:\s+have|'ve\s+got|\s+have\s+got)\s+\S*\d\S*\s+(?:left\s+)?(?:(?:in|on)\s|cash\b)/i;
 const PLANS = /^(?:(?:(?:i|we)\s+)?(?:still\s+)?(?:must|have\s+to|need\s+to|should)\s+(?:still\s+)?pay|(?:please\s+)?remind\s+me\s+to\s+pay)\s.*\d/i;
-// "I earn 25000 a month", "I spend 4000 a month on groceries", "rent is due on friday"
-const TOLD = /^(?:(?:i|we)\s+(?:earn|spend)\s.*\d.*\b(?:a|per|each|every)\s+month\b|(?:i|we)\s+(?:want|would\s+like|need|plan|hope)\s+to\s+save\s.*\d|(?:(?:my|our)\s+)(?:\S+\s+)?(?:income|salary|pay|wages?)\s+(?:is|=)\s+\S*\d|(?:my|our)\s+(?:\S+\s+){0,2}(?:budget|goal|target|limit|max(?:imum)?)\s+(?:(?:for|on)\s+(?:\S+\s+){1,3})?(?:is|=)\s+\S*\d|(?:(?:i|we)\s+(?:want|would\s+like|need|plan|hope|have)\s+to\s+)?(?:limit|cap)\s+\D+\s(?:to|at)\s+\S*\d|(?:i|we)\s+(?:want|would\s+like|need|plan)\s+to\s+spend\s.*\d.*\s(?:on|for)\s|(?:per\s+month|limits)\?\s)/i;
+// "I earn 25000 a month", "I get paid 2300 weekly", "I spend 4000 a month on groceries", "rent is due on friday"
+const TOLD = /^(?:(?:i|we)\s+(?:earn|spend)\s.*\d.*\b(?:a|per|each|every)\s+month\b|(?:i|we)\s+(?:earn|make|get\s+paid)\s+[^\s\d]?\s?\d[\d.,\s]*k?\s+(?:weekly|(?:a|per|each|every)\s+(?:week|(?:mon|tues|wednes|thurs|fri|satur|sun)day))$|(?:i|we)\s+(?:want|would\s+like|need|plan|hope)\s+to\s+save\s.*\d|(?:(?:my|our)\s+)(?:\S+\s+)?(?:income|salary|pay|wages?)\s+(?:is|=)\s+\S*\d|(?:my|our)\s+(?:\S+\s+){0,2}(?:budget|goal|target|limit|max(?:imum)?)\s+(?:(?:for|on)\s+(?:\S+\s+){1,3})?(?:is|=)\s+\S*\d|(?:(?:i|we)\s+(?:want|would\s+like|need|plan|hope|have)\s+to\s+)?(?:limit|cap)\s+\D+\s(?:to|at)\s+\S*\d|(?:i|we)\s+(?:want|would\s+like|need|plan)\s+to\s+spend\s.*\d.*\s(?:on|for)\s|(?:per\s+month|limits)\?\s)/i;
+const DAYS_OF_BILLS = /^[^\d]{2,40}\son\s+the\s+\d{1,2}(?:st|nd|rd|th)\s*(?:,|;|and\s|en\s)[^\d]{2,40}\son\s+the\s+\d{1,2}(?:st|nd|rd|th)\b/i;
+const ON_THE = /^(?:(?:the|my|our)\s+)?([^\d]{2,40}?)\s+(?:is\s+)?on\s+the\s+\d{1,2}(?:st|nd|rd|th)$/i; // "rent on the 1st, gym on the 5th"
 const IS_DUE = /^(?:(?:the|my|our)\s+)?[^\d]{2,40}?\s+(?:is|are|falls|comes)\s+due\s+(?:(?:on|by)\s+)?(\S.*)$/i;
 const DOES = [
   PLANS,
   TOLD,
+  PAYDAY,
   /^(?:(?:i|we)\s+)?(?:just\s+)?(?:moved?|transferred|transfer|shift(?:ed)?|deposited|deposit(?=.*\s(?:to|into|in)\s)|withdrew|withdraw|drew|took\s+out|atm)\s.*\d/i,
   /^(?:(?:i|we)\s+)?(?:saved?|put|add(?:ed)?(?=.*\sto\s))\s.*\d/i,
   /^(?:(?:(?:private|personal|business|work)\s+)?(?:trip|drove|drive|travell?ed)\b.*\d|\d+(?:[.,]\d+)?\s*km\s+(?:to|from|for|in)\b)/i,
@@ -196,16 +200,21 @@ function splitBehind(text) {
   return list && cutUp(list).filter(p => /\d/.test(p.text)).length > 1 ? `${list}, all split ${people}` : text;
 }
 
+// "Groceries 450 (milk and bread), petrol 600": what is between brackets belongs to the thing in front of it.
+const ASIDES = /\([^()\n]+\)/g;
+
 /** The pieces of a text: `by` is how strongly each is kept apart from the one before it, and `joint` with what. */
 function cutUp(text) {
   const pieces = [];
   let [from, by, joint] = [0, 0, ''];
+  const asides = [...text.matchAll(ASIDES)].map(m => [m.index, m.index + m[0].length]);
   const add = end => {
     const piece = text.slice(from, end).trim();
     if (piece) pieces.push({ text: piece.replace(JOINS, ''), by, joint });
     return Boolean(piece);
   };
   for (const m of text.matchAll(CUT)) {
+    if (asides.some(([start, end]) => m.index > start && m.index < end - 1)) continue;
     const strength = m[1] ? LINE : m[2] ? SENTENCE : m[3] ? COMMA : AND;
     if (add(m.index) || strength > by) [by, joint] = [strength, m[0]];
     from = m.index + m[0].length;
@@ -222,10 +231,11 @@ async function readPart(text, ctx, look) {
   const entries = parseQuickAdd(text, ctx);
   const isPlain = Boolean(entries?.length) && entries.every(e => e.merchant);
   const about = aboutSomebody(text);
-  if (about && await isSomebody(about.who, ctx, look)) return about.isMine && isPlain && await look.isBill(about.who) ? { kind: 'plain', text } : { kind: 'said', text, about };
+  if (about && (about.isOwed || await isSomebody(about.who, ctx, look))) return about.isMine && isPlain && await look.isBill(about.who) ? { kind: 'plain', text } : { kind: 'said', text, about };
   if (HOLDS.test(text)) return { kind: 'holds', text };
   const [, due] = text.match(IS_DUE) || [];
-  if (due && isWhen(due, ctx.today)) return { kind: 'said', text };
+  const [, bill] = text.match(ON_THE) || [];
+  if ((due && isWhen(due, ctx.today)) || (bill && await look.isBill(bill))) return { kind: 'said', text };
   if (DOES.some(rule => rule.test(text)) || isRoute(text) || (SHARED.test(text) && extractAmount(text.replace(WAYS, ' ')))) return { kind: 'said', text };
   // A bill that is paid is found by its name when it is saved.
   if (PAYS.test(text)) return { kind: isPlain && await look.isBill(entries[0].merchant) ? 'plain' : 'said', text };
@@ -254,7 +264,7 @@ async function goesOn(text, before, ctx, look) {
   }
   const { about } = before;
   if (!about || aboutSomebody(text)) return null; // "lent lerato 300" needs no help
-  const { who, sum, say, theyOwe, isDebt } = about;
+  const { who, sum, say, theyOwe, isDebt, isOwed } = about;
   const more = text.match(STILL_OWES)?.[1];
   if (more) return theyOwe ? `${who} still owes me ${more}` : `i still owe ${who} ${more}`;
   const back = theyOwe && text.match(PAID_TOO)?.[1];
@@ -262,7 +272,9 @@ async function goesOn(text, before, ctx, look) {
   const named = THEM.test(text) && text.replace(THEM, who);
   if (named && aboutSomebody(named)) return named;
   const [, name, amount] = text.match(NAME_AND_SUM) || [];
-  if (name && await isSomebody(name, ctx, look)) return say(name, amount);
+  // "I owe Truworths 2400 and Edgars 1800". After "I owe Sam 200", "Checkers 450" was bought there.
+  const isShop = one => Boolean(findMerchant(one, { isName: true }));
+  if (name && ((isOwed && !theyOwe && isShop(who) && isShop(name)) || await isSomebody(name, ctx, look))) return say(name, amount);
   const [, list = '', ofThem] = text.match(NAMES_AND_SUM) || [];
   const names = list.split(LISTED);
   if (names.length > 1 && names.every(one => IS_NAME.test(one)) && (await Promise.all(names.map(one => isSomebody(one, ctx, look)))).every(Boolean)) return say(list, ofThem);
@@ -409,7 +421,7 @@ export async function readClauses(input, ctx, look) {
   if (FROM_BANK.test(said) || readDivision(said, ctx) || saysDivision(said, ctx)) return null;
   const apart = said.includes('\n') ? await lineByLine(said, ctx, look) : null;
   if (apart) return apart;
-  if (!HAS_CUE.test(said) || IS_ONE.test(said)) return null;
+  if (!(HAS_CUE.test(said) || DAYS_OF_BILLS.test(said)) || IS_ONE.test(said)) return null;
   const text = splitBehind(said);
   const { today } = ctx;
   const { day, pieces } = sharedDay(text, today);
@@ -446,7 +458,7 @@ export async function readClauses(input, ctx, look) {
         }
       }
     }
-    if (before && isBehind(piece.text, ctx)) { await reader.join(piece); continue; }
+    if (before && (isBehind(piece.text, ctx) || (before.about?.isOwed && ABOUT_A_DEBT.test(piece.text)))) { await reader.join(piece); continue; }
     // "Dinner 640 split with Sam 200 and Lerato 150": what each of them pays.
     if (before && piece.by <= COMMA && isInSums(before.text) && await isSomebody(piece.text.match(NAME_AND_SUM)?.[1], ctx, look)) { await reader.join(piece); continue; }
 

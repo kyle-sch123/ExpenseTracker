@@ -5,6 +5,7 @@
 import { categoryLabel, matchCategory } from '../config/categories.js';
 import { findMerchant } from '../config/merchants.js';
 import { monthlyKind, usualCategory } from './monthly.js';
+import { loan, onAccount, owed } from './owed.js';
 import { markOf, valueOf } from './plainNumbers.js';
 
 const MOST = 20; // things below one heading
@@ -14,10 +15,13 @@ const MINE = '(?:(?:my|our|the|all|new|other|set|add|here\\s+are|these\\s+are)\\
 const THESE = '(?:\\s+(?:these|those|the\\s+following|all\\s+of\\s+(?:these|those|them)))?';
 const MONTH = '(?:january|february|march|april|may|june|july|august|september|october|november|december)';
 const RHYTHM = '(monthly|weekly|yearly|annual|annually|every\\s+(?:month|week|year)|fixed|recurring)';
-const EVERY = { week: ' weekly', year: ' yearly', annu: ' yearly' };
-const everySo = word => EVERY[String(word || '').toLowerCase().replace(/^every\s+/, '').slice(0, 4)] || '';
+const RHYTHMS = { week: ' weekly', year: ' yearly', annu: ' yearly' };
+const everySo = word => RHYTHMS[String(word || '').toLowerCase().replace(/^every\s+/, '').slice(0, 4)] || '';
 
 export const SUM = '(?:(?:r|zar|us\\$|[$€£])\\s?)?\\d[\\d.,]*k?(?:\\s\\d{3}(?!\\d))*';
+export const ABOUT = '(?:(?:about|around|roughly|approximately|only|just|currently|now|still)\\s+)*';
+export const EVERY_MONTH = '(?:(?:a|per|each|every)\\s+month|monthly|p\\.?\\/?m\\.?)';
+export const TAX = '(?:\\s+(?:after|before)\\s+(?:tax|deductions))?';
 const NAME_FIRST = new RegExp(`^(\\p{L}[^\\d]*?)[\\s:=-]+(${SUM}(?![\\p{L}\\d]).*)$`, 'iu');
 const SUM_FIRST = new RegExp(`^(${SUM})\\s+(?:(?:to|from|for)\\s+)?(\\p{L}[\\p{L}' -]*)$`, 'iu');
 /** "Sam 200 for tickets", "200 to Sam": ["Sam", "200 for tickets"] */
@@ -52,20 +56,50 @@ const billsAndLimits = list => {
 };
 
 const ON_LINES = list => list.join('\n');
-const billsOf = list => (list.some(item => COMES_BACK.test(item)) ? list.map(item => `bill ${item}`).join('\n') : `bills: ${list.join('; ')}`);
+// "Rent 8500, gym 450 and netflix 199 a month (on the 1st)", "…, all on the 1st": what the last one says at its end goes for all of them.
+const EVERY = '(?:(?:a|per|each|every)\\s+(?:month|week|year)|monthly|weekly|yearly)';
+const FOR_ALL = new RegExp(`^(?:(.*\\d\\S*)\\s+)?(${EVERY}(?:\\s+on\\s+(?:the\\s+)?\\S+)?|(?:all|each|both)\\s+(?:${EVERY}\\s*)?(?:(?:due\\s+)?on\\s+(?:the\\s+)?\\S+)?)$`, 'iu');
+const SAYS_WHEN = new RegExp(`${COMES_BACK.source}|\\b${EVERY}\\b`, 'i');
+function forAll(list) {
+  const [, last, when] = (!list.slice(0, -1).some(item => SAYS_WHEN.test(item)) && list.at(-1).match(FOR_ALL)) || [];
+  return when ? [...list.slice(0, -1), ...(last ? [last] : [])].map(item => `bill ${item} ${when.replace(/^(?:all|each|both)\s+(?:due\s+)?/i, '')}`).join('\n') : null;
+}
+const billsOf = list => forAll(list) || (list.some(item => SAYS_WHEN.test(item)) ? list.map(item => `bill ${item}`).join('\n') : `bills: ${list.join('; ')}`);
+/** "Bill rent 8500, gym 450", and "bill gym 450 monthly, coffee 45": the coffee was bought. */
+function billAndOthers(list) {
+  const isBill = item => monthlyKind(nameOf(item)) === 'bill';
+  const [first, ...others] = list;
+  if (!SAYS_WHEN.test(first) && !isBill(first)) return forAll(list);
+  return forAll(list) || [`bill ${first}`, ...others.map(item => (SAYS_WHEN.test(item) || (isBill(item) && !SAYS_WHEN.test(first)) ? `bill ${item}` : isBill(item) ? `bills: ${item}` : item))].join('\n');
+}
+
+/**
+ * "Rent 5000, gym 450", when it was asked which bills they have.
+ * @param {string} rhythm - of all of them: "monthly"
+ * @returns {string|null} a line for each. Null when it is something else, such as a purchase
+ */
+export function asBills(text, rhythm) {
+  // "Rent is 5000 and gym is 450" was made into "bills: rent 5000; gym 450" already (aboutMe.js).
+  const items = itemsOf(withCommas(text.replace(/^(?:bills:|(?:limits|per\s+month)\?)\s+/i, '')));
+  if (/\b(?:bought|paid|spent|got)\b/i.test(text) || !items.every(item => HAS_SUM.test(item)) || !items.some(item => monthlyKind(nameOf(item)) === 'bill')) return null;
+  return forAll(items) || billsAndLimits(items.map(item => eachMonth(item, [item, rhythm])));
+}
 
 // [the heading, what it says of one thing below it, how the things are put together again (each on its own line, unless it says so)]
 const HEADINGS = [
   [`${MINE}(?:savings?\\s+)?goals?`, withSum(item => `goal ${item}`)],
   [`${MINE}(?:(?:monthly|new|${MONTH})\\s+)?(?:budgets?(?:\\s+limits?)?|(?:spending\\s+)?limits?)(?:\\s+for\\s+(?:(?:the|this|next)\\s+month|${MONTH}(?:\\s+20\\d\\d)?))?`, withSum(item => item), list => `budget: ${list.join(', ')}`],
   [`${MINE}${RHYTHM}(?:\\s+(bills?|payments?|expenses?|costs?|debit\\s+orders?|subscriptions?))?`, withSum(eachMonth), billsAndLimits],
-  [`${MINE}(?:debit\\s+orders?|subscriptions?)`, withSum(item => `bill ${item}`)],
+  [`${MINE}(?:debit\\s+orders?|subscriptions?)`, withSum(item => item), list => forAll(list) || list.map(item => `bill ${item}`).join('\n')],
   [`${MINE}bills?`, withSum(item => item), billsOf],
   [`${MINE}(?:income|earnings|money\\s+(?:in|received)|received|inkomste)`, withSum(item => `received ${item}`)],
   [`${MINE}(?:refunds?|refunded|money\\s+back)`, withSum(item => `refund ${item}`)],
   [`${MINE}(?:(work|business|private|personal)\\s+)?trips?`, (item, m) => (/\d\s?km\b/i.test(item) ? `${m[1] ? `${m[1]} ` : ''}trip ${item}` : null)],
   ['(?:(?:they|these|people|friends|(?:the\\s+)?(?:people|ones)\\s+who|who)\\s+)?(?:(?:all|still|both)\\s+)*owes?\\s+(?:me|us)(?:\\s+money)?|owed\\s+to\\s+(?:me|us)', ofSomebody((who, sum) => `${who} owes me ${sum}`)],
   ['(?:who\\s+)?(?:i|we)\\s+(?:still\\s+)?owe(?:\\s+(?:them|people|money(?:\\s+to)?))?', ofSomebody((who, sum) => `i owe ${who} ${sum}`)],
+  [`${MINE}debts?`, ofSomebody(owed)],
+  [`${MINE}(?:store|clothing|shop|retail)\\s+(?:accounts?|cards?)`, ofSomebody((who, sum) => `i owe ${who} ${sum}`)],
+  [`${MINE}loans`, ofSomebody((who, sum) => loan(who, sum, valueOf(sum)) || `${who} loan ${sum}`), list => (list.every(line => /^(?:balance|i\s+owe)\s/.test(line)) ? list.join('\n') : `bills: ${list.map(line => line.replace(/^balance\s+/, '')).join('; ')}`)],
   ['(?:(?:i|we)\\s+)?lent(?:\\s+(?:out|money(?:\\s+to)?))?', ofSomebody((who, sum) => `lent ${who} ${sum}`)],
   ['(?:(?:i|we)\\s+)?(?:still\\s+)?(?:(?:must|have\\s+to|need\\s+to|to)\\s+(?:still\\s+)?pay|remind\\s+(?:me|us)(?:\\s+(?:to\\s+pay|about|of))?|reminders?|(?:payments?\\s+)?due|upcoming(?:\\s+payments?)?)', withSum(item => `must pay ${item}`), (list, isApart) => list.join(isApart ? '\n' : ', ')], // with commas the day at the end is for all of them
   [`(?:please\\s+)?(?:delete|remove|scrap|erase)${THESE}`, item => item, list => `delete ${list.join(' and ')}`],
@@ -81,6 +115,7 @@ const INLINE = [
   // "Goal holiday 10000, coffee 45" is a goal and an expense.
   [/^(?:(?:new|set|add|my)\s+)*goal\s+(?!(?:is|are)\s)(?=\p{L}|\S*\d)|^(?=(?:my|our)\s+(?:[^\s,;\d]+\s+){0,2}goal\s+is\s)/iu, (item, i, _, isApart) => (GOAL_IS.test(item) ? item : i === 0 || isAtLeast(item, 1000) || !(isApart || isBought(item)) ? `goal ${item}` : item)],
   [/^(?:(?:new|set|add|my)\s+)*bills\s+(?=\p{L})/iu, item => item, billsOf],
+  [/^(?:(?:new|set|add|my)\s+)*bill\s+(?=\p{L})/iu, item => item, billAndOthers],
   // "I want to spend 3000 on groceries and 1500 on petrol" is not spent yet.
   [/^(?:i|we)\s+(?:want|would\s+like|need|plan|hope)\s+to\s+spend\s+(?:(?:at\s+most|only|max(?:imum)?|less\s+than|no\s+more\s+than|under|about|around)\s+)?(?=\S*\d)/iu,
     item => { const [, sum, name] = item.match(SUM_ON) || []; return name ? `${name} ${sum}` : null; }, list => `budget ${list.join(', ')}`],
@@ -97,6 +132,18 @@ const isNoLimit = item => (isBought(item) && !isAtLeast(item, 100) && !isCategor
   || (['dining', 'groceries', 'gas'].includes(findMerchant(nameOf(item), { isName: true })?.category) && !isAtLeast(item, 500));
 // "Sam 200 and Lerato 300 owe me"
 const OWE_ME = /^(.*\d.*?)[\s,]+(?:(?:all|both|each|still)\s+)*owes?\s+(?:me|us)(?:\s+money)?$/isu;
+
+// "I earn 8500 pm rent 2500 food 2000", "my salary is 21000 my rent is 7000"
+const NO_COMMA = new RegExp(`((?<![\\p{L}\\d])${SUM}(?:\\s+${EVERY_MONTH})?${TAX})(?<![.,])[^\\S\\n]+(?=(?<mine>(?:my|our)\\s+)?(?<name>\\p{L}[^\\d,;\\n]{1,30}?)\\s+(?<is>(?:is|are|=|costs?)\\s+)?${ABOUT}${SUM}(?![\\p{L}\\d]))`, 'giu');
+// "I pay 4500 rent 350 water 1100 electricity"
+const SUMS_FIRST = new RegExp(`^(?:i|we)\\s+(?:pay|spend)\\s+${SUM}\\s+\\p{L}`, 'iu');
+const NEXT_SUM = new RegExp(`(?<=\\p{L})(?<!\\s(?:pay|spend|paid|spent|bought|got|costs?|and|en|plus|for|on|about|around|roughly|only|just))\\s+(?=${SUM}\\s+\\p{L}[^\\d,;\\n]*(?:$|\\s${SUM}\\s+\\p{L}))`, 'giu');
+const NO_NAME = /(?:^|\s)(?:and|en|&|plus|a|an|per|each|every|for|on|at|from|to|with|of|is|was|paid|bought|spent|got|had)(?:\s|$)/i;
+/** The commas that they left out between things that are paid every month. */
+export function withCommas(text) {
+  if (SUMS_FIRST.test(text)) return /[,;\n]|\d[\s.!]*$/.test(text) ? text : text.replace(NEXT_SUM, ', ');
+  return text.replace(NO_COMMA, (found, sum, ...more) => { const { mine, name, is } = more.at(-1); return !NO_NAME.test(name) && ((mine && is) || monthlyKind(name)) ? `${sum}, ` : found; });
+}
 
 const CUT = /\s*\n\s*|\s*;\s*|,\s+|,(?=\p{L})|\s+(?:and|en|&)\s+/giu;
 const BULLET = /^\s*(?:[-*•]|\d{1,2}[.)])\s+/;
@@ -133,7 +180,7 @@ function below(text) {
   for (const { heading, say, together } of HEADINGS) {
     const m = text.match(heading);
     if (!m) continue;
-    const rest = text.slice(m[0].length);
+    const rest = withCommas(text.slice(m[0].length));
     // Names alone are only a list below "delete", and there each line or comma is one.
     const items = /\d/.test(rest) ? itemsOf(rest) : rest.split(/\s*[\n;,]\s*/).map(item => item.replace(BULLET, '').trim()).filter(Boolean);
     const said = items.length <= MOST ? items.map(item => (together === ON_LINES && HAS_OWN.test(item) ? item : say(item, m))) : [null];
@@ -152,12 +199,17 @@ function pairUp(text) {
   return lines.reduce((list, line, i) => (isSum[i] ? [...list.slice(0, -1), `${list.at(-1).replace(/\s*[:=-]$/, '')} ${line}`] : [...list, line]), []).join('\n');
 }
 
+// "I have 3 debit orders, gym 450, netflix 199 and insurance 1340", "I have loans at African Bank 35000 and Capitec 12000"
+const HAVE_SEVERAL = /^(?:i|we)\s+(?:have|have\s+got|got)\s+(?:(?:\d{1,2}|two|three|four|five|six|some|a\s+few|these)\s+)?(loans|debts|bills|goals|subscriptions|debit\s+orders|(?:store|clothing|shop)\s+(?:accounts|cards))(?:\s*[,:\n-]\s*|\s+(?:at|with|from|for|to)\s+)(?=\p{L}.*\d)/iu;
+
 /**
- * @param {string} typed - on one line, or several
+ * @param {string} said - on one line, or several
  * @returns {string} the same text when no heading goes for each of them
  */
-export function spreadOut(typed) {
-  if (typed.length > MAX_LENGTH || !/[\n:,;.]|\s(?:and|also|then|plus|&)\s/i.test(typed)) return typed;
+export function spreadOut(said) {
+  const typed = onAccount(said).replace(HAVE_SEVERAL, '$1: ');
+  // "My bills are rent 5500 gym 450" has more than one of them, also without a comma.
+  if (typed.length > MAX_LENGTH || !/[\n:,;.]|\s(?:and|also|then|plus|&)\s|^\D*\sare\s+\p{L}\D*\d+\s+\p{L}\D*\d/iu.test(typed)) return typed;
   const own = typed.split(BEFORE_IT);
   if (own.length > 1 && own.every(part => /\d/.test(part))) return own.map(spreadOut).join('\n');
   const text = pairUp(typed);
@@ -169,7 +221,8 @@ export function spreadOut(typed) {
   for (const [head, say, together = ON_LINES] of INLINE) {
     const items = head.test(text) ? itemsOf(text.replace(head, '')) : [];
     const said = items.length > 1 && items.length <= MOST && items.every((item, i) => HAS_SUM.test(item) && (i === 0 || !head.test(item))) ? items.map((item, i) => (together === ON_LINES && HAS_OWN.test(item) ? item : say(item, i, items, text.includes('\n')))) : [null];
-    if (said.every(Boolean)) return together(said);
+    const all = said.every(Boolean) && together(said);
+    if (all) return all;
   }
   const [, list] = text.match(OWE_ME) || [];
   const people = list ? itemsOf(list).map(whoAndSum) : [];

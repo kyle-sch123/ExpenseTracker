@@ -195,10 +195,11 @@ const REVERSE = {
     await dropTransfer(ctx.user, transfer);
     return '↩️ Taken off the list.';
   },
-  async settle(ctx, { person, undo, payment, transfers }) {
+  async settle(ctx, { person, undo, payment, transfers, bills }) {
     if (payment) await takeBackPayment(ctx.user, { ...payment, person });
     if (undo) await reopenWith(ctx.user, undo);
     for (const id of transfers) await dropTransfer(ctx.user, id);
+    if (bills) await deleteTogether(ctx.user, { bills }); // the reminder is as it was
     return `↩️ Open again with ${person}. Send *owed* to see the list.`;
   },
   async 'written-off'(ctx, { person, rows }) {

@@ -13,7 +13,9 @@ import { ALWAYS_THE_SAME, monthlyKind, usualCategory } from './monthly.js';
 import { extractAmount } from './quickAdd.js';
 
 const SUM = '(\\S*\\d\\S*(?:\\s\\d{3})*(?:\\s+(?:usd|eur|gbp|euros?|dollars?|pounds?))?)';
-const EVERYTHING = /^(?:(?:total|monthly|average|usual|normal|regular|living|household)\s+)*(?:expenses?|spending|costs|outgoings|bills)$/i;
+const EVERYTHING = /^(?:(?:total|monthly|average|usual|normal|regular|living|household)\s+)*(?:expenses?|spending|costs|outgoings)$/i;
+// "My bills are 8000 a month": of each one by itself they can be reminded.
+const SEVERAL = /^(?:(?:all|total|monthly|regular)\s+)*(?:bills|debit\s+orders|subscriptions|fixed\s+(?:costs|expenses))$/i;
 const OFTEN = '(?:(?:usually|normally|generally|typically|mostly|probably|always|only|just|on\\s+average)\\s+)*';
 const ABOUT = '(?:(?:about|around|roughly|approximately|approx\\.?|more\\s+or\\s+less|up\\s+to)\\s+)?';
 const PER = '(?:(?:a|per|each|every)\\s+(day|week|month)|(daily|weekly|monthly))(?:\\s+on\\s+average)?';
@@ -29,6 +31,12 @@ async function habit(ctx, { what = '', sum, per, isPrice, isVague }) {
   if (/^(?:it|that|this)$/i.test(name)) {
     const entry = await lastOne(ctx);
     return Math.abs(entry?.total) === amount.amount && per !== 'day' ? tryCorrection(ctx, `it's ${per}ly`) : false;
+  }
+  if (SEVERAL.test(name)) {
+    const rhythm = `${per === 'day' ? 'dai' : per}ly`;
+    return ctx.refuse(`👍 Good to know. Nothing was paid now, so I saved nothing.\nWhich ones are they? Send for example *rent 5000, gym 450*, and I remind you of each.`, [
+      { id: `say:bill ${name} ${typed(ctx, amount)} ${rhythm}`, title: '🔁 Keep it as one', isYes: true, also: '(?:keep |save )?(?:it |them )?(?:as )?one(?: bill)?' }, { id: 'never-mind', title: 'No', isNo: true },
+    ], { typed: [{ id: `list:${rhythm}` }] });
   }
   const isAll = !name || EVERYTHING.test(name);
   const category = isAll ? null : usualCategory(name, ctx.custom);

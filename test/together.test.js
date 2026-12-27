@@ -70,6 +70,16 @@ test('a bill is paid once per due date, wherever they say so', async () => {
   assert.deepEqual(rows.map(r => [r.merchant, r._count]), [['Couch', 3], ['Gym', 1], ['Rent', 1]]);
 });
 
+test('the bill of a credit card is paid once per due date too', async () => {
+  await call('POST', '/accounts', { name: 'Bank', balance: 9000 });
+  await call('POST', '/accounts', { name: 'Credit card', kind: 'card', balance: -5000 });
+  const bill = await call('POST', '/bills', { merchant: 'Credit card', amount: 2000, nextDue: day(0) });
+  assert.equal(await atOnce(4, 'POST', `/bills/${bill.id}/pay`, { due: bill.nextDue }), 1);
+  assert.deepEqual([await balances(), await app.prisma.receipt.count()], [{ Bank: 7000, 'Credit card': -3000 }, 0]);
+  const { status, data } = await app.api(user, 'POST', `/bills/${bill.id}/pay`, { due: bill.nextDue });
+  assert.deepEqual([status, /not due on .+ any more/.test(data.error)], [409, true]);
+});
+
 test('a limit holds, also for many at once', async () => {
   assert.equal(await atOnce(30, 'POST', '/accounts', i => ({ name: `Account ${i}`, kind: 'bank' })), 20);
   assert.equal(await app.prisma.account.count({ where: { isMain: true } }), 1);

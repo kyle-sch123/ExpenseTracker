@@ -215,8 +215,9 @@ function bills(url) {
       title: `${b.type === 'income' ? 'Mark received' : 'Mark paid'}: ${b.merchant}`, submitLabel: b.type === 'income' ? 'Log it as received' : 'Log it as paid', size: 'small',
       fields: [amount, date], extra: isPart,
       submit: async () => {
-        const result = await api(`/bills/${b.id}/pay`, { method: 'POST', body: { amount: parseAmount(amount.value), date: date.value, due: b.nextDue, ...(!isPart.hidden && { isPart: isPart.checked }) } });
-        toast(`Logged ${b.merchant}, ${money(result.entry.total, result.entry.currency)}. ${billText(result.bill)}`);
+        const { entry, transfer, bill } = await api(`/bills/${b.id}/pay`, { method: 'POST', body: { amount: parseAmount(amount.value), date: date.value, due: b.nextDue, ...(!isPart.hidden && { isPart: isPart.checked }) } });
+        // What was bought with a card counted already.
+        toast(`${transfer ? `Paid ${money(transfer.amount)} off ${b.merchant}, which is no new spending.` : `Logged ${b.merchant}, ${money(entry.total, entry.currency)}.`} ${billText(bill)}`);
         reload();
       },
     });

@@ -22,7 +22,7 @@ const NO_PERSON = new RegExp(`^(?:${[
   'me|us|i|we|you|it|someone|somebody|everyone|everybody|nobody|who|what|which|when|where|why|how',
   'a|an|this|that|these|those|some|all|both|half|money|rent|cash|total|everything|nothing|anything|deposit|balance|split|sharing|tip|discount|refund|from|to|by|on|in|at|with|of|off|about',
   'today|tonight|tomorrow|yesterday|last|next|(?:mon|tues|wednes|thurs|fri|satur|sun)day|now|then|earlier|later|recently|again|once|twice|always|never',
-  'for|back|and|so|if|ok|okay|yes|no|not|just|also|already|still|finally|only|even|actually|accidentally|probably|maybe|please|plus|sorry|fully|partly',
+  'too|enough|for|back|and|so|if|ok|okay|yes|no|not|just|also|already|still|finally|only|even|actually|accidentally|probably|maybe|please|plus|sorry|fully|partly',
   'have|had|did|does|do|is|are|was|should|must|could|would|will|can|got|get|bought|paid|spent|sold|ek|ons',
 ].join('|')})\\b|^(?:my|the|our)(?:\\s+(?:money|rent|cash|bill|rest|car))?$`, 'i');
 /** "He", "them": whoever has something open. */
@@ -41,7 +41,7 @@ export const RELATIVE = /^(?:(?:my|our)\s+)?(?:(?:big|little|small|older|younger
 // They pay what is theirs to pay, and never lunch for somebody else.
 const PAYS_THEIRS = /^(?:(?:my|the|our)\s+)?(?:kids?|child(?:ren)?|bab(?:y|ies)|toddlers?|kinders?|family|house(?:hold)?|dogs?|cats?|pets?|tenants?|lodgers?|boarders?|huurders?|clients?|customers?|buyers?|kli[eë]nte?|boss|employer|work|company|office|job|insurance|insurer|medical\s+aid|bank|school|sars|government)$/i;
 // "Monthly", "term": words around a payment.
-const NO_PAYER = /ly$|^(?:term|month|week|year|debit|order|invoice|bill|account|delivery|online|instal?ment|payment|late|early|first|second|final|fnb|absa|capitec|nedbank|tyme\w*|investec|discovery|standard bank|bidvest)\b/i;
+const NO_PAYER = /ly$|^(?:car|vehicle|student|study|personal|term|month|week|year|debit|order|invoice|bill|account|delivery|online|instal?ment|payment|late|early|first|second|final|fnb|absa|capitec|nedbank|tyme\w*|investec|discovery|standard bank|bidvest)\b/i;
 
 /** Whether somebody with this name can have paid for them: no shop, no way of paying, no day, and nobody who pays rent. */
 export const canPayForMe = (name, today) => canBeName(name) && !PAYS_THEIRS.test(name) && !NO_PAYER.test(name) && !findMerchant(name, { isName: true })
@@ -56,6 +56,11 @@ export const people = (pattern, handler) => [new RegExp(`^${pattern}$`, 'iu'), h
 export const SUM = '(\\S*\\d\\S*(?:\\s\\d{3})*)';
 export const I = '(?:(?:i|we)\\s+)?(?:(?:have|had|just|also|already|then|still|finally)\\s+)*';
 export const THEY = `${PERSON}\\s+(?:(?:has|have|still|also|just|already|finally|now|only|eventually)\\s+)*`;
+const EVERY_SO_OFTEN = '(?:(?:a|per|each|every)\\s+(?:day|week|month)|monthly|weekly|p\\.?\\s?m\\.?)';
+/** "… and pay 350 a month", "… but he wants 900 interest": said about a debt, and nothing by itself. */
+export const ABOUT_A_DEBT = new RegExp(`^(?:(?:i|we|he|she|they|it)\\s+)?(?:(?:now|must|have\\s+to|has\\s+to|will|still|also|only)\\s+)*(?:pay(?:s|ing)?\\s+(?:(?:him|her|them|it|off|back|me|us)\\s+)*\\S*\\d\\S*\\s+${EVERY_SO_OFTEN}`
+  + '(?:\\s+(?:back|off|now|(?:on|for)\\s+(?:it|that)|for\\s+(?:the\\s+next\\s+)?\\d+\\s+(?:weeks|months|years?)|(?:until|till)\\s.*))*[\\s.!)]*'
+  + '|(?:(?:wants?|charges?|asks?(?:\\s+for)?|adds?|takes?)\\s.*\\b(?:interest|rente)|(?:(?:with|at)\\s+)?\\S*\\d\\S*\\s?(?:%\\s*)?(?:in\\s+)?(?:interest|rente))(?!\\p{L}).*)$', 'iu');
 const SENT = "transferred|eft(?:'?d|ed)?|e-?wallet(?:ed|'?d)?|cash\\s?sen[dt]|payshap(?:ped)?";
 /** How money changes hands. */
 export const PAID = `(?:paid|repaid|gave|sent|returned|brought|dropped|${SENT})`;

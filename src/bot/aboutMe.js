@@ -2,16 +2,17 @@
 // The same on lines that the rest of the bot reads: the income, one question about all that is paid every month, and each
 // other thing by itself. One such sentence alone is read in facts.js.
 
-import { itemsOf, SUM } from './headings.js';
+import { ABOUT, EVERY_MONTH, itemsOf, SUM, TAX, withCommas } from './headings.js';
 import { IS_LOAN, isDayByDay, isFixed, monthlyKind } from './monthly.js';
+import { ABOUT_A_DEBT, canBeName } from './names.js';
+import { owedAndPaid } from './owed.js';
+import { readBillDay } from './quickAdd.js';
 
 const MOST = 20; // things in one message
 const A_LOT = 50_000; // that much is what is still owed on a loan, and not what is paid each month
 const FOR_A_MONTH = 500; // "groceries 4000" is for a month, and "coffee 45" was bought
 const SMALL_FOR_A_MONTH = 100; // the same among others that are for a month
 
-const ABOUT = '(?:(?:about|around|roughly|approximately|only|just|currently|now|still)\\s+)*';
-const EVERY_MONTH = '(?:(?:a|per|each|every)\\s+month|monthly|p\\.?\\/?m\\.?)';
 const ON_DAY = '(?:\\s+(?:due\\s+)?(?:on\\s+)?(?:the\\s+)?(?<day>\\d{1,2}(?:st|nd|rd|th))(?:\\s+(?:of\\s+)?(?:the|every|each)\\s+month)?)?';
 const RHYTHM = `(?<month>\\s+${EVERY_MONTH})?${ON_DAY}`;
 const MINE = '(?:(?:my|our|the)\\s+)*';
@@ -25,7 +26,7 @@ const PAY = '(?:salary|income|pay|wages?|take[\\s-]?home)';
 const THEIR_PAY = `(?:(?:net|monthly|take[\\s-]?home)\\s+)*(?:${PAY}|pension|grant|bursary|stipend|commission|bonus)`;
 /** "My husband's salary", "my son's bursary", by its name alone. */
 export const IS_THEIR_PAY = new RegExp(`['’]s?\\s+${THEIR_PAY}$`, 'i');
-const EARNS = new RegExp(`^(?:(?:i|we)\\s+(?:earn|make|(?:take|bring)\\s+home|get\\s+paid)|(?:(?:my|our|monthly|net+|take[\\s-]?home|total)\\s+)+${PAY}\\s+(?:is|are|=))\\s+${AMOUNT}${RHYTHM}$`, 'i');
+const EARNS = new RegExp(`^(?:(?:i|we)\\s+(?:earn|make|(?:take|bring)\\s+home|get\\s+paid)|(?:(?:my|our|monthly|net+|take[\\s-]?home|total)\\s+)+${PAY}\\s+(?:is|are|=))\\s+${AMOUNT}${TAX}${RHYTHM}$`, 'i');
 const LOAN_OF = new RegExp(`^(?:i|we)\\s+(?:still\\s+)?(?:have|have\\s+got|got)\\s+(?:an?|the|my)\\s+([^\\d]{0,25}?\\b(?:loan|bond|mortgage))\\s+(?:of|for)\\s+${AMOUNT}(?:\\s+left)?(?:\\s+to\\s+pay(?:\\s+(?:off|back))?)?(?:\\s+(?:at|with|from)\\s+([^\\d]{2,25}))?$`, 'i');
 /** "I have a car loan of 200000", "I have a loan of 50000 at Capitec": what is still owed on it, as a line. Null when it is something else. */
 export function loanIn(text) {
@@ -33,6 +34,13 @@ export function loanIn(text) {
   return m && `balance ${/\s/.test(m[1]) || !m[3] ? m[1] : `${m[3]} ${m[1]}`} ${m.groups.sum}`;
 }
 const GETS = new RegExp(`^(?:i|we)\\s+(?:get|receive)\\s+${AMOUNT}\\s+${EVERY_MONTH}$`, 'i');
+const EARNS_BY_THE_WEEK = new RegExp(`^(?:i|we)\\s+(?:earn|make|get\\s+paid)\\s+${AMOUNT}${TAX}\\s+(?:weekly|(?:a|per|each|every)\\s+(?:week|(?:mon|tues|wednes|thurs|fri|satur|sun)day))$`, 'i');
+// Among others that are for a month: "salary 22000, rent 8500, gym 450, all monthly"
+const PAY_OF_A_MONTH = new RegExp(`^(?:(?:(?:net+|monthly|take[\\s-]?home)\\s+)*${PAY}|(?:i|we)\\s+(?:get|receive))\\s+${AMOUNT}${TAX}$`, 'i');
+const IS_SALARY = new RegExp(`^salary\\s+${AMOUNT}\\s+(?:monthly|weekly|every)\\b`, 'i');
+/** "Payday is the 25th", "I get paid on the 25th of every month" */
+export const PAYDAY = new RegExp('^(?:(?:(?:my|our|the)\\s+)?(?:pay\\s?day|salary\\s+day)\\s+(?:is|falls|comes)|(?:i|we)(?:\\s*\'m|\\s*\'re|\\s+am|\\s+are|\\s+get)\\s+(?:(?:always|usually)\\s+)?paid(?:\\s+(?:monthly|every\\s+month))?)'
+  + '\\s+(?:(?:always|usually|only)\\s+)?(?:(?:on|at|by)\\s+)?(?<day>(?:the\\s+)?(?:\\d{1,2}(?:st|nd|rd|th)|last\\s+day(?:\\s+of\\s+the\\s+month)?|month[\\s-]?end|end\\s+of\\s+(?:the\\s+)?month))(?:\\s+(?:of\\s+)?(?:the|every|each)\\s+month)?$', 'i');
 /** "My wife earns 20000", "my mother's pension is 2100": no money of theirs. */
 export const OTHERS_EARN = new RegExp(`^(?!(?:it|that|this|which)\\b)((?:(?:my|our|the)\\s+)?\\p{L}[\\p{L}'’-]*(?:\\s+\\p{L}[\\p{L}'’-]*)?)(?:\\s+(?:(?:only|also|now)\\s+)*(?:earns|makes|(?:takes|brings)\\s+home)|(?:'s?|’s?)\\s+${THEIR_PAY}\\s+is)\\s+${AMOUNT}(?:\\s+(?:after|before)\\s+tax)?(?:\\s+${EVERY_MONTH})?$`, 'iu');
 const IS = new RegExp(`^${MINE}${NAME}\\s+(?:is|are|costs?(?:\\s+(?:me|us))?)\\s+${AMOUNT}${RHYTHM}$`, 'i');
@@ -53,12 +61,19 @@ const SPENDS = new RegExp(`^${I}spend\\s+${AMOUNT}(?:\\s+${EVERY_MONTH})?(?:\\s+
 // "My limit for water is 500", "my holiday goal is 10000": each has a command of its own.
 const IS_LIMIT = /^[^\d]*\b(?:limits?|budgets?|goals?|targets?|max(?:imum)?)\b/i;
 // "My expenses are rent 8500, food 3500 and petrol 1500". Of a month, when the sums are that large.
-const EXPENSES_ARE = /^(?:my|our)\s+(?:(?:usual|normal|regular|fixed|basic|main)\s+)*(?:expenses|costs|spending|outgoings)\s+(?:are|is|=)\s+(?=\p{L}[^\d\n]*\d)/iu;
-const A_FIRST_LOOK = /\b(?:is|are|costs?|earn|make|home|get|pay|spend)\b[^\n,;]*\d/i;
-const HELLO = /^(?:(?:hi|hello|hey|hallo|good\s+\w+)\b|(?:i'?m|i\s+am|my\s+name\s+is|this\s+is)\s)[^\d]*?[\s,.!]+(?=(?:(?:i|we)\s+(?:earn|make|get|take|bring|pay|spend)|my|our)\s)/i;
+const EXPENSES_ARE = /^(?:my|our)\s+(?:(?:usual|normal|regular|basic|main|(?<month>monthly|fixed))\s+)*(?:expenses|costs|spending|outgoings)\s+(?:are|is|=)\s+(?=\p{L}[^\d\n]*\d)/iu;
+// "My rent is 6800 and my groceries about 3500"
+const IS_ABOUT = /^((?:(?:my|our)\s+)?\p{L}[^\d,;]{1,29}?)\s+(?=(?:about|around|roughly)\s+\S*\d{3})/iu;
+const IS_ASKED = /^(?:bills:|limits\?|per\s+month\?)/i; // what introduced() asks about
+const IS_A_BILL = /^(?:(?:set|add|new)\s+)?bill\s+\p{L}/iu; // that is a command of its own
+const IS_A_DEBT = /\b(?:owes?|skuld)\s.*\d/i;
+const A_FIRST_LOOK = /\b(?:is|are|costs?|earn|make|home|get|pay|paid|spend)\b[^\n,;]*\d|^salary\s\S*\d[^\n,;]*\s(?:monthly|weekly|every)\b/im;
+const HELLO = /^(?:hi|hello|hey|hallo|good\s+\w+)\b[^\d]*?[\s,.!]+(?=(?:(?:i|we)\s+(?:earn|make|get|take|bring|pay|spend)|my|our)\s)/i;
 const LINK = /^(?:(?:and|also|then|plus|but|so)\s+)+|[\s.!]+$/gi;
 const EVERY_MONTH_FIRST = new RegExp(`^(?:${EVERY_MONTH})[\\s,:]+(?=\\p{L})`, 'iu');
 const EVERY_MONTH_LAST = new RegExp(`(?<!\\bat\\s\\d{1,2}(?:[:.]\\d\\d)?)\\s${EVERY_MONTH}${ON_DAY}[\\s.!]*$`, 'i');
+// "…, all debit orders", "… (all monthly)"
+const ALL_MONTHLY = new RegExp(`[\\s,(]+(?:(?:they|these|those)\\s+are\\s+)?(?:all|both)\\s+(?:(?:of\\s+(?:them|these|those)|are|my|our|the)\\s+)*(?:${EVERY_MONTH}|(?:(?:monthly|fixed|regular)\\s+)?(?:debit\\s+orders|bills)|recurring|fixed)[\\s.!)]*$`, 'i');
 const PAYS = /^(?:(?:i|we)\s+)?pay\s/i;
 const IS_MINE = /^(?:my|our|(?:i|we)\s+(?:pay|spend))\s/i;
 
@@ -82,8 +97,10 @@ function read(item, { isIntroduction, isAll, isPaid, least, before }) {
   if (OTHERS_EARN.test(item) || IS_LIMIT.test(item)) return { line: item };
   const loan = loanIn(item);
   if (loan) return { line: loan, isTold: true };
-  const income = first([EARNS, GETS], item);
-  if (income) return { line: income.day ? `salary ${income.sum} monthly on the ${income.day}` : `i earn ${income.sum} a month`, isTold: true };
+  const income = first(isAll ? [EARNS, GETS, PAY_OF_A_MONTH] : [EARNS, GETS], item);
+  if (income) return { line: income.day ? `salary ${income.sum} monthly on the ${income.day}` : `i earn ${income.sum} a month`, isTold: true, earns: !income.day && income.sum };
+  if (PAYDAY.test(item)) return { line: item, isTold: true, isPayday: true };
+  if (IS_SALARY.test(item) || EARNS_BY_THE_WEEK.test(item)) return { line: item, isTold: true };
   const everything = first(isIntroduction ? [EXPENSES, SPENDS] : [EXPENSES], item);
   if (everything) return { line: `i spend ${everything.sum} a month`, isTold: true };
 
@@ -105,35 +122,69 @@ function read(item, { isIntroduction, isAll, isPaid, least, before }) {
   const bill = { line: item, bill: `${name} ${sum}`, day, isMonthly, isTold, isPay };
   const isEvery = isTold && isMonthly;
   if (isFixed(name, toNumber(sum)) || (isPay && isEvery && !isDayByDay(name))) return bill;
-  if (!isEvery && !(isIntroduction && (isTold || isBig))) return { line: item };
-  // "My groceries are 4000", from somebody who tells what they earn, is what they usually spend.
+  // "My groceries are 4000", from somebody who tells what they earn, is what they usually spend. "Coffee is 45" was bought.
+  if (!isEvery && !(isIntroduction && (isBig || (isTold && toNumber(sum) >= SMALL_FOR_A_MONTH)))) return { line: item };
   const kind = monthlyKind(name);
   return kind === 'bill' || (!kind && isEvery) ? bill : { line: item, usual: `${name} ${sum}`, sum, name, isMonthly, isTold, isUnclear: !kind };
 }
 
+// "My rent is 6800 and my groceries about 3500": nobody buys that much and says what it "is". So these are for a month, all of them.
+// From somebody who said who they are, the rent alone is enough: "we are 2 people, rent is 6800, food 4000".
+function tellAll(items, isNew) {
+  const told = items.map(item => (HAPPENED.test(item) || AT_A_SHOP.test(item) ? null : first([IS, ...I_PAY], item))).map(one => one && { ...one, amount: toNumber(one.sum) });
+  const isLarge = one => one?.amount >= FOR_A_MONTH;
+  return (isNew || told.every(isLarge)) && told.some(one => isLarge(one) && isFixed(one.name, one.amount));
+}
+
+// "Hi, I'm new here. I get paid 14500 …", "we are 2 people, rent is 6800", "I am a teacher and earn 21000 a month"
+const TELLS = '(?=(?:(?:i|we)\\s+)?(?:earn|(?:take|bring)\\s+home|get\\s+paid)\\s|(?:i|we)\\s+(?:make|get|pay|spend|have)\\s[^,;\\n]*\\d|(?:my|our)\\s|[^\\d\\s,;][^\\d,;\\n]{1,29}\\s(?:is|are)\\s+\\S*\\d)';
+const PEOPLE = '(?:people|persons|of\\s+us|(?:small\\s+)?(?:kids|children)|adults?|teenagers?|dependants?|dependents?)';
+const WHO_THEY_ARE = new RegExp(`^(?:(?:i'?m|i\\s+am|we'?re|we\\s+are|my\\s+name(?:\\s+is|'?s)|this\\s+is)\\s+(?!at\\s|in\\s|on\\s|from\\s|\\p{L}+ing\\s)[^\\d\\n,.!;]{2,40}?`
+  + `|(?:(?:i|we)\\s+(?:have|am|are)|we'?re|there\\s+are)\\s+(?:a\\s+(?:family|household)\\s+of\\s+)?\\d{1,2}\\s*${PEOPLE}?(?:\\s+[^\\d\\n,.!;]{1,20})?)(?:\\s*[,.!;\\n]+\\s*(?:and\\s+)?|\\s+and\\s+)${TELLS}`, 'iu');
+// "I got a raise, my salary is now 27500"
+const GOOD_NEWS = new RegExp(`^(?:i|we)\\s+(?:(?:have|just|finally)\\s+)*(?:got|started)\\s+(?:an?|my)\\s+(?:new\\s+)?(?:(?:pay|salary)\\s+)?(?:raise|rise|increase|promotion|job)(?:\\s+(?:at|with)\\s+[^\\d,.!;\\n]{2,25})?(?:\\s*[,.!;\\n]+\\s*(?:and\\s+|so\\s+)?|\\s+(?:and|so)\\s+)${TELLS}`, 'iu');
+/** The same without who they are, when they go on to tell something about their money. */
+export const aboutTheirMoney = text => (WHO_THEY_ARE.test(text) || GOOD_NEWS.test(text) ? text.replace(WHO_THEY_ARE, '').replace(GOOD_NEWS, '').replace(/^(?=(?:earn|take|bring|get)\s)/i, 'i ') : text);
+
 /**
  * @param {string} text - on one line, or several
+ * @param {{ isNew?: boolean }} [options] - isNew: they said who they are in front of it, see aboutTheirMoney()
  * @returns {string|null} what it says, each on a line of its own, or null when it is no introduction
  */
-export function introduced(text) {
+export function introduced(text, { isNew = false } = {}) {
+  const { rest, lines } = owedAndPaid(text, canBeName);
+  if (lines.length) {
+    const others = rest ? (introduced(rest, { isNew }) || rest).split('\n') : [];
+    const asks = others.filter(line => IS_ASKED.test(line)); // a question comes last
+    return [...others.filter(line => !asks.includes(line)), ...lines, ...asks].join('\n');
+  }
   const last = text.match(EVERY_MONTH_LAST);
-  const isAll = Boolean(last) || EVERY_MONTH_FIRST.test(text);
+  const isAll = Boolean(last || text.match(EXPENSES_ARE)?.groups.month) || ALL_MONTHLY.test(text) || EVERY_MONTH_FIRST.test(text);
   if (!(isAll || A_FIRST_LOOK.test(text)) || /\?\s*$/.test(text)) return null;
-  const parts = itemsOf(text.replace(EVERY_MONTH_FIRST, '').replace(EXPENSES_ARE, '').replace(/(?<=[\p{L}\d])[.!]\s+(?=\p{L})/gu, '\n'));
-  const items = parts.map(item => item.replace(HELLO, '').replace(LINK, ''));
-  if (items.length < 2 || items.length > MOST) return null;
+  const parts = itemsOf(withCommas(text.replace(ALL_MONTHLY, '').replace(EVERY_MONTH_FIRST, '').replace(EXPENSES_ARE, '')).replace(/(?<=[\p{L}\d])[.!]\s+(?=\p{L})/gu, '\n'));
+  // "I owe Truworths 2400 and pay 350 a month" is one thing.
+  const items = parts.map(item => item.replace(HELLO, '').replace(LINK, '')).map(item => (HAPPENED.test(item) || first([IS, ...I_PAY], item) ? item : item.replace(IS_ABOUT, '$1 is ')))
+    .reduce((all, item) => (IS_A_DEBT.test(all.at(-1)) && ABOUT_A_DEBT.test(item) ? [...all.slice(0, -1), `${all.at(-1)}, ${item}`] : [...all, item]), []);
+  if (items.length < 2 || items.length > MOST || items.some(item => IS_A_BILL.test(item))) return null;
   const areExpenses = EXPENSES_ARE.test(text);
-  const isIntroduction = areExpenses || items.some(item => EARNS.test(item) || GETS.test(item));
+  const isIntroduction = areExpenses || tellAll(items, isNew) || items.some(item => EARNS.test(item) || EARNS_BY_THE_WEEK.test(item) || GETS.test(item) || IS_SALARY.test(item) || (isAll && PAY_OF_A_MONTH.test(item)));
   const isPaid = PAID_FIRST.test(text) || PAID_LAST.test(text);
   const readAll = least => items.reduce((all, item) => [...all, read(item, { isIntroduction, isAll, isPaid, least, before: all.at(-1) })], []);
   // "I earn 18000. Rent 6500, taxi 1200, airtime 300": the small ones in such a list are for a month too.
   const inList = one => !one.isTold && Boolean(one.bill || one.usual);
   const large = readAll(FOR_A_MONTH);
   const all = isIntroduction && large.filter(inList).length > 1 ? readAll(SMALL_FOR_A_MONTH) : large;
+  // "My salary is 14500, payday is the 25th"
+  const [pay, ...others] = all.filter(one => one.earns);
+  const payday = pay && !others.length && all.find(one => one.isPayday);
+  if (payday) {
+    all.splice(all.indexOf(payday), 1);
+    pay.line = `salary ${pay.earns} monthly on the ${readBillDay(payday.line.match(PAYDAY).groups.day)}th`;
+  }
   const areBills = all.every(one => one.bill);
   // "Rent 8500, gogo 1500, taxi 1200": gogo is one of those, and "my salary is 22000, gogo 1500" says too little.
   const isUnclear = all.some(one => one.isUnclear) && all.filter(one => (one.bill || one.usual) && !one.isUnclear).length < 2;
-  const isMonthly = isAll ? areBills : areExpenses && all.filter(one => one.bill || one.usual).length > 1;
+  const isMonthly = areExpenses ? all.filter(one => one.bill || one.usual).length > 1 : isAll && areBills;
   if (isUnclear || !(all.some(one => one.isTold) || isMonthly)) return null;
 
   // "Coffee 45, gym 450, my rent is 8500": only the rent was told, the others were bought.

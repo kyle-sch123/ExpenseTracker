@@ -3,8 +3,11 @@
 // The cheap and certain readings come first: an open question, a command, a
 // correction, a typed expense. Only what none of them understands goes to AI.
 
+import { matchCategory } from '../config/categories.js';
+import { findMerchant } from '../config/merchants.js';
 import { MAX_FILE_MB, settings } from '../config/settings.js';
 import { decodeText } from '../utils/csv.js';
+import { extractDate } from '../utils/dates.js';
 import { UserError } from '../utils/errors.js';
 import { wordsToDigits } from '../utils/numberWords.js';
 import { answering, hasChanged } from '../utils/turns.js';
@@ -29,7 +32,7 @@ import { continueFlow, handleAction, offerImport } from './flows.js';
 import { tryCashBack, tryDiscount, tryFollowUp, tryReturned } from './followUps.js';
 import { takeNumbers } from './longNumbers.js';
 import { changeByName } from './named.js';
-import { answerQuestionAtHome, askAboutPerson, askWhoGotIt } from './people.js';
+import { answerQuestionAtHome, askAboutPerson, askSum, askWhoGotIt } from './people.js';
 import { sumsIn } from './plainNumbers.js';
 import { inPlainWords } from './plainWords.js';
 import { severalThings } from './several.js';
@@ -125,12 +128,42 @@ async function handleText(ctx, input, heard) {
 const isStillOpen = ({ isMinus, isSomeDay }, _, { length }) => (isMinus && length === 1 ? '_Did you get this money back? Reply *refund*._'
   : isSomeDay ? `_Which day was ${length > 1 ? 'that' : 'it'}? Reply for example *tuesday*._` : null);
 
+/** "Got 2300, coffee 45": the coffee is saved, and what has no name is left out. */
+async function saveNamed(ctx, entries, source) {
+  const unnamed = entries.filter(e => !e.merchant && (e.type !== 'income' || e.recurring));
+  const named = entries.filter(e => !unnamed.includes(e));
+  const sums = listOf(unnamed.map(e => `*${formatMoney(Math.abs(e.amount), e.currency || ctx.user.currency)}*`));
+  const leftOut = unnamed.length > 0 && `🤔 I didn't get what the ${sums} ${unnamed.length > 1 ? 'were' : 'was'} for. Please send ${unnamed.length > 1 ? 'them' : 'that'} again with a name, like *plumber ${Math.abs(unnamed[0].amount)}*.`;
+  if (!named.length) return ctx.refuse(leftOut);
+  return saveEntries(ctx, named, { source, note: [named.map(isStillOpen).find(Boolean), leftOut].filter(Boolean).join('\n\n') || null });
+}
+
 /**
  * What our own rules make of it.
  * @param {{ source?: string, heard?: Object, isSaid?: boolean }} [how] - heard: what Gemini made of a voice note.
  *   isSaid: Gemini put it in these words, so what does not fit is left alone
  * @returns {Promise<null | { text: string, entries: Object[]|null, hasNumber: boolean, save: Function }>} null when it was answered
  */
+// "Bought shoes at Mr Price", "had lunch at Nando's", "went to Spar": what they got, and not for how much.
+const GOT_SOMETHING = /^(?:(?:i|we|ek|ons)\s+)?(?:(?:have|just|also|already|finally|het)\s+)*(?:(paid|bought|ordered|betaal|gekoop)|got|had|ate|drank|took|filled\s+up|(went\s+to|was\s+at|stopped\s+at|popped\s+in(?:to)?))\s+(?!(?:no|nothing|niks|too|so|a\s+lot|enough|more|less|it|that|this|them|him|her|me|us|back|already|late|early|attention)\b)(?=\p{L})/iu;
+const COSTS_MONEY = new Set(['groceries', 'dining', 'gas', 'transport', 'shopping', 'airtime', 'pharmacy', 'entertainment', 'gifts']);
+// "Lunch at Nando's", "petrol for the car", "uber to work", "new shoes": the thing or the shop by itself.
+const A_THING = /^(?:(?:an?|the|my|our|some|new|just|only)\s+)*(\p{L}[\p{L}'& -]*?)(?:\s+(?:at|from|with|for|to)\s+\p{L}.*)?$/iu;
+const NOT_YET = /\b(?:tomorrow|next|later|soon|when|if)\b/i;
+
+async function askHowMuch(ctx, text) {
+  if (ctx.replyTo || /\d/.test(text) || looksLikeQuestion(text) || NOT_YET.test(text)) return false;
+  const said = extractDate(text, ctx.today).rest.trim();
+  const [found, isPaid, isVisit] = said.match(GOT_SOMETHING) || [];
+  const thing = !found && said.match(A_THING)?.[1];
+  const isShop = thing && findMerchant(thing, { isName: true });
+  const [entry, ...others] = ((found || isShop || (thing && matchCategory(thing, ctx.custom, { exact: true }))) && parseQuickAdd(`${text} 120`, ctx)) || [];
+  if (!entry?.merchant || others.length || entry.unsure || entry.isOdd || entry.type !== 'expense') return false;
+  if (isVisit ? !findMerchant(entry.merchant, { isName: true }) : !isPaid && !isShop && !COSTS_MONEY.has(entry.category)) return false;
+  await askSum(ctx, 'How much was it?', text);
+  return true;
+}
+
 async function followRules(ctx, input, how = {}) {
   const { source = 'text', heard, isSaid } = how;
   const { user } = ctx;
@@ -164,9 +197,10 @@ async function followRules(ctx, input, how = {}) {
   const save = async () => {
     if (entries.length === 1 && !entries[0].merchant) await askWhatFor(ctx, entries[0]);
     else if (entries.length === 1 && !heard && await askAboutPerson(ctx, text, entries[0])) return;
-    else await saveEntries(ctx, entries, { source, note: entries.map(isStillOpen).find(Boolean) });
+    else await saveNamed(ctx, entries, source);
   };
   if (entries && !entries.some(e => e.isOdd || (e.unsure && !heard))) { await save(); return null; }
+  if (!entries && await askHowMuch(ctx, text)) return null;
   const query = entries ? null : parseQuestion(text, ctx);
   if (query) { await ctx.reply(await answerQuestion(user, query, ctx)); return null; }
   return { text, entries, hasNumber: Boolean(numbers) && text === input, save };

@@ -244,6 +244,7 @@ For an older expense, reply to my message about it, or say its name: *change cof
 *coffee 45 from fnb*: paid from that account
 *balance credit card 3500*: what you owe on it
 *credit card limit 20000*, *credit card due on the 10th*
+*I owe Truworths 2400 and pay 350 a month*: a store account or a loan, and what is left of it
 *accounts*: all of them together`],
   ['others', /^(?:others?|people|split(?:ting)?|claims?|household|family|debts?|owe[ds]?|shar(?:e|ed|ing)|len[dt]|borrow(?:ed)?|friends?|partner|wife|husband|housemates?|invite)$/, '🤝 With other people', 'Split, lend, claim back, household', `🤝 *With other people*
 

@@ -284,8 +284,17 @@ export function checkOpen(bill, due) {
   if (due && toYmd(bill.nextDue) > due) throw new UserError(`${bill.merchant} is not due on ${formatDay(due)} any more. The next one is ${formatDay(bill.nextDue)}.`, { status: 409 });
 }
 
-/** Whether a bill is about this account: a credit card or a loan can be on the list of bills as well. */
-export const isBillFor = (bill, account) => bill.type === 'expense' && normalizeMerchant(bill.merchant) === normalizeMerchant(account.name);
+const CARD = 'credit card';
+
+/**
+ * Whether a bill is about this account: a credit card or a loan can be on the list of bills as well.
+ * Whoever has one card may call it "FNB credit card" in one place, and just "credit card" in the other.
+ */
+export function isBillFor(bill, { name, isOnlyCard }) {
+  const [said, own] = [bill.merchant, name].map(normalizeMerchant);
+  const isThatCard = isOnlyCard && (said === CARD || (own === CARD && said.endsWith(` ${CARD}`)));
+  return bill.type === 'expense' && (said === own || Boolean(isThatCard));
+}
 
 /** The due date to wait for after a payment: one that comes within days of it was paid with it. */
 export const dueAfter = (bill, paidOn, due) => (diffDays(due, paidOn) <= earlyDays(bill) ? shiftDue(bill, due) : due);
@@ -419,14 +428,15 @@ export function planPayment(bill, payment, { isPart } = {}) {
  * that are settled by paying off a card. Adds `recurringId` and `billChange` to them.
  * @param {Object[]} entries - as they will be saved
  * @param {Map<Object, Object>} [payoffs] - transfers, each with the card or loan that it pays off
+ * @param {{ isPart?: boolean }} [said] - as for planPayment(), about the transfers
  * @returns {Promise<{ updates: Promise[], bills: Object[] }>} what to save together with the entries, and
  *   the bills afterwards with what to say about them
  */
-export async function matchPayments(user, entries, payoffs = new Map()) {
+export async function matchPayments(user, entries, payoffs = new Map(), said = {}) {
   const all = entries.length || payoffs.size ? await activeBills(user) : [];
   const changes = new Map();
-  const pay = (item, bill, payment) => {
-    const { data, record, bill: after } = planPayment(bill, payment);
+  const pay = (item, bill, payment, how) => {
+    const { data, record, bill: after } = planPayment(bill, payment, how);
     Object.assign(item, { recurringId: bill.id, billChange: record });
     Object.assign(bill, data);
     changes.set(bill, { data: { ...changes.get(bill)?.data, ...data }, after });
@@ -440,7 +450,7 @@ export async function matchPayments(user, entries, payoffs = new Map()) {
     }
     for (const transfer of inOrder(payoffs.keys())) {
       const bill = all.find(b => b.active && b.currency === user.currency && isBillFor(b, payoffs.get(transfer)));
-      if (bill) pay(transfer, bill, { total: transfer.amount, currency: user.currency, ymd: toYmd(transfer.date) });
+      if (bill) pay(transfer, bill, { total: transfer.amount, currency: user.currency, ymd: toYmd(transfer.date) }, said);
     }
   }
   return {
@@ -448,6 +458,17 @@ export async function matchPayments(user, entries, payoffs = new Map()) {
     bills: [...changes.values()].map(c => c.after),
   };
 }
+
+/**
+ * Money paid back to somebody ticks off the bill that reminds them of it. It is no expense.
+ * @returns {Promise<{ before: Object, bill: Object }>} the bill as it was, and afterwards with what to say about it
+ */
+export const tickOff = inTurn(async (user, id, { total, ymd }) => {
+  const before = await ownRecurring(user, id);
+  const { data, bill } = planPayment(before, { total, currency: before.currency, ymd });
+  await prisma.recurring.update({ where: { id: before.id }, data });
+  return { before, bill };
+});
 
 /** Whether a payment is the newest one of its bill, which may still be changed freely. */
 export const isLatestPayment = (bill, record) => toYmd(bill.nextDue) === record?.due;

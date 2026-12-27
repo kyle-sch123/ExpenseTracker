@@ -6,15 +6,16 @@ import { normalizeMerchant } from '../config/merchants.js';
 import { UserError } from '../utils/errors.js';
 import { cut } from '../utils/text.js';
 import {
-  accountKind, addTransfer, createAccount, deleteAccount, deleteTransfer, findAccount, kindNamed, listAccounts, onlyOneOfKind, ownAccounts, payOff, setBalance, together,
-  withCards,
+  accountKind, addTransfer, cardOfBill, createAccount, deleteAccount, deleteTransfer, findAccount, kindNamed, listAccounts, onlyOneOfKind, ownAccounts, payOff, setBalance,
+  together, withCards,
 } from '../services/accounts.js';
 import { hasPaidBy } from '../services/expenses.js';
-import { isBillFor, listRecurring } from '../services/recurring.js';
+import { isBillFor, listRecurring, toPay } from '../services/recurring.js';
 import { inOwnMoney, typed } from './amounts.js';
 import { readPlace } from './places.js';
 import { accountNote, saveEntries } from './entries.js';
 import { accountLine, billNote, cardLines, clean, money } from './messages.js';
+import { storeOf } from './owed.js';
 import { extractAmount } from './quickAdd.js';
 
 const LEAD = new Set(['my', 'the', 'our', 'a', 'an', 'in', 'into', 'on', 'onto', 'off', 'of', 'to', 'towards', 'from', 'for', 'at', 'is', 'was', 'now', 'still', '=', ':']);
@@ -72,6 +73,12 @@ function meant(accounts, text) {
   return kind ? { kind, name: /^bank$/i.test(name) ? 'Bank account' : named(name) } : misspelt(accounts, name);
 }
 
+/** What is open on a store account can be kept like a loan. Null for another name. */
+function onStoreAccount(name) {
+  const store = storeOf(name);
+  return store && { kind: 'loan', name: named(/\s(?:account|card)$/i.test(store) ? store : `${store} account`) };
+}
+
 const isOwed = account => Boolean(accountKind(account.kind).owed);
 const line = (ctx, account) => accountLine(account, ctx.user.currency);
 
@@ -117,7 +124,7 @@ function keepsUp({ kind, name, isMain }) {
   if (kind === 'cash') return 'What you pay in *cash* comes off it, and *withdrew 300* adds to it.';
   if (kind === 'card') return 'What you pay by *credit card* adds to it, and *paid 2000 on my credit card* pays it off.\nWhen must it be paid? Send *credit card due on the 10th*, and I remind you in time.';
   if (isMain) return 'From now on what you log moves it. Send *balance* to see it, and *balance 5000* with the right amount when it is off.';
-  return `Send *${accountKind(kind).owed ? 'paid 500 on' : 'moved 500 to'} ${name.toLowerCase()}* when you add to it, or *balance ${name.toLowerCase()} 5000* when it changed.`;
+  return `Send *${accountKind(kind).owed ? 'paid 500 on' : 'moved 500 to'} ${name.toLowerCase()}* when you ${accountKind(kind).owed ? 'pay some of it off' : 'add to it'}, or *balance ${name.toLowerCase()} 5000* when it changed.`;
 }
 
 export async function startAccount(ctx, input, balance, { quiet = false, note = null } = {}) {
@@ -133,7 +140,7 @@ export async function startAccount(ctx, input, balance, { quiet = false, note = 
  */
 async function hold(ctx, name, text, { owes = false, asksWhich = false } = {}) {
   const said = readAmount(text);
-  const account = said && meant(await listAccounts(ctx.user), `${name} ${said.rest}`);
+  const account = said && (meant(await listAccounts(ctx.user), `${name} ${said.rest}`) || (owes && onStoreAccount(name)));
   if (!account || (owes && !isOwed(account))) return false;
   const { amount, note } = await inOwnMoney(ctx, said);
   if (asksWhich && account.kind === 'cash' && !tidy(`${name} ${said.rest}`)) return askCashOrBank(ctx, account, `${said.sign === '-' ? '-' : ''}${amount}`);
@@ -201,10 +208,10 @@ const WHY = {
 
 /**
  * Note that money moved. The side that is not named is the main account.
- * @param {{ amount: number, currency?: string|null, date?: string|null, from?: Object|null, to?: Object|null, purpose?: string, note?: string }} move
- *   accounts as meant() gives them; `note`: how the amount was chosen
+ * @param {{ amount: number, currency?: string|null, date?: string|null, from?: Object|null, to?: Object|null, purpose?: string, note?: string, why?: string, isPart?: boolean }} move
+ *   accounts as meant() gives them; `note`: how the amount was chosen; `isPart`: of the bill it pays
  */
-async function record(ctx, accounts, { date, from, to, purpose, note, ...said }) {
+async function record(ctx, accounts, { date, from, to, purpose, note, why = WHY[to?.kind] || WHY.bank, isPart, ...said }) {
   const { amount, note: rate } = await inOwnMoney(ctx, said);
   const main = accounts.find(a => a.isMain) || null;
   const isCash = to?.kind === 'cash';
@@ -225,11 +232,11 @@ async function record(ctx, accounts, { date, from, to, purpose, note, ...said })
   }
 
   const missing = [from, to].find(a => a && !a.id);
-  const transfer = await addTransfer(ctx.user, { from: from?.id, to: to?.id, amount, date, note: missing?.name });
+  const transfer = await addTransfer(ctx.user, { from: from?.id, to: to?.id, amount, date, note: missing?.name, isPart });
   await ctx.done('transfer', { id: transfer.id });
   const route = [from && `from ${from.name}`, to && `to ${isCash && !to.id ? 'cash' : to.name}`].filter(Boolean).join(' ');
   return ctx.reply([
-    `🔁 *${money(ctx, amount)}* ${route}${date && date !== ctx.today ? ` (${formatDay(date, { today: ctx.today })})` : ''}\n${WHY[to?.kind] || WHY.bank}`,
+    `🔁 *${money(ctx, amount)}* ${route}${date && date !== ctx.today ? ` (${formatDay(date, { today: ctx.today })})` : ''}\n${why}`,
     note || rate,
     await accountNote(ctx.user, [from?.id, to?.id], date || ctx.today, { inFull: true }),
     billNote(transfer.bill, ctx.today),
@@ -315,13 +322,17 @@ async function addToSavings(ctx, name, text) {
 /** "took 500 out of savings" goes to the main account; "took 50 from my wallet for taxi" is spending, and "took a loan from Capitec" a debt. */
 const tookOut = (ctx, text) => (/\bfor\b|\bloan\b.*\sfrom\s/i.test(text) ? false : moved(ctx, text));
 
+// "Paid credit card 300 cash": where it came from, also without "from".
+const IN_CASH = /(?<!\b(?:from|of))(?:^|\s)(?:(?:in|with|by)\s+)?cash(?=\s|$)/i;
+const paidWith = words => take(IN_CASH.test(words) ? `${words.replace(IN_CASH, ' ')} from cash` : words, 'from|out of');
+
 /** "paid 2000 on my credit card", when that is an account: what was bought with it already counted. */
 async function paidOff(ctx, text) {
   const { date, rest } = extractDate(text, ctx.today);
   const said = readAmount(rest);
   if (!said?.amount) return false;
   const accounts = await listAccounts(ctx.user);
-  const { said: source, rest: words } = take(said.rest, 'from|out of');
+  const { said: source, rest: words } = paidWith(said.rest);
   const saved = meant(accounts, take(words, 'to|into|in|onto|towards').said || '-');
   if (saved?.id && saved.kind === 'savings') return record(ctx, accounts, { ...sum(said), date, from: source && meant(accounts, source), to: saved });
   const key = normalizeMerchant(tidy(words).replace(/\s+(?:bill|(?:re)?payment|instal?ment)$/i, ''));
@@ -350,7 +361,7 @@ const CARD = /^(?:(?:on|off|towards|to)\s+)*(?:(?:my|the|our)\s+)?(?:credit\s?ca
 async function paidCard(ctx, text) {
   const { date, rest } = extractDate(text, ctx.today);
   const said = readAmount(rest);
-  const { said: source, rest: words } = take(said?.rest || '', 'from|out of');
+  const { said: source, rest: words } = paidWith(said?.rest || '');
   if (!said?.amount || !CARD.test(words)) return false;
   const accounts = await listAccounts(ctx.user);
   const from = source ? meant(accounts, source) : null;
@@ -378,6 +389,20 @@ export async function payCard(ctx, id, most = Infinity) {
   const note = most !== Infinity || !card.statement ? null
     : `_I took the ${money(ctx, amount)} that was left on your last statement.${more > 0 ? ` If you paid all you owe on the card, send *paid ${more} on ${card.name.toLowerCase()}* for the other ${money(ctx, more)}.` : ' That is all you owe on it.'}_`;
   return record(ctx, accounts, { amount, to: card, note });
+}
+
+/**
+ * Paying the bill of a credit card moves money to that account: what was bought with it counted already.
+ * @param {Object} payment - as for payBills()
+ * @returns {Promise<boolean>} false when paying this bill is spending
+ */
+export async function paysCard(ctx, bill, { amount = toPay(bill), currency, date, isPart, source: { accountId, unkept, paymentMethod } = {} }) {
+  const card = await cardOfBill(ctx.user, bill);
+  if (!card) return false;
+  const elsewhere = unkept || (paymentMethod === 'Cash' && 'cash');
+  const from = accountId ? ctx.accounts.find(a => a.id === accountId) : elsewhere ? meant(ctx.accounts, elsewhere) : null;
+  await record(ctx, ctx.accounts, { amount, currency, date, from, to: card, why: WHY.card, isPart });
+  return true;
 }
 
 // ── Buttons ──────────────────────────────────────────────────────────────────
@@ -424,7 +449,7 @@ export const ACCOUNT_COMMANDS = [
   [/^(?:remove|delete|close)\s+(?:the\s+|my\s+)?account\s+(.+)$/i, (ctx, m) => dropAccount(ctx, m[1])],
   [/^(?:remove|delete|close)\s+(?:the\s+|my\s+)?(.+?)\s+account$/i, (ctx, m) => dropAccount(ctx, m[1])],
 
-  [/^(?:i\s+)?(?:just\s+)?(?:moved?|transfer(?:red)?|shift(?:ed)?|sen[dt]|(deposit(?:ed)?))\s+(.*\d.*)$/i, (ctx, m) => moved(ctx, m[2], { isDeposit: Boolean(m[1]), asks: /^(?:i\s+)?(?:just\s+)?(?:mov|shift)/i.test(m[0]) })],
+  [/^(?:i\s+)?(?:just\s+)?(?:moved?|transfer(?:red)?|shift(?:ed)?|sen[dt]|eft(?:'?e?d)?|(deposit(?:ed)?))\s+(.*\d.*)$/i, (ctx, m) => moved(ctx, m[2], { isDeposit: Boolean(m[1]), asks: /^(?:i\s+)?(?:just\s+)?(?:mov|shift)/i.test(m[0]) })],
   [/^(?:i\s+)?(?:just\s+)?(?:withdrew|withdraw|drew|took\s+out|(?:cash\s+)?withdrawal(?:\s+of)?|atm)\s+(.*\d.*)$/i, (ctx, m) => withdrew(ctx, m[1])],
   [/^(\S*\d\S*(?:\s\d{3})*)\s+(?:cash\s+)?(?:withdrawal|withdrawn|from\s+(?:the\s+)?atm)(?:\s+(.+))?$/i, (ctx, m) => withdrew(ctx, `${m[1]} ${m[2] || ''}`)],
   [/^(?:i\s+)?(?:take|took)\s+(.*\d.*?\s+(?:out\s+)?(?:of|from)\s+.+)$/i, (ctx, m) => tookOut(ctx, m[1])],

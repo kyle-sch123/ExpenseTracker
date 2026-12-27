@@ -240,6 +240,19 @@ test('bills that log themselves catch up after downtime', async () => {
   assert.equal(await app.prisma.receipt.count(), 3);
 });
 
+test('the bill of a credit card that logs itself moves money, and is no spending', async () => {
+  await quiet();
+  for (const account of [{ name: 'Bank', balance: 9000 }, { name: 'Credit card', kind: 'card', balance: -5000 }]) await app.api(user, 'POST', '/accounts', account);
+  await bill({ merchant: 'Credit card', amount: 2000, autoLog: true, nextDue: day('2027-01-04'), anchorDay: 4 });
+  const [{ text }] = await runAt(at('08:00'));
+  assert.match(text, /Logged Credit card: R 2,000\.00/);
+  await runAt(at('08:10'));
+  const moved = await app.prisma.transfer.findMany({ include: { from: true, to: true } });
+  assert.deepEqual(moved.map(t => [t.from.name, t.to.name, t.amount, t.date.toISOString().slice(0, 10)]), [['Bank', 'Credit card', 2000, '2027-01-04']]);
+  assert.equal(await app.prisma.receipt.count(), 0);
+  assert.equal((await app.prisma.recurring.findFirst()).nextDue.toISOString().slice(0, 10), '2027-02-04');
+});
+
 test('warranties and return dates are announced', async () => {
   await quiet();
   await spend('Hirsch', 5000, '2026-02-03', { warrantyUntil: day('2027-02-03') });

@@ -4,7 +4,7 @@
 import { UserError } from '../utils/errors.js';
 import { setSession } from '../services/conversationState.js';
 import { listAccounts, updateAccount, withCards } from '../services/accounts.js';
-import { findRecurring } from '../services/recurring.js';
+import { findRecurring, isBillFor, listRecurring } from '../services/recurring.js';
 import { payCard, startAccount } from './accounts.js';
 import { inOwnMoney } from './amounts.js';
 import { justNow } from './entries.js';
@@ -154,7 +154,11 @@ export const PAID_CARD = /^(?:i\s+)?(?:have\s+)?(?:just\s+)?(?:(?:paid|settled|c
 async function paidAll(ctx, { 1: text, input }) {
   const about = (!CARD.test(text) || PAID_CARD.test(input)) && aboutCards(ctx, text);
   if (!about || !about.cards.length || bare(about.rest.replace(/\b(?:off|in full|full|all|statement|bill)\b/gi, ' '))) return false;
-  return payCard(ctx, oneOf(about.cards).id);
+  if (/\b(?:with|by|using|via|from)\b/i.test(text)) return false; // "paid it with my credit card"
+  const card = oneOf(about.cards);
+  // Without a day for its statement, its bill tells how much that is.
+  if (!card.statementDay && !card.dueDay && (await listRecurring(ctx.user)).some(b => isBillFor(b, card))) return false;
+  return payCard(ctx, card.id);
 }
 
 /** "Credit card statement 3500" can be what they owe or what they paid. */

@@ -200,8 +200,9 @@ export const billName = ({ merchant, note }) => (
 
 /** The bill on the list with the name of this entry. "Rent 8000 tomorrow" must not add a second rent. */
 export async function knownBill(user, entry) {
+  if (!entry.merchant) return null;
   const name = billName(entry).toLowerCase();
-  return entry.merchant ? (await listRecurring(user)).find(b => b.type === (entry.type || 'expense') && b.merchant.toLowerCase() === name) : null;
+  return (await listRecurring(user)).find(b => b.type === (entry.type || 'expense') && b.merchant.toLowerCase() === name);
 }
 
 /** @param {number} [amount] - what they said it costs */

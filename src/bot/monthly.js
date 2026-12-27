@@ -6,7 +6,7 @@ import { findMerchant } from '../config/merchants.js';
 
 /** The same every month, so its price is a fact about it. "The plumber is 850" is a purchase. */
 const IS_FIXED = new RegExp('(?:\\b(?:rent|rental|lease|levy|levies|rates|wi-?fi|internet|fibre|electricity|water|lights|utilities|insurance|assurance|medical\\s+aid|hospital\\s+plan|gym|creche|day\\s?care|aftercare'
-  + '|(?:school|varsity|university|college|gym|club|tuition|membership)\\s+fees|subscriptions?|memberships?|contract|instal?ments?|repayments?|(?:car|vehicle|house|home|bond|loan)\\s+payments?|policy|policies|premiums?|debit\\s+orders?|annuity|alimony|child\\s+(?:support|maintenance)'
+  + '|(?:school|varsity|university|college|gym|club|tuition|membership)\\s+fees|subscriptions?|memberships?|contract|instal?ments?|repayments?|(?:car|vehicle|house|home|bond|loan)\\s+payments?|policy|policies|premiums?|debit\\s+orders?|bills|(?:fixed|monthly)\\s+(?:costs|expenses|payments)|annuity|alimony|child\\s+(?:support|maintenance)'
   + '|(?:cell\\s?|tele)?phone\\s+bill|domestic|gardener|nanny|netflix|showmax|dstv|spotify|tithes?|pocket\\s+money)|^maintenance)$', 'i');
 export const IS_LOAN = /\b(?:loan|bond|mortgage)$/i;
 const IS_CAR = /^(?:car|vehicle|bakkie)$/i;

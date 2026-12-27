@@ -193,6 +193,13 @@ const addBill = data => app.prisma.recurring.create({
 });
 const theBill = async () => { const b = await app.prisma.recurring.findFirst(); return [ymd(b.nextDue), b.amount, b.paidSoFar, b.remaining, ymd(b.lastPaidAt)]; };
 
+test('something without a name is no bill on the list', async () => {
+  const { knownBill } = await import('../src/bot/entries.js');
+  await say('bill rent 8500 monthly');
+  assert.equal((await knownBill(user, { merchant: 'Rent' })).amount, 8500);
+  assert.equal(await knownBill(user, { merchant: null, note: 'rent' }), null);
+});
+
 test('bills with one company are kept apart by their names', async () => {
   const names = async () => (await app.prisma.recurring.findMany({ orderBy: { createdAt: 'asc' } })).map(b => [b.merchant, b.amount, b.active]);
   await say('bill discovery life 890 monthly');

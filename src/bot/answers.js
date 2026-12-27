@@ -12,8 +12,11 @@ export const IS_NO = new RegExp(`^${FIRST}${NO}(?:[\\s,]+(?:${NO}|${POLITE}))*[.
 export const IS_OK = /^(?:ok(?:ay)?|k|sure|👍)/iu;
 
 // What people type for the buttons "every month" and "I paid it", as `also`.
-export const EACH_MONTH = '(?:(?:(?:yes|ja) )?(?:(?:it|they|that|this|these) )?(?:(?:is|are) )?(?:(?:all|both) )?(?:comes? )?(?:back )?(?:(?:for|in) )?(?:(?:every|each|per|a) month|monthly|recurring)|(?:(?:it|they|both) )?comes? back|(?:(?:it|that) is )?(?:an? )?(?:(?:fixed |monthly )?bill|debit order|subscription|fixed(?: (?:cost|expense|price))?)|(?:(?:they|these) are )?(?:(?:fixed |monthly )?bills|debit orders|subscriptions))';
-export const PAID_IT = '(?:(?:yes|ja) )?(?:(?:i|we) )?(?:have )?(?:(?:just|already) )?(?:paid|bought|got)(?: (?:it|them|that|this|these|for it|for them))?(?: (?:all|both))?(?: (?:already|today|now|just now))?';
+const A_MONTH = '(?:(?:every|each|per|a|elke) (?:month|maand)|monthly|maandeliks|recurring)';
+export const EACH_MONTH = `(?:(?:(?:yes|ja|no|nope) )?(?:(?:it|they|that|this|these) )?(?:(?:is|are) )?(?:(?:all|both) )?(?:comes? )?(?:back )?(?:(?:for|in) )?${A_MONTH}`
+  + `|(?:(?:yes|ja|no|nope) )?(?:(?:it|that|this) is )?(?:what )?(?:i|we) (?:(?:have to|must|always) )?pay(?: (?:it|that|this|them|these|for (?:it|that|them)))? ${A_MONTH}`
+  + '|(?:(?:it|they|both) )?comes? back|(?:(?:it|that) is )?(?:an? )?(?:(?:fixed |monthly )?bill|debit order|subscription|fixed(?: (?:cost|expense|price))?)|(?:(?:they|these) are )?(?:(?:fixed |monthly )?bills|debit orders|subscriptions))';
+export const PAID_IT = '(?:(?:yes|ja|no|nope) )?(?:(?:i|we) )?(?:have )?(?:(?:just|already) )?(?:paid|bought|got)(?: (?:it|them|that|this|these|for it|for them))?(?: (?:all|both))?(?: (?:already|today|now|just now))?';
 const NTH = '\\d{1,2}(?:st|nd|rd|th)';
 const DAY = `(?:yesterday|last\\s+night|(?:(?:on|last)\\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:on\\s+)?(?:the\\s+)?${NTH})`;
 const WAY = '(?:(?:(?:by|with|in|via|on)\\s+)?(?:my\\s+)?(?:(?:credit|debit)\\s+card|card|cash|eft))';
@@ -34,7 +37,7 @@ const bare = text => text.toLowerCase().replace(/[’`]/g, "'").replace(/\b(it|t
  * @returns {Object|null} the button. Null when it is something else, or could be two of them
  */
 export function chosenButton(buttons, text, { isWaiting = true } = {}) {
-  const typed = text.trim().replace(/[\s.!]+$/, '');
+  const typed = text.trim().replace(/[\s.!]+$/, '').replace(/\b(it|that)['’]?s\b/gi, '$1 is');
   for (const { fill, ...button } of buttons.filter(b => b.fill)) {
     const [, part] = typed.match(new RegExp(`^(?:${fill})$`, 'iu')) || [];
     if (part) return { ...button, id: button.id.replaceAll('%s', part) };

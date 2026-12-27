@@ -3,6 +3,7 @@
 // one message are read in aboutMe.js.
 
 import { isIncomeCategory, matchCategory } from '../config/categories.js';
+import { findMerchant } from '../config/merchants.js';
 import { findAccount, kindNamed, listAccounts } from '../services/accounts.js';
 import { formatMoney } from '../utils/money.js';
 import { OTHERS_EARN, loanIn } from './aboutMe.js';
@@ -10,14 +11,15 @@ import { typed } from './amounts.js';
 import { EACH_MONTH, PAID_IT, onADay, paidOn } from './answers.js';
 import { paidOrMonthly } from './bills.js';
 import { clean } from './messages.js';
-import { isFixed } from './monthly.js';
+import { ALWAYS_THE_SAME, isFixed } from './monthly.js';
 import { inSentence } from './names.js';
+import { payingOff, storeOf } from './owed.js';
 import { extractAmount } from './quickAdd.js';
 
 const MAX_LENGTH = 200; // a fact is one short sentence
 const ABOUT = '(?:(?:now|still|only|just|currently|about|around|roughly|almost|nearly|over|at)\\s+)*';
 const SUM = '(\\S*\\d\\S*(?:\\s\\d{3}(?!\\d)(?:[.,]\\d{1,2})?)*(?:\\s+(?:rands?|bucks|k|mil|million|usd|eur|gbp|euros?|dollars?|pounds?))?)';
-const NOW = '(?:\\s+(?:now|currently|already|at\\s+the\\s+moment|this\\s+(?:month|year)))?';
+const NOW = '(?:\\s+(?:now|currently|already|at\\s+the\\s+moment|this\\s+(?:month|year)|in\\s+total|all\\s?together|together))?';
 const ON_DAY = "(?:\\s+(?:and\\s+)?(?:(?:it\\s+)?is\\s+|it'?s\\s+)?(?:(?:due|payable|paid)\\s+)?on\\s+(?:the\\s+)?(\\d{1,2}(?:st|nd|rd|th)))?";
 const IS = '(?:is|are|=|costs?|(?:has\\s+|have\\s+)?(?:went|gone|goes|increased|dropped|came|come)\\s+(?:up\\s+|down\\s+)?to)';
 const IT_IS = new RegExp(`^(?:(?:my|our|the)\\s+)*([^\\d]{2,40}?)\\s+${IS}\\s+${ABOUT}(worth\\s+)?${ABOUT}${SUM}${NOW}${ON_DAY}$`, 'i');
@@ -36,20 +38,22 @@ const inFull = (ctx, { amount, currency }) => formatMoney(amount, currency || ct
 const noPurchase = ctx => ctx.refuse('👍 Good to know. Nothing was bought, so I saved nothing.\n_I can keep track of what you have and what you still owe. Send for example *balance savings 20000*, *balance car loan 150000* or *I owe Sam 500*._');
 
 const A_LOT = 50_000; // nobody pays that much each month
-const PAY_EACH_MONTH = '(?:(?:(?:i|we)\\s+)?pay\\s+|(?:it\\s+is|it\'?s)\\s+)?(\\S*\\d\\S*(?:\\s\\d{3}(?!\\d))*)(?:\\s+(?:a|per|each|every)\\s+month|\\s+monthly|\\s?p\\.?m\\.?)';
+const PAY_EACH_MONTH = '(?:(?:(?:i|we)\\s+)?(?:still\\s+)?owe\\s+(?:it|that)[\\s,.]+(?:and\\s+)?)?(?:(?:(?:i|we)\\s+)?pay\\s+(?:(?:about|around)\\s+)?|(?:it\\s+is|it\'?s)\\s+)?(\\S*\\d\\S*(?:\\s\\d{3}(?!\\d))*)(?:\\s+(?:a|per|each|every)\\s+month|\\s+monthly|\\s?p\\.?m\\.?)(?:\\s+(?:on|for|off)\\s+(?:it|that))?';
 
 /** "My car loan is 200000": still to pay, or paid? For one that they keep here, about what it was is what it is now. */
 async function askAboutLoan(ctx, name, amount) {
+  const store = storeOf(name);
   const known = findAccount(await listAccounts(ctx.user), name);
   const sum = typed(ctx, amount);
   if (known?.kind === 'loan' && !amount.currency && amount.amount >= Math.abs(known.current) / 2) return `balance ${name} ${sum}`;
+  const owe = store ? `i still owe ${store} ${sum}` : `balance ${name} ${sum}`;
   const monthly = `bill ${name} ${sum} monthly`;
   const isMonthly = amount.amount < A_LOT;
   await ctx.refuse(`🤔 Is *${inFull(ctx, amount)}* what you still owe on your ${name}, or what you pay?`, [
-    { id: `say:balance ${name} ${sum}`, title: '📄 I still owe it', also: '(?:i |we )?(?:still )?owed?(?: it| that)?|(?:it is )?the balance|still to pay' },
+    { id: `say:${owe}`, title: '📄 I still owe it', also: '(?:(?:yes|no) )?(?:(?:it|that|this) is )?(?:what )?(?:i |we )?(?:still )?owed?(?: it| that)?|(?:it is )?the balance|(?:what is )?still to pay' },
     ...(isMonthly ? [{ id: `say:${monthly}`, title: '🔁 Every month', also: EACH_MONTH }] : []),
-    { id: `say:paid ${name} ${sum}`, title: '✅ I paid it', also: PAID_IT },
-  ], { typed: [isMonthly ? onADay(monthly) : { id: `say:bill ${name} monthly`, also: EACH_MONTH }, paidOn([`paid ${name} ${sum}`]), { id: `say:bill ${name} %s monthly`, fill: PAY_EACH_MONTH }] });
+    { id: `say:paid ${store || name} ${sum}`, title: '✅ I paid it', also: PAID_IT },
+  ], { typed: [isMonthly ? onADay(monthly) : { id: `say:bill ${name} monthly`, also: EACH_MONTH }, paidOn([`paid ${name} ${sum}`]), { id: `say:${payingOff(name, sum, '%s').join('\n')}`, fill: PAY_EACH_MONTH }] });
   return true;
 }
 
@@ -82,7 +86,8 @@ export async function tryFact(ctx, text) {
   const name = clean(what).toLowerCase();
   if (day) return isFixed(name) ? `bill ${name} ${typed(ctx, amount)} monthly on the ${day}` : false;
   const kind = kindNamed(name);
-  if (kind === 'loan' && !isWorth) return askAboutLoan(ctx, name, amount);
+  if ((kind === 'loan' || storeOf(name)) && !isWorth) return askAboutLoan(ctx, name, amount);
+  if (/^(?:bank\s+)?account$/.test(name) || (kind === 'bank' && /\baccount$/.test(name))) return `balance ${name === 'account' ? '' : `${name} `}${typed(ctx, amount)}`;
   // "My wallet is 200" may be the wallet itself.
   const isFund = /\bfund$/.test(name) && !IS_WORTH.test(name) && !isFixed(name);
   if (kind === 'savings' || isFund || (kind === 'cash' && /\bcash\b/.test(name)) || /\bcredit\s?card$/.test(name)) return `balance ${isFund && !kind ? `${name} savings` : name} ${typed(ctx, amount)}`;
@@ -95,5 +100,8 @@ export async function tryFact(ctx, text) {
     return true;
   }
   if (EVERYTHING.test(name)) return `i spend ${typed(ctx, amount)} a month`;
-  return isFixed(name, amount.amount) ? paidOrMonthly(ctx, `${name} ${typed(ctx, amount)}`) : false;
+  // "My Vodacom account is 900", "my salary went up to 27500"
+  const isMonthly = isFixed(name, amount.amount) || ALWAYS_THE_SAME.has(findMerchant(name.replace(/\s+account$/, ''), { isName: true })?.category);
+  if (/^(?:salary|income|pay|wages?)$/.test(name) && amount.amount !== ctx.user.monthlyIncome) return `my ${name} is ${typed(ctx, amount)}`;
+  return isMonthly ? paidOrMonthly(ctx, `${name} ${typed(ctx, amount)}`) : false;
 }
