@@ -22,6 +22,7 @@ import { createContext } from './context.js';
 import { isAboutLast } from './corrections.js';
 import { askWhatFor, replyWithSlip, saveEntries, tryCorrection } from './entries.js';
 import { continueFlow, handleAction, offerImport } from './flows.js';
+import { tryCashBack, tryDiscount, tryFollowUp, tryReturned } from './followUps.js';
 import { changeByName } from './named.js';
 import { answerQuestionAtHome, askAboutPerson } from './people.js';
 import { severalThings } from './several.js';
@@ -103,12 +104,16 @@ async function readText(ctx, text, heard) {
   ctx.said = text;
   if ((IS_YES.test(text) || IS_NO.test(text)) && !IS_THANKS.test(text) && await answerQuestionAtHome(ctx, IS_YES.test(text))) return;
   if (!heard && isAdmin(user) && await runAdminCommand(ctx, text)) return;
+  if (/\bcash[\s-]?back\b/i.test(text) && await tryCashBack(ctx, text)) return;
+  if (/\d.*\b(?:off|cheaper|discount|voucher|coupon)\b/i.test(text) && !ctx.replyTo && await tryDiscount(ctx, text)) return;
   if (await severalThings(ctx, text, { source: heard ? 'voice' : 'text' })) return;
   // Someone who replies to a message, or says "undo", means an earlier expense.
-  if ((ctx.replyTo || isAboutLast(text)) && await tryCorrection(ctx, text)) return;
-  if (await runCommand(ctx, text)) return;
-  if (await tryCorrection(ctx, text)) return;
-  const instead = await changeByName(ctx, text);
+  const followed = ctx.replyTo ? await tryFollowUp(ctx, text) : null;
+  if (followed === true) return;
+  if (!followed && (ctx.replyTo || isAboutLast(text)) && await tryCorrection(ctx, text)) return;
+  if (!followed && (await tryReturned(ctx, text) || await runCommand(ctx, text))) return;
+  // These two can say what to read in its place.
+  const instead = followed || (followed === null && await tryFollowUp(ctx, text)) || await tryCorrection(ctx, text) || await changeByName(ctx, text);
   if (instead) return instead === true ? undefined : readText(ctx, instead, heard);
 
   const entries = parseQuickAdd(text, ctx);

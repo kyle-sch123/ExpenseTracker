@@ -168,7 +168,10 @@ test('everything in a message is saved together, or nothing is', async () => {
   const entries = await saved();
   assert.deepEqual(entries.map(e => [e.merchant, e.total, e.category]), [['Coffee', 45, 'dining'], ['Lunch', 120, 'dining'], ['Taxi', 30, 'transport']]);
   assert.equal(new Set(entries.map(e => e.batchId)).size, 1);
-  assert.match(await say('it was 35'), /Taxi.*R 35\.00/, 'the last one');
+  assert.match(await say('it was 35'), /Which one do you mean\?[\s\S]*Coffee[\s\S]*Lunch[\s\S]*Taxi/);
+  assert.match(await say('taxi'), /Taxi.*R 35\.00/);
+  await say('undo');
+  assert.match(await say('35 not 30'), /Taxi.*R 35\.00/, 'only one of them was 30');
   await say('undo');
   assert.deepEqual((await saved()).map(e => e.total), [45, 120, 30]);
 });

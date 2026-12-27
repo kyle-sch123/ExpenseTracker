@@ -1,7 +1,7 @@
 // Chat about accounts: what they hold, and money that only moves between them.
 // Moving money is not spending it, also for people who keep no accounts here.
 
-import { addDays, extractDate, formatDay } from '../utils/dates.js';
+import { addDays, extractDate, formatDay, toYmd } from '../utils/dates.js';
 import { normalizeMerchant } from '../config/merchants.js';
 import { UserError } from '../utils/errors.js';
 import { cut } from '../utils/text.js';
@@ -235,6 +235,21 @@ async function record(ctx, accounts, { date, from, to, purpose, note, ...said })
     billNote(transfer.bill, ctx.today),
     missing && !isCash && `_To follow ${missing.name} too, send *balance ${missing.name.toLowerCase()} 5000* with the right amount._`,
   ].filter(Boolean).join('\n\n'), [{ id: `acct:undo:${transfer.id}`, title: '↩️ Undo' }, count]);
+}
+
+/**
+ * Cash that came out of the till along with an expense. It goes when the expense is undone, because the two belong together.
+ * @param {Object} entry - the expense, without the cash
+ * @param {number} sum - in the currency of the expense
+ * @returns {Promise<{ text: string, transfer?: string }>} what to say about it, and the id of what moved
+ */
+export async function noteCashBack(ctx, { currency, date, batchId }, sum) {
+  const { amount } = await inOwnMoney(ctx, { amount: sum, currency });
+  const [main, cash] = [a => a.isMain, a => a.kind === 'cash'].map(is => ctx.accounts.find(is));
+  const text = `💵 The *${money(ctx, amount)}* in cash is not spent yet. Tell me what you pay with it, like *taxi 30 cash*.`;
+  if (!main && !cash) return { text };
+  const { id } = await addTransfer(ctx.user, { from: main?.id, to: cash?.id, amount, date: toYmd(date), note: cash ? null : 'Cash', batchId });
+  return { text: [text, cash && await accountNote(ctx.user, [cash.id], toYmd(date))].filter(Boolean).join('\n'), transfer: id };
 }
 
 /** The words after "from", "to" and so on, and the text without them. */

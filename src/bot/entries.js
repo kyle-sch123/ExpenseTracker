@@ -65,8 +65,9 @@ const movesOf = ({ accountId, loanId }) => [accountId, loanId];
 export async function askWhatFor(ctx, entry) {
   const { type, amount, currency, date, paymentMethod, accountId, tags, isBusiness, isPrivate } = entry;
   await setSession(ctx.user.phone, 'what-for', { type, amount, currency, date, paymentMethod, accountId, tags, isBusiness, isPrivate });
-  const sum = `*${formatMoney(amount, currency || ctx.user.currency)}*${isPrivate && ctx.user.householdId ? ' 🔒' : ''}`;
-  await ctx.reply(type === 'income' ? `Where did the ${sum} come from?\n_For example: salary_` : `What was the ${sum} for?\n_For example: lunch at Nando's_`);
+  const sum = `*${formatMoney(Math.abs(amount), currency || ctx.user.currency)}*${isPrivate && ctx.user.householdId ? ' 🔒' : ''}`;
+  await ctx.reply(type === 'income' ? `Where did the ${sum} come from?\n_For example: salary_`
+    : amount < 0 ? `↩️ What did you get the ${sum} back for?\n_For example: takkies, or the name of the shop_` : `What was the ${sum} for?\n_For example: lunch at Nando's_`);
 }
 
 /** "Gift for Lerato 350", when Lerato sees the same list. */
@@ -318,7 +319,7 @@ export async function replaceWith(ctx, entry, said) {
 }
 
 /** A note for "undo". Shares that were there before come back then, to the cent. */
-const splitDone = (ctx, entry, before) => ctx.done('split', { id: entry.id, ...(before.some(d => !d.isClaim && !d.settledAt) && { before }) });
+export const splitDone = (ctx, entry, before) => ctx.done('split', { id: entry.id, about: entry.id, ...(before.some(d => !d.isClaim && !d.settledAt) && { before }) });
 const splitText = (ctx, shares) => `🤝 Split: ${owedText(shares, ctx.user.currency)}. Send *owed* to see who owes what.`;
 
 /** Split an expense equally with these people, and say who owes what. */
@@ -332,11 +333,12 @@ export async function splitNote(ctx, entry, people, ways) {
 /**
  * The same, when they said how much each of them pays.
  * @param {{ person: string, amount: number }[]} said - in their own currency
+ * @param {{ instead?: boolean }} [options] - instead: nobody else shares it any more
  */
-export async function shareNote(ctx, entry, said) {
+export async function shareNote(ctx, entry, said, options) {
   const before = await sharesOf(ctx.user, entry.id);
   const names = await asListed(ctx.user, said.map(s => s.person));
-  const shares = await shareEntry(ctx.user, entry.id, said.map((s, i) => ({ ...s, person: names[i] || s.person })));
+  const shares = await shareEntry(ctx.user, entry.id, said.map((s, i) => ({ ...s, person: names[i] || s.person })), options);
   await splitDone(ctx, entry, before);
   return splitText(ctx, shares);
 }
@@ -380,7 +382,7 @@ export async function claimFor(ctx, entry, { person, amount: said, currency, dro
     { id: claim.replaced ? `claim:back:${entry.id}:${claim.replaced.amount}:${claim.replaced.person}` : `claim:drop:${entry.id}`, title: '↩️ Undo' },
     { id: 'cmd:claims', title: '🧾 All claims' },
   ]);
-  await Promise.all([ctx.remember(id, [entry]), ctx.done('claim', { id: entry.id, before: claim.replaced, messageId: id })]);
+  await Promise.all([ctx.remember(id, [entry]), ctx.done('claim', { id: entry.id, about: entry.id, before: claim.replaced, messageId: id })]);
 }
 
 // ── One slip, several categories ─────────────────────────────────────────────
@@ -435,7 +437,7 @@ async function divide(ctx, id, input) {
   const sentId = await ctx.reply(paragraphs(dividedCard(entry, parts, ctx), alerts), [
     { id: undo.length <= 256 ? undo : `join:${entry.id}`, title: '↩️ Undo' }, { id: `edit:${entry.id}`, title: '✏️ Edit' },
   ]);
-  await Promise.all([ctx.remember(sentId, [entry]), ctx.done('parts', { id: entry.id, parts: ids, messageId: sentId })]);
+  await Promise.all([ctx.remember(sentId, [entry]), ctx.done('parts', { id: entry.id, about: entry.id, parts: ids, messageId: sentId })]);
 }
 
 // ── Finding the entry someone means ──────────────────────────────────────────
@@ -449,14 +451,38 @@ export async function repliedEntries(ctx) {
   return refs.length ? refs.map(r => r.receipt) : null;
 }
 
+/** A slip that was divided is one purchase. */
+function purchases(entries) {
+  const whole = entries.filter(e => !e.slipId || e.slipId === e.id);
+  return whole.length ? whole : entries.slice(0, 1);
+}
+
+/** What the last message did, also when it asked something after that. */
+const lastNote = ctx => (ctx.last?.kind === 'asked' ? ctx.last.last : ctx.last);
+
+/** The entry that "it" is: the one that the last message changed, split or claimed, or else the newest one. */
+async function lastOne(ctx) {
+  const { about } = lastNote(ctx) || {};
+  return (about && await prisma.receipt.findFirst({ where: { id: about, userId: ctx.user.id } })) || latestEntry(ctx.user);
+}
+
+/** Every purchase that they reply to, or that the last message saved: "coffee 45, lunch 120". */
+export async function savedTogether(ctx) {
+  const replied = await repliedEntries(ctx);
+  const { kind, batchId } = lastNote(ctx) || {};
+  if (replied || ctx.replyTo || kind !== 'entries' || !batchId) return purchases(replied || []);
+  return purchases(await prisma.receipt.findMany({ where: { userId: ctx.user.id, batchId }, orderBy: { createdAt: 'asc' } }));
+}
+
 /** The expense that "Sam owes me half" is about: the one they reply to, or else the one they sent just now. */
 export async function justNow(ctx) {
   const [replied, ...more] = await repliedEntries(ctx) || [];
   if (replied) return more.length || replied.type !== 'expense' ? null : replied;
-  const last = ctx.last?.kind === 'undone' ? null : ctx.last;
-  if (ctx.replyTo || (last && !['entries', 'split', 'change', 'back'].includes(last.kind))) return null;
-  const entry = await latestEntry(ctx.user);
-  return entry?.type === 'expense' && Date.now() - entry.createdAt < (last ? 24 * 60 : 10) * 60_000 ? entry : null;
+  const note = lastNote(ctx);
+  const last = note?.kind === 'undone' && !note.about ? null : note;
+  if (ctx.replyTo || (last && !['entries', 'split', 'change', 'back', 'undone'].includes(last.kind))) return null;
+  const entry = await lastOne(ctx);
+  return entry?.type === 'expense' && (last?.about || Date.now() - entry.createdAt < (last ? 24 * 60 : 10) * 60_000) ? entry : null;
 }
 
 /**
@@ -524,9 +550,11 @@ export async function tryCorrection(ctx, text) {
   const change = parseCorrection(text, { ...ctx, replying: Boolean(replied) });
   if (!change) return false;
 
-  if (replied?.length > 1 && !['undo', 'unknown-category'].includes(change.action)) {
-    await ctx.reply('That message was about several expenses. Reply to a message about just one, or open the dashboard to change them.');
-    return true;
+  const together = ['undo', 'mistake', 'unknown-category'].includes(change.action) ? [] : await savedTogether(ctx);
+  if (together.length > 1) {
+    const [only, ...more] = change.was ? together.filter(entry => hasBeen(entry, change.was)) : [];
+    if (only && !more.length) return applyChange(ctx, only, change, text);
+    if (!change.was || replied) return askWhichOf(ctx, together, text, { change });
   }
   if (change.action === 'undo') {
     if (replied) await replyRemoved(ctx, replied.length === 1 ? await deleteEntry(user, replied[0].id) : await deleteBatch(user, replied[0].batchId));
@@ -547,6 +575,57 @@ export async function tryCorrection(ctx, text) {
     return true;
   }
   return applyChange(ctx, entry, change, text);
+}
+
+const MOST_CHOICES = 10; // in one menu
+const MAX_ROW_ID = 200; // characters behind a line of a menu
+// What can be true of everything in one message. Each thing has its own price and name.
+const OF_ALL = new Set(['date', 'isBusiness', 'isPrivate', 'paymentMethod', 'accountId', 'addTags', 'category', 'taxCategory']);
+const canBeAll = ({ action, patch, people, shares }) => (action === 'patch' && Object.keys(patch).every(key => OF_ALL.has(key))) || (action === 'split' && people.length > 0 && !shares);
+
+/**
+ * "It was 130" after "coffee 45, lunch 120": which of them, or all?
+ * @param {string} text - what they said
+ * @param {{ change?: Object, act?: string }} options - change: from parseCorrection(). act: what the buttons do with an entry and the words
+ * @returns {Promise<true>}
+ */
+export async function askWhichOf(ctx, entries, text, { change, act = 'as' } = {}) {
+  const names = entries.map(e => cut(e.merchant, 20).trim());
+  const titles = new Set(names).size === names.length ? names : entries.map((e, i) => `${cut(names[i], 10).trim()} ${formatMoney(e.total, e.currency, { decimals: 0 })}`);
+  const { batchId } = entries[0];
+  const all = change && canBeAll(change) && entries.every(e => e.batchId === batchId)
+    && { id: `all:${batchId}:${text}`, title: entries.length === 2 ? 'Both of them' : `All ${entries.length}`, also: '(?:for )?(?:both|all|every(?:thing|\\s?one))(?: (?:of )?(?:it|them|\\d+))?' };
+  const choices = [...(all ? [all] : []), ...entries.map((e, i) => ({ id: `${act}:${e.id}:${text}`, title: titles[i] }))];
+  const canChoose = choices.length <= MOST_CHOICES && new Set(titles).size === titles.length && choices.every(c => c.id.length <= MAX_ROW_ID);
+  const lines = entries.slice(0, MOST_CHOICES).map(e => entryLine(e, ctx.user, ctx.today, ctx.custom)).join('\n');
+  await ctx.ask(`🤔 ${all ? `*${text.charAt(0).toUpperCase()}${text.slice(1)}*: which` : 'Which'} one do you mean?\n${lines}${canChoose ? '' : '\n\nSend it with its name, like *change coffee to 40*.'}`, canChoose ? choices : []);
+  return true;
+}
+
+/** What a change says, for several entries at once: "Yesterday · Cash · 💼 Business". */
+const inWords = ({ date, paymentMethod, category, isBusiness, isPrivate, addTags }, { today, custom }) => [
+  date && relativeDay(date, today), paymentMethod, category && `${categoryEmoji(category, custom)} ${categoryLabel(category)}`,
+  isBusiness !== undefined && (isBusiness ? '💼 Business' : '👤 Personal'), isPrivate !== undefined && (isPrivate ? '🔒 Private' : '👪 Shared'),
+  addTags?.map(tag => `#${tag.replace(/^#/, '')}`).join(' '),
+].filter(Boolean).join(' · ');
+
+/** The same change to everything in one message, with one answer and one "undo". */
+async function changeAll(ctx, entries, { action, patch, ...split }) {
+  const { user, today, custom } = ctx;
+  const list = [];
+  const each = { ...ctx, last: null, reply: async () => null, remember: async () => {}, done: async (kind, { messageId, ...data }) => { list.push({ kind, ...data }); } };
+  for (const entry of entries) await (action === 'split' ? splitAs(each, entry, split) : applyPatch(each, entry.id, patch, { learn: false }));
+  if (!list.length) return ctx.reply('👍 *It says that already*');
+  const now = await prisma.receipt.findMany({ where: { id: { in: entries.map(e => e.id) } }, orderBy: { createdAt: 'asc' } });
+  const lines = await Promise.all(now.map(async entry => {
+    const open = action === 'split' ? (await sharesOf(user, entry.id)).filter(d => !d.settledAt && !d.isClaim) : [];
+    return [entryLine(entry, user, today, custom), open.length && `   🤝 ${owedText(open, user.currency).replace(/^./, c => c.toUpperCase())}`].filter(Boolean).join('\n');
+  }));
+  const key = nanoid(8);
+  const words = action === 'split' ? '' : inWords(patch, ctx);
+  const id = await ctx.reply(`✏️ *Updated ${now.length === 2 ? 'both' : `all ${now.length}`}*${words && `: ${words}`}\n${lines.join('\n')}`, [{ id: `several:${key}`, title: '↩️ Undo' }]);
+  await Promise.all([ctx.remember(id, now), ctx.done('several', { key, list, messageId: id })]);
+  return id;
 }
 
 /**
@@ -623,7 +702,7 @@ const hasBeen = (entry, { thing, category, merchant = thing, total, date, ...oth
 /** Which entry a correction is about, when they reply to none. */
 async function entryFor(ctx, { onlyNow, was }) {
   if (onlyNow) return justNow(ctx);
-  const latest = await latestEntry(ctx.user);
+  const latest = await lastOne(ctx);
   if (!was || !latest || hasBeen(latest, was)) return latest;
   const recent = await prisma.receipt.findMany({
     where: { userId: ctx.user.id, source: { notIn: ['import', 'recurring'] }, createdAt: { gte: new Date(Date.now() - RECENT_MS) } }, orderBy: { createdAt: 'desc' }, take: 50,
@@ -642,8 +721,12 @@ function withRefund(entry, { refund = entry.total < 0, ...patch }) {
   return refund ? { ...patch, total: -amount, ...(entry.type === 'income' && { type: 'expense' }) } : { ...patch, total: amount };
 }
 
-/** Change an entry and show the result. */
-async function applyPatch(ctx, id, patch, { learn } = {}) {
+/**
+ * Change an entry and show the result.
+ * @param {{ learn?: boolean, also?: (entry: Object) => Promise<{ text: string, transfer?: string }> }} [options] - also: what comes with
+ *   the change, such as cash that was not spent
+ */
+export async function applyPatch(ctx, id, patch, { learn, also } = {}) {
   const { user, today, custom } = ctx;
   const { entry, before, learned, bill, shares, alerts } = await updateEntry(user, id, patch, { today, learn });
   const earlier = restorePatch(before, entry);
@@ -653,12 +736,13 @@ async function applyPatch(ctx, id, patch, { learn } = {}) {
     const title = isAlone ? '🔒 *Only you see your expenses*, as long as you are not in a household.' : '👍 *It says that already*';
     return ctx.remember(await ctx.reply(entryCard(entry, { user, today, custom, title }), entryButtons(entry).slice(1)), [entry]);
   }
+  const more = await also?.(entry);
   const lesson = learned && `🧠 From now on I file ${learned.merchant} under ${categoryLabel(learned.category)}.`;
   const balances = ['accountId', 'loanId', 'homeTotal'].some(key => before[key] !== entry[key])
     ? await accountNote(user, [before, entry].flatMap(movesOf), toYmd(entry.date)) : null;
   const split = shares?.now.length && `🤝 ${owedText(shares.now, user.currency).replace(/^./, c => c.toUpperCase())} now.`;
   const sentId = await ctx.reply(
-    paragraphs(entryCard(entry, { user, today, custom, title: '✏️ *Updated*' }), lesson, billNote(bill, today), split, alerts, balances),
+    paragraphs(entryCard(entry, { user, today, custom, title: '✏️ *Updated*' }), more?.text, lesson, billNote(bill, today), split, alerts, balances),
     learned ? [
       { id: `past:${learned.id}`, title: 'Fix older ones too' },
       { id: `norule:${learned.id}`, title: 'Only this one' },
@@ -669,7 +753,7 @@ async function applyPatch(ctx, id, patch, { learn } = {}) {
     ctx.remember(sentId, [entry]),
     // A slip without an amount cannot go back to having none.
     before.total === 0 ? ctx.done('entries', { batchId: entry.batchId, messageId: sentId })
-      : ctx.done('change', { id, before: earlier, rule: learned && { id: learned.id, previous: learned.previous }, shares: shares?.was, messageId: sentId }),
+      : ctx.done('change', { id, about: id, before: earlier, transfer: more?.transfer, rule: learned && { id: learned.id, previous: learned.previous }, shares: shares?.was, messageId: sentId }),
   ]);
 }
 
@@ -916,6 +1000,14 @@ export async function handleEntryAction(ctx, id) {
         const said = id.slice(action.length + a.length + 2);
         await clearSession(user.phone);
         await applyChange(ctx, await ownEntry(user, a), parseCorrection(said, { ...ctx, replying: true }), said);
+        return true;
+      }
+      case 'all': { // "all:<batch>:it was yesterday"
+        const said = id.slice(action.length + a.length + 2);
+        const entries = purchases(await prisma.receipt.findMany({ where: { userId: user.id, batchId: a }, orderBy: { createdAt: 'asc' } }));
+        await clearSession(user.phone);
+        if (entries.length) await changeAll(ctx, entries, parseCorrection(said, { ...ctx, replying: true }));
+        else await ctx.reply(goneText);
         return true;
       }
       case 'is': { // "is:<entry>:coffee 50": these words in its place

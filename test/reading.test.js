@@ -53,7 +53,7 @@ test('a part of an amount is never added on top of it', async () => {
   await talk(
     ['checkers 450 including airtime 100', '➗ *Checkers*, R 450.00 divided', 'Groceries: *R 350.00*', 'Airtime & data: *R 100.00*'],
     ['spar 450, of which 100 was for mom', '✅ *Spar*: *R 450.00*', 'of which 100 was for mom'],
-    ['pnp 450 with a 100 voucher', '✅ *Pick n Pay*: *R 450.00*', '100 voucher'],
+    ['pnp 450 with a 100 voucher', 'did you pay *R 350.00*, or was *R 450.00* the price with the voucher already off?'], ['[R 450.00]', '✅ *Pick n Pay*: *R 450.00*'],
   );
   assert.deepEqual(await entries(), [['Checkers', 100], ['Checkers', 350], ['Pick n Pay', 450], ['Spar', 450]]);
 });

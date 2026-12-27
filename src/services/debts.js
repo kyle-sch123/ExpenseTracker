@@ -152,14 +152,16 @@ export const splitEntry = inTurn(async (user, id, people, ways = people.length +
 /**
  * The same, when they said what each of them pays: "Sam owes me 200 of it". Shares of others stay.
  * @param {{ person: string, amount: number }[]} shares - in the user's own currency
+ * @param {{ instead?: boolean }} [options] - instead: they take the place of everything that is open, also of others
  */
-export const shareEntry = inTurn(async (user, id, shares) => {
+export const shareEntry = inTurn(async (user, id, shares, { instead = false } = {}) => {
   const [entry, housemates] = await Promise.all([sharedEntry(user, id), housematesOf(user), checkRoom(user, 'debt', shares.length)]);
   const keyOf = keyFor(housemates);
   const isTheirs = d => !d.isClaim && shares.some(s => keyOf(s.person) === keyOf(d.person));
-  const most = round2(entry.homeTotal - add(entry.debts.filter(d => !isTheirs(d))));
+  const isReplaced = d => isOpenShare(d) && (instead || isTheirs(d));
+  const most = round2(entry.homeTotal - add(entry.debts.filter(d => !isTheirs(d) && !isReplaced(d))));
   if (add(shares) > most) throw new UserError(`That is more than the ${formatMoney(Math.max(0, most), user.currency)} that is there to share.`);
-  return saveShares(user, entry, shares.map(s => ({ ...s, person: tidyName(s.person) })), entry.debts.filter(d => isTheirs(d) && isOpenShare(d)), keyOf);
+  return saveShares(user, entry, shares.map(s => ({ ...s, person: tidyName(s.person) })), entry.debts.filter(isReplaced), keyOf);
 });
 
 /** Check who pays something back and how much of it, by default all of it. */

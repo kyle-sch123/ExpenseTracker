@@ -20,7 +20,7 @@ export const PERSON = `((?:my|the|our)\\s+${FULL_NAME}|${FULL_NAME})`;
 
 const NO_PERSON = new RegExp(`^(?:${[
   'me|us|i|we|you|it|someone|somebody|everyone|everybody|nobody|who|what|which|when|where|why|how',
-  'a|an|this|that|these|those|some|all|both|half|money|rent|cash|total|everything|nothing|anything|deposit|balance|from|to|by|on|in|at|with|of|off|about',
+  'a|an|this|that|these|those|some|all|both|half|money|rent|cash|total|everything|nothing|anything|deposit|balance|split|sharing|tip|discount|refund|from|to|by|on|in|at|with|of|off|about',
   'today|tonight|tomorrow|yesterday|last|next|(?:mon|tues|wednes|thurs|fri|satur|sun)day|now|then|earlier|later|recently|again|once|twice|always|never',
   'for|back|and|so|if|ok|okay|yes|no|not|just|also|already|still|finally|only|even|actually|accidentally|probably|maybe|please|plus|sorry|fully|partly',
   'have|had|did|does|do|is|are|was|should|must|could|would|will|can|got|get|bought|paid|spent|sold|ek|ons',
@@ -39,7 +39,7 @@ export const EVERYONE = /^(?:every(?:one|body)|each\s+of\s+us|we\s+each|each\s+p
 export const RELATIVE = /^(?:(?:my|our)\s+)?(?:(?:big|little|small|older|younger|best|late|step)[\s-]?)*(?:mo?m(?:my)?|mum(?:my)?|mother|mama|dad(?:dy)?|father|papa|parents|brother|bro|boet(?:ie)?|broer|bhuti|sister|sis(?:i|sy)?|suster|son|daughter|seun|dogter|friends?|mate|buddy|vriend(?:in)?|colleague|cousin|aunt(?:y|ie)?|uncle|oom|tannie|malume|gran(?:ny|dma|dpa|ddad|dmother|dfather)?|ouma|oupa|gogo|mkhulu|neighbou?r|nephew|niece|(?:mother|father|brother|sister)[\s-]in[\s-]law)$/i;
 
 // They pay what is theirs to pay, and never lunch for somebody else.
-const PAYS_THEIRS = /^(?:(?:my|the|our)\s+)?(?:tenants?|lodgers?|boarders?|huurders?|clients?|customers?|buyers?|kli[eë]nte?|boss|employer|work|company|office|job|insurance|insurer|medical\s+aid|bank|school|sars|government)$/i;
+const PAYS_THEIRS = /^(?:(?:my|the|our)\s+)?(?:kids?|child(?:ren)?|bab(?:y|ies)|toddlers?|kinders?|family|house(?:hold)?|dogs?|cats?|pets?|tenants?|lodgers?|boarders?|huurders?|clients?|customers?|buyers?|kli[eë]nte?|boss|employer|work|company|office|job|insurance|insurer|medical\s+aid|bank|school|sars|government)$/i;
 // "Monthly", "term": words around a payment.
 const NO_PAYER = /ly$|^(?:term|month|week|year|debit|order|invoice|bill|account|delivery|online|instal?ment|payment|late|early|first|second|final|fnb|absa|capitec|nedbank|tyme\w*|investec|discovery|standard bank|bidvest)\b/i;
 

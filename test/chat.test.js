@@ -610,7 +610,7 @@ test('a refund stays one when its amount is corrected, until they say that it wa
   assert.match(await say('it was not a refund'), /\*Spar\*: \*R 200\.00\*[\s\S]*Groceries/);
   await say('undo');
   assert.equal((await only()).total, -200);
-  assert.match(await say('it was a refund of 150'), /-R 150\.00/);
+  assert.match(await say('it was a refund of 150'), /\*Spar\*: \*-R 150\.00\*/);
   const [menu] = await app.say(user, 'edit');
   await app.tap(user, button(menu, 'Amount'));
   await say('175');

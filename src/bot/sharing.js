@@ -11,6 +11,7 @@ import { isKnown } from '../services/debts.js';
 import { inOwnMoney, typed } from './amounts.js';
 import { readPeople } from './corrections.js';
 import { justNow, saveEntries, shareNote, splitAs, splitNote } from './entries.js';
+import { tryFollowUp } from './followUps.js';
 import { clean, entryLine, money } from './messages.js';
 import { EVERYONE, PERSON, SUM, canBeName, canPayForMe, inSentence, people } from './names.js';
 import { askSum } from './people.js';
@@ -243,6 +244,8 @@ export const SHARING_COMMANDS = [
   people(`(?:we\\s+)?${SPLIT}\\s+with\\s+(.*\\d.*)`, (ctx, m) => splitWith(ctx, m[1])),
   people(`(.*\\d.*?)[\\s,]+with\\s+${NAMES}[\\s,]+${HALVES}`, (ctx, m) => splitNew(ctx, m[1], m[2])),
   people('(.*\\d.*?)[\\s,]+(?:between|among)\\s+(.+)', (ctx, m) => splitBetween(ctx, m[1], m[2])),
+
+  people('(?:please\\s+)?(?:undo|remove|cancel|delete|drop|stop|scrap)\\s+(?:(?:the|that|this)\\s+)?(?:split|sharing)', (ctx, m) => tryFollowUp(ctx, m[0])),
 
   people(`(.*\\d\\S*)[\\s,;.]+(?:and\\s+|but\\s+)?(?:the\\s+)?(?:others?|rest|friends?|they)\\s+(?:all\\s+)?owes?\\s+(?:me|us)\\s+(.*\\d.*)`, (ctx, m) => othersOwe(ctx, m[1], m[2])),
   people(`(.*\\d\\S*)[\\s,;.]+(?:and\\s+|but\\s+)?${PERSON}\\s+(?:still\\s+|now\\s+)?(?:owes?|pays?|must\\s+pay|has\\s+to\\s+pay)\\s+(?:me|us)\\s+(?:back\\s+)?(.+)`, (ctx, m) => oweShare(ctx, m[1], m[2], m[3])),

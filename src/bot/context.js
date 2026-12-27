@@ -117,13 +117,13 @@ export async function createContext(user, message = {}) {
 
   /**
    * Ask before something is done. "Yes", "no" and what is on a button can be typed too, see answers.js.
-   * After "no", another "undo" is about what was done before the question: `last`.
+   * After "no", another "undo" is about what was done before the question: `last`. More than three choices go in a menu.
    * @param {{ typed?: Object[] }} [options] - typed: what they can also answer, without a button for it
    */
   ctx.ask = async (text, buttons, { typed = [] } = {}) => {
     const last = ctx.last?.kind === 'asked' ? ctx.last.last : ctx.last;
     ctx.last = null;
-    const [id] = await Promise.all([ctx.reply(text, buttons), ctx.done('asked', { buttons: [...buttons, ...typed], ...(last && { last }) })]);
+    const [id] = await Promise.all([buttons.length > 3 ? ctx.list(text, 'Choose', buttons) : ctx.reply(text, buttons), ctx.done('asked', { buttons: [...buttons, ...typed], ...(last && { last }) })]);
     return id;
   };
 

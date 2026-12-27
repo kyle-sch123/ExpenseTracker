@@ -58,8 +58,8 @@ test('undo while it asks which one takes back what was done before', async () =>
 test('two changes in one message are done at once, and are no new expenses', async () => {
   await talk(
     ['lunch 120'], ['coffee 30'],
-    ['change lunch to 90 and coffee to 50', '*Lunch*: *R 90.00*', '*Coffee*: *R 50.00*'], ['undo', '*Lunch*: *R 120.00*', '*Coffee*: *R 30.00*'],
-    ['change lunch to 95, coffee to 55', '*Lunch*: *R 95.00*', '*Coffee*: *R 55.00*'], ['[↩️ Undo all]', '*Lunch*: *R 120.00*', '*Coffee*: *R 30.00*'],
+    ['change lunch to 90 and coffee to 50', '*Lunch*: *R 90.00*', '*Coffee*: *R 50.00*'], ['undo', '↩️ 🍽️ *Lunch*: R 120.00', '↩️ 🍽️ *Coffee*: R 30.00'],
+    ['change lunch to 95, coffee to 55', '*Lunch*: *R 95.00*', '*Coffee*: *R 55.00*'], ['[↩️ Undo all]', '*Lunch*: R 120.00', '*Coffee*: R 30.00'],
     ['change the thing to 40', 'I changed nothing'], ['update all to 60', 'I changed nothing'],
     ['change lunch to food and drinks', '✏️ *Updated*'], // one change, with an "and" in it
   );

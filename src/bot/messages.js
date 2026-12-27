@@ -84,6 +84,7 @@ export function entryCard(entry, { user, today, custom = [], title } = {}) {
   const extras = [
     entry.items?.length > 1 && `${entry.items.length} items`,
     entry.tax && `VAT ${formatMoney(entry.tax, entry.currency)}`,
+    entry.tip && `incl. ${formatMoney(Math.abs(entry.tip), entry.currency)} tip`,
     entry.isBusiness && '💼 Business',
     isHidden(entry, user) && '🔒 Private',
     entry.taxCategory && entry.taxCategory !== 'business' && '🗂️ Kept for tax',

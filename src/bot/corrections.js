@@ -23,7 +23,7 @@ const MISTAKE = /^(?:(?:(?:it|that|this)(?:'s|\s+(?:is|was))\s+)?(?:(?:a|my|by|a
 // What people say with a correction: "ag sorry it was 54", "nee dit was 50", "wrong, it was tea".
 const SORRY = "nope|nee|ja|sorry|oops|ag|eish|askies|jammer|wait|oh|actually|hold\\s+on|hang\\s+on|(?:(?:it|that)(?:'s|\\s+is|\\s+was)\\s+)?wrong(?=\\s*[,.]|\\s+(?:it|that)\\s+(?:is|was|should)\\b)";
 // These leave no doubt that it takes the place of something: "I mean 210", "typo: coffee 50", "210 instead".
-const I_MEAN = 'i\\s+mean[t]?|i\\s+(?:wanted|was\\s+trying)\\s+to\\s+(?:say|type)|correction(?!\\s+(?:fluid|tape|pen))|typo|rather|my\\s+(?:bad|mistake|fault)(?!\\s+debts?\\b)';
+const I_MEAN = '(?:i\\s+)?meant|i\\s+mean|i\\s+(?:wanted|was\\s+trying)\\s+to\\s+(?:say|type)|correction(?!\\s+(?:fluid|tape|pen))|typo|rather|my\\s+(?:bad|mistake|fault)(?!\\s+debts?\\b)';
 const inFront = no => new RegExp(`^(?:(?:${no}|${SORRY}|${I_MEAN})(?![\\p{L}'])[\\s,!.:]*)+(?=\\S)`, 'iu');
 const SOFTENERS = inFront('no(?!\\s+name\\b)');
 // "No claim", "no refund" say something themselves.
@@ -61,6 +61,18 @@ const NUMBER = '(?:(?:r|[$€£])\\s?)?(?:\\d{1,3}(?:\\s\\d{3})+(?:[.,]\\d{1,2})
 const FIRST_IS_RIGHT = new RegExp(`^(?:it\\s+|that\\s+)?(?:was\\s+)?(${NUMBER})\\s*,?\\s+not\\s+(${NUMBER})$`, 'i');
 const SECOND_IS_RIGHT = new RegExp(`^(?:(${NUMBER})\\s+(?:should\\s+be|should\\s+have\\s+been|must\\s+be)|not\\s+(${NUMBER})\\s*,?(?:\\s+but)?|change\\s+(${NUMBER})\\s+to)\\s+(${NUMBER})$`, 'i');
 const PRICE = new RegExp(`^(?:price|cost)\\s*:?\\s*(${NUMBER})$`, 'i');
+// "Got it for 800", "only paid 800", "they charged me 800", "800 in the end".
+const ONLY = '(?:(?:only|actually|just|then|even)\\s+)*';
+const PAID_FOR_IT = new RegExp(`^(?:${[
+  `(?:(?:i|we)\\s+)?${ONLY}(?:got|bought|had)\\s+(?:it|them|this|that|those)\\s+for\\s+${ONLY}(${NUMBER})`,
+  `(?:(?:i|we)\\s+)?${ONLY}paid\\s+${ONLY}(${NUMBER})\\s+for\\s+(?:it|them|this|that)`,
+  `(?:(?:i|we)\\s+)?(?:(?:only|actually|just)\\s+paid|paid\\s+(?:only|just)|ended\\s+up\\s+paying)\\s+(${NUMBER})`,
+  `(?:(?:it|that|they|the\\s+\\p{L}+)\\s+)?${ONLY}(?:cost|charged)\\s+(?:me|us)\\s+${ONLY}(${NUMBER})`,
+  `(?:i|we)\\s+(?:was|were|got)\\s+${ONLY}charged\\s+(${NUMBER})`,
+  `(?:it\\s+)?(?:ended\\s+up\\s+(?:being|at)|came\\s+to)\\s+(${NUMBER})`,
+  `(?:in\\s+the\\s+end|after\\s+(?:the\\s+)?discount)\\s+(?:(?:it|that|i|we)\\s+)?(?:(?:was|cost|paid|came\\s+to)\\s+)?(${NUMBER})`,
+  `(?:(?:it|that|i|we)\\s+)?(?:(?:was|cost|paid|came\\s+to)\\s+)?(${NUMBER})\\s+(?:in\\s+the\\s+end|(?:after|with)\\s+(?:the\\s+)?discount)`,
+].join('|')})$`, 'iu');
 const NAMES = /\s*(?:,|&|\+|\band\b|\ben\b)\s*/i;
 
 // "200 of that was gifts", "move 200 to gifts": part of the last amount belongs elsewhere.
@@ -111,7 +123,7 @@ export function readPlace(text, custom) {
   return category ? { category } : null;
 }
 
-const REFUND = /^(?:it was |that was |that's |it's )?(?:a )?refund(?:ed)?$/i;
+const REFUND = /^(?:it was |that was |that's |it's )?(?:a )?refund$/i;
 const REFUND_OF = new RegExp(`^(?:it was|that was|that's|it's)\\s+(?:a\\s+)?refund\\s+of\\s+(${NUMBER})$`, 'i');
 const isOnly = (said, text) => said.test(withoutSorry(tidy(text), PLAIN_SOFTENERS).plain);
 export const isUndo = text => isOnly(UNDO, text);
@@ -362,7 +374,7 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
   }
 
   // ── "it was 50", "actually 55 at Spar yesterday" ───────────────────────────
-  if ((m = plain.match(PRICE))) return { ...patch(amountPatch(extractAmount(m[1]))), onlyNow: true };
+  if ((m = plain.match(PRICE) || plain.match(PAID_FOR_IT))) return { ...patch(amountPatch(extractAmount(m.slice(1).find(Boolean)))), onlyNow: true };
   const said = plain.match(IT_WAS) || plain.match(MAKE_IT);
   // "at Vida", sent after "coffee 45".
   const where = /^(?:at|from|@)\s+\S+(?:\s+\S+){0,3}$/i.test(plain) ? plain : null;

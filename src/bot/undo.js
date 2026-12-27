@@ -73,7 +73,7 @@ async function broughtBack(ctx, kept) {
   ].join('\n');
   const added = bills.map(({ id }) => ({ id }));
   if (!entries.length && !moved) return { note: { kind: 'bills', bills: added }, text: billLines };
-  const note = { kind: 'back', ...(moved ? { batchId } : { ids: entries.map(e => e.id) }), bills: added };
+  const note = { kind: 'back', ...(moved ? { batchId } : { ids: entries.map(e => e.id) }), ...(entries.length === 1 && { about: entries[0].id }), bills: added };
   if (entries.length === 1 && !moved) {
     const open = (await sharesOf(user, entries[0].id)).filter(d => !d.settledAt && !d.isClaim);
     const owed = open.length && `🤝 ${owedText(open, user.currency).replace(/^./, c => c.toUpperCase())} again.`;
@@ -134,13 +134,14 @@ const REVERSE = {
   undone: (ctx, { kept }) => (kept ? broughtBack(ctx, kept) : null),
   /** ...and goes again. */
   back: (ctx, { ids, batchId, bills }) => removeTogether(ctx, { ids, batchId, bills }),
-  async change(ctx, { id, before, rule, shares }) {
+  async change(ctx, { id, before, rule, shares, transfer }, { isOneOfMany } = {}) {
     const { user, today, custom } = ctx;
     const { entry } = await updateEntry(user, id, before, { learn: false, today });
+    await dropTransfer(user, transfer);
     if (shares) Object.assign(entry, await restoreShares(user, id, shares));
     if (rule?.previous) await learnRule(user.id, entry.merchant, rule.previous);
     else if (rule) await deleteRule(user.id, rule.id);
-    return entryCard(entry, { user, today, custom, title: '↩️ *Changed back*' });
+    return isOneOfMany ? `↩️ ${entryLine(entry, user, today, custom)}` : entryCard(entry, { user, today, custom, title: '↩️ *Changed back*' });
   },
   async split(ctx, { id, before }) {
     if (before) return restoreShares(ctx.user, id, before).then(() => '↩️ It is shared the way it was before.');
@@ -188,7 +189,7 @@ const REVERSE = {
   async several(ctx, { list }) {
     const lines = [];
     for (const { kind, ...data } of [...list].reverse()) {
-      const result = await REVERSE[kind](ctx, data).catch(err => { if (isGone(err)) return null; throw err; });
+      const result = await REVERSE[kind](ctx, data, { isOneOfMany: true }).catch(err => { if (isGone(err)) return null; throw err; });
       lines.unshift(result?.text ?? result);
     }
     // What is in an account changed again with each thing that was taken back after it.
@@ -245,7 +246,7 @@ export async function reverse(ctx, { kind, ...data }, { quiet = false, isDelete 
   if (!result) await ctx.reply('That is no longer there.');
   else {
     // Another "undo" is about what came before it. "Undo undo" does it again, and so does the button.
-    const { text = result, kept, note = isDelete && kept ? { kind: 'removed', kept } : { kind: 'undone', kept, said: data.said }, ...rest } = result;
+    const { text = result, kept, note = isDelete && kept ? { kind: 'removed', kept } : { kind: 'undone', kept, said: data.said, ...(kind !== 'back' && { about: data.about }) }, ...rest } = result;
     await answer(ctx, { text, note, kept, ...rest });
   }
   return true;

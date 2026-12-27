@@ -25,6 +25,7 @@ import { IS_NO, IS_YES, chosenButton } from './answers.js';
 import { answerTripPurpose, isRoute, leaveNow, ownBudget, runCommand } from './commands.js';
 import { isUndo, parseCorrection, parseNamedChange, saysUndo } from './corrections.js';
 import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, shareNote, splitAs } from './entries.js';
+import { followUpOn, sameWithPerson } from './followUps.js';
 import { changeByName } from './named.js';
 import { plural } from './messages.js';
 import { canBeName } from './names.js';
@@ -241,7 +242,7 @@ export async function continueFlow(ctx, text) {
     }
     const answered = await answerTyped(ctx, session.data, text);
     if (answered) return answered;
-    const other = await sameWithAmount(ctx, session.data, text);
+    const other = await sameWithAmount(ctx, session.data, text) || await sameWithPerson(ctx, session.data, text);
     if (other) return other;
     // "Make it private" after a budget is about that budget.
     if (session.data.kind === 'budget' && !ctx.replyTo && parseCorrection(text, ctx)?.patch?.isPrivate) {
@@ -430,6 +431,10 @@ export async function handleAction(ctx, id) {
         return finishImport(ctx, action === 'yes' ? session.data.rows : null);
       }
       case 'several': await undoSeveral(ctx, action); return true;
+      case 'on': { // "on:<entry>:20 off"
+        const done = await followUpOn(ctx, action, value);
+        return typeof done === 'string' ? runCommand(ctx, done) : done;
+      }
       case 'acct': await handleAccountAction(ctx, action, value); return true;
       case 'count': await countAnyway(ctx, action, value); return true;
       case 'paid-by': await paidByOther(ctx, action, value); return true;

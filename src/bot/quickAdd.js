@@ -704,7 +704,7 @@ export function extractFrequency(input) {
 
 // ── One expense ──────────────────────────────────────────────────────────────
 
-const TAX_REFUND = /\b(?:tax|sars|paye|uif)\s+(?:refund|return)\b|\brefund\s+from\s+sars\b|^sars\s+(?:paid|gave|sent|repaid|refunded)\s(?:.*\s)?(?:me|us|back)\b/i;
+const TAX_REFUND = /\b(?:tax|sars|paye|uif)\s+(?:refund|return)\b|\b(?:refund|back)\s+from\s+sars\b|^sars\s+(?:paid|gave|sent|repaid|refunded)\s(?:.*\s)?(?:me|us|back)\b/i;
 const PUNCTUATION = /[!?,;:"]+|\.(?=\s|$)|(?:^|\s)[-–—=+*×](?=\s|$)/g;
 const PLACE = /(?:^|\s)(?:at|from|@)\s+(?:the\s+)?(.+?)(?=\s+(?:for|on|with)\s|\s*$)/i;
 // "mom sent me 500": who it came from. "paid Sam 300 for the tyres": who got it, and what for.
@@ -1018,7 +1018,7 @@ function removeAlias(text, alias) {
 }
 
 // "Oh, coffee 50", "ja lunch 80": said before what it is about.
-const INTERJECTION = /^(?:(?:oh|ja|yes|yeah|yep|yup|so|hey|ok(?:ay)?|hold\s+on|hang\s+on)\b[\s,!.]*)+(?=\S)/i;
+const INTERJECTION = /^(?:(?:oh|ja|yes|yeah|yep|yup|so|hey|plus|ok(?:ay)?|hold\s+on|hang\s+on)\b[\s,!.]*)+(?=\S)/i;
 /** Drop filler words from both ends, keep the ones in the middle. */
 function cleanName(text) {
   const words = squeeze(text).replace(INTERJECTION, '').replace(/^((?:i|we)\s+)?(?:just\s+)?(?:re)?pa(?:id|y)\s+off\s+/i, '').split(' ').filter(Boolean);
@@ -1292,6 +1292,8 @@ export function parseQuickAdd(text, { today, custom = [], accounts = [], asBill 
   }
   if (!entries.length) return null;
   payDeposit(entries);
+  // "bread 20, milk 35, discount 10": money off the rest of the list.
+  for (const [i, e] of entries.entries()) if (i && e.type === 'expense' && e.amount > 0 && /^(?:discount|off|korting)$/i.test(e.merchant || '')) Object.assign(e, { amount: -e.amount, category: entries[i - 1].category });
   dated(entries, sharedDate, today);
   // "spar 103, bread 20, milk 35, eggs 48": the shop with the sum of what follows is one visit, and not twice the money.
   const [first, ...items] = entries;

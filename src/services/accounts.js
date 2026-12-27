@@ -332,7 +332,7 @@ export const payoffsIn = (transfers, accounts) => new Map(transfers.map(t => [t,
  *   `from` and `to` are account ids; leave one out for money that came from or went to somewhere else
  * @returns {Promise<Object>} the transfer, and in `bill` what it did to the bill of a card it paid off
  */
-export const addTransfer = inTurn(async (user, { from, to, amount, date, note }) => {
+export const addTransfer = inTurn(async (user, { from, to, amount, date, note, batchId }) => {
   const value = readAmount(amount);
   if (!(value > 0)) throw new UserError('Please enter how much moved.');
   const [accounts] = await Promise.all([ownAccounts(user), checkRoom(user, 'transfer')]);
@@ -349,7 +349,7 @@ export const addTransfer = inTurn(async (user, { from, to, amount, date, note })
   if (!isYmd(day) || day < '1990-01-01' || day > '2100-01-01') throw new UserError('Please enter a valid date.');
   const data = {
     userId: user.id, fromId: source?.id || null, toId: target?.id || null, amount: value, date: fromYmd(day),
-    note: oneLine(note, 200) || null,
+    note: oneLine(note, 200) || null, ...(batchId && { batchId }),
   };
   const { updates, bills } = await matchPayments(user, [], payoffsIn([data], accounts));
   const [transfer] = await prisma.$transaction([prisma.transfer.create({ data, include: { from: true, to: true } }), ...updates]);
