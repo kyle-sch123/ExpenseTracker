@@ -237,8 +237,10 @@ test('splitting while logging: names, a day, a shop and what it was for', async 
   }
   const before = await app.prisma.receipt.count();
   app.state.answerAi = () => heard({ intent: 'other' });
-  await say('dinner 600 split with Sam 200');
-  assert.deepEqual([await app.prisma.receipt.count(), await debts()], [before, []], 'two amounts: better nothing than a guess');
+  assert.match(await say('dinner 600 split with Sam 200'), /Sam owes you \*R 200\.00\*/, 'the sum behind a name is what they pay');
+  await app.prisma.debt.deleteMany();
+  await say('dinner 600 split with Sam 60%');
+  assert.deepEqual([await app.prisma.receipt.count(), await debts()], [before + 1, []], 'a part in percent: better nothing than a guess');
 });
 
 test('what is left to spend subtracts bills and goals', async () => {

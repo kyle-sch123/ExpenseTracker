@@ -10,6 +10,7 @@
 import { SPAN_OF_TIME, addDays, addMonths, daysInMonth, extractDate, extractPeriod, findDate, makeYmd, monthNumber, readDeadline, toYmd } from '../utils/dates.js';
 import { findMerchant } from '../config/merchants.js';
 import { matchCategory } from '../config/categories.js';
+import { PERSON } from './names.js';
 import { extractAmount, extractFrequency, extractPayment, takeAccount, takePrivate, takePromises } from './quickAdd.js';
 
 const UNDO = /^(?:undo|undo (?:that|last|it)|(?:delete|remove|scrap|cancel|erase) (?:that|this|it|(?:the |my )?last(?: one| expense| entry)?)|delete|remove|verwyder|kanselleer dit)$/i;
@@ -98,10 +99,21 @@ const INSTEAD = /^(.+?)(?:,\s+(?:but\s+)?|\s+but\s+|\s+rather\s+)(?:(?:it|that)(
 const DENIED = [['total', 'amount'], ['currency', 'amount'], ['category', 'category'], ['paymentMethod', 'payment'], ['accountId', 'payment'], ['merchant', 'shop'], ['date', 'date']];
 
 const EVENLY = /[\s,(]+(?:50\s*[/-]\s*50|equally|evenly|half(?:[\s-]+half)?|halves|please|pls)\b\)?/gi;
+const WAYS = /[\s,(]+(\d{1,2})\s*ways?\b\)?/i;
+// Behind the names it can go on about the expense: "Sam, tip 60", "Sam and claim from work", "Sam, it was for work".
+const NOT_THEM = [
+  /[\s,]+(?:(?:and|&)\s+)?(?:(?:i|we|i'll|to|must|can|will)\s+)*(?:re)?claim(?:ed|able)?\b.*$/i,
+  /[\s,]+(?:(?:and|&)\s+)?(?:(?:with|plus|incl\w*)\s+)?(?:an?\s+)?(?:tip\s+(?:(?:of|was)\s+)?(?:r\s?)?\d[\d.,]*%?|(?:r\s?)?\d[\d.,]*%?\s+tip)(?=[\s,]|$)/i,
+  /[\s,]+(?:(?:and|&)\s+)?(?:(?:it\s+(?:is|was)|it's)\s+)?(?:for\s+(?:work|business)|business|deductible)\s*$/i,
+];
+// "Sam 200", "Sam owes 200", "Sam: 200"
+const PAYS_WHAT = /\s*(?:[:=]|\s(?:(?:owes?|pays?|gives?|must\s+pay)(?:\s+(?:me|us))?(?:\s+back)?|is|was|for))?\s*$/i;
+const IS_PERSON = new RegExp(`^${PERSON}$`, 'iu');
 
 /**
  * Who someone shares with, and what else they said about the expense: "Lerato and Sam yesterday #durban", "Sam for pizza".
- * @returns {{ people: string[], about: string, what?: string }}
+ * @returns {{ people: string[], about: string, what?: string, ways?: number, shares?: { person: string, amount: number, currency: string|null }[] }}
+ *   shares: when it says what each of them pays, "Sam 200 and Lerato 150"
  */
 export function readPeople(text, today) {
   const about = [];
@@ -114,12 +126,17 @@ export function readPeople(text, today) {
   if (date && rest) take(found);
   const place = names.match(/\s(?:at|from)\s+(.+?)\s*$/i);
   if (place && findMerchant(place[1], { isName: true })) take(place[0]);
+  for (const said of NOT_THEM) if (said.test(names)) take(names.match(said)[0], names.match(said)[0].replace(/^[\s,]*(?:(?:and|&)\s+)?/i, ''));
+  const [inWays, ways] = names.match(WAYS) || [];
+  if (ways) names = names.replace(inWays, ' ');
   const paid = extractPayment(names);
-  if (paid.method) { names = paid.rest; about.push(`by ${paid.method}`); }
+  if (paid.method) { names = paid.rest.replace(/[\s,]+(?:(?:and|&)\s+)?(?:i\s+)?paid(?:\s+(?:it|by|with|in))*\s*$/i, ' '); about.push(`by ${paid.method}`); }
   const what = names.match(/\sfor\s+(?:the\s+|an?\s+)?(.+?)\s*$/i);
   if (what) names = names.slice(0, what.index);
   const people = names.replace(EVENLY, ' ').split(NAMES).map(s => s.trim().replace(/^(?:my|with|me)\s+/i, '')).filter(name => name && !/^(?:me|myself|i|us)$/i.test(name));
-  return { people, about: about.join(' '), ...(what && { what: what[1] }) };
+  const shares = people.map(name => ({ ...extractAmount(name) })).map(({ amount, currency, rest }) => ({ person: rest?.replace(PAYS_WHAT, '').trim(), amount, currency }));
+  const isShares = shares.length > 0 && shares.every(s => IS_PERSON.test(s.person || '')); // not "Sam he paid 100 already"
+  return { people: isShares ? shares.map(s => s.person) : people, about: about.join(' '), ...(what && { what: what[1] }), ...(ways && { ways: Number(ways) }), ...(isShares && { shares }) };
 }
 
 /**
@@ -160,7 +177,7 @@ export function goalDeadline(input, today) {
 /**
  * @param {string} input
  * @param {{ today: string, custom?: Object[], accounts?: Object[], replying?: boolean }} context
- * @returns {null | { action: 'undo' } | { action: 'split', people: string[], ways?: number, share?: number }
+ * @returns {null | { action: 'undo' } | { action: 'split', people: string[], ways?: number, shares?: { person: string, amount: number, currency: string|null }[] }
  *   | { action: 'repeat', recurring: Object } | { action: 'patch', patch: Object }
  *   | { action: 'divide', amount?: number, item?: string, category?: string, isBusiness?: boolean }
  *   | { action: 'claim', person?: string|null, amount?: number, currency?: string, drop?: boolean }
@@ -176,7 +193,10 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
 
   // ── Splits and repeats ─────────────────────────────────────────────────────
   if ((m = text.match(/^split\s+(?:(?:this|it|that)\s+)?(?:(\d{1,2})\s*ways?\s*)?(?:with\s+(.+))?$/i)) && (m[1] || m[2])) {
-    return { action: 'split', people: m[2] ? readPeople(m[2], today).people : [], ...(m[1] && { ways: Number(m[1]) }) };
+    const { people = [], shares, ways = m[1] } = m[2] ? readPeople(m[2], today) : {};
+    const count = m[2]?.match(/^(\d{1,2})\s+(?:(?:other|of\s+my)\s+)?\p{L}+$/u); // "with 2 friends": their names are asked
+    const isNames = !count && people.every(name => !/\d/.test(name));
+    return { action: 'split', people: isNames ? people : [], ...(isNames && shares && { shares }), ...((ways || count) && { ways: count ? Number(count[1]) + 1 : Number(ways) }) };
   }
   if (/^(?:it's |it is |make (?:it|this) |this is )?(?:every|each|monthly|weekly|yearly|annually)\b/i.test(text) && text.split(' ').length <= 8) {
     const recurring = extractFrequency(text);

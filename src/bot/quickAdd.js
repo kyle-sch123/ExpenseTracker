@@ -7,6 +7,7 @@
 
 import { SPAN_OF_TIME, addDays, extractDate, findAhead, findDate, nearestMonthDay, readDeadline } from '../utils/dates.js';
 import { parseNumber, round2 } from '../utils/money.js';
+import { wordsToDigits } from '../utils/numberWords.js';
 import { cut } from '../utils/text.js';
 import { findMerchant, normalizeMerchant } from '../config/merchants.js';
 import { categoryLabel, isIncomeCategory, matchCategory } from '../config/categories.js';
@@ -125,7 +126,7 @@ const NOT_SPENDING = [
   /^(?:(?:no|nope|nee|ja|ag|sorry|oops|eish|askies|jammer)[\s,!.]+)+(?:it|that|dit)\s+(?:was|is)\b/i,
 ];
 // Could be spending, could be something else: a second opinion first.
-const WORKED_OUT = /\d\s+(?:less|minus)\s+r?\s?\d[\d.,]*(?:\s?%|\s+(?:discount|off|voucher|coupon)\b)/i; // readMoney() knows what is left
+const WORKED_OUT = /\d\s+(?:less|minus)\s+r?\s?\d[\d.,]*(?:\s?%|\s+(?:discount|off|voucher|coupon)\b)|\btip\s+(?:(?:of|was|is)\s+)?\d[\d.,]*\s?%|\d\s?%\s*tip\b/gi; // readMoney() works these out
 const UNSURE_CUES = [
   /\b(?:withdrew|withdrawal|withdraw|drew|took out|atm)\b(?!\s+(?:fees?|charges?)\b)/i, // moving money is not spending it
   /\b(?:job|quote|quotation)\b/i, // money in or money out?
@@ -397,7 +398,6 @@ export function findAmount(text) {
 }
 
 // "45 thousand", "1.2 million"
-const IN_WORDS = /(\d+(?:[.,]\d{1,2})?)\s+(thousand|grand|million|mil)\b/gi;
 // "petrol 24.5l @ 24.49", "meat 2kg @ 120": what was weighed or poured, and the price of one.
 const MEASURED = /(\d+(?:[.,]\d{1,3})?)\s?(?:l|lt|litres?|liters?|kg|kilos?|m|metres?|meters?)\s*@\s*$/i;
 const PRICE_FOR_ONE = /^\s*(?:an?|per|each|every)\s+(\p{L}+)\s+(?:for\s+)?$/iu;
@@ -412,10 +412,12 @@ const VERBS = /\b(?:sold|ate|had|drank|took|ordered)\b/gi;
  * @returns {null | { amount, sign, currency, marked, rest, tip?, unsure }}
  */
 export function readMoney(input) {
-  const text = input.replace(IN_WORDS, (_, n, word) => `${round2(parseNumber(n) * (/^m/i.test(word) ? 1000 : 1))}k`).replace(/(?<=\d)\s?[x×]\s?(?=\d)/gi, ' x ');
+  const text = input.replace(/(?<=\d)\s?[x×]\s?(?=\d)/gi, ' x ');
   const masked = NAMED_NUMBERS.reduce((s, named) => s.replace(named, m => m.replace(/\d/g, '_')), text);
   const before = t => text.slice(0, t.index);
   const after = t => text.slice(t.end);
+  // "Tip 60", "60 tip". In "dinner 640 tip 60" the tip is the 60.
+  const isTip = t => !t.product && (/\btip(?:\s+(?:of|was|is))?\s*$/i.test(before(t)) || /^\s?%?\s*tip\b(?!\s+(?:(?:of|was|is)\s+)?(?:r\s?)?\d)/i.test(after(t)));
   const cuts = [];
   let tokens = scanNumbers(masked);
   const multiply = (i, a, b, end) => tokens.splice(i, 2, {
@@ -445,7 +447,10 @@ export function readMoney(input) {
       tokens.splice(reduced, 2, { ...a, value, currency: a.currency || b.currency, marked: a.marked || b.marked, end: b.end + (percent?.[0].length || 0) + (why?.[0].length || 0), product: true });
     }
   }
-  // "3 beers at 35 each", "3 pies @ R25"
+  // "Dinner 640 tip 10%": a part of the price, worked out once that is known.
+  const inPercent = tokens.length > 1 ? tokens.findIndex(t => /^\s?%/.test(after(t)) && isTip(t)) : -1;
+  const [percentTip] = inPercent >= 0 ? tokens.splice(inPercent, 1) : [];
+  if (percentTip) cuts.push([percentTip.index, percentTip.end + after(percentTip).match(/^\s?%/)[0].length]);
   // "3 beers at 35 each", "3 pies @ R25", "3 coffees 35 each"
   // And "4 tyres at 800", where a number up to 12 behind "at" may be a time.
   const priced = tokens.findIndex(t => !t.product && (/@\s*$/.test(before(t)) || /^\s*each\b/i.test(after(t)) || (/\bat\s+$/i.test(before(t)) && t.value > 12 && !after(t).trim())));
@@ -475,16 +480,10 @@ export function readMoney(input) {
   });
   if (tokens.length > 1) tokens = tokens.filter(t => t.marked || t.product || !LABEL_BEFORE.test(before(t)));
 
-  let tip = null;
-  let tipIncluded = false;
-  const tipped = tokens.length > 1
-    ? tokens.findIndex(t => !t.product && (/\btip(?:\s+(?:of|was|is))?\s*$/i.test(before(t)) || /^\s*tip\b/i.test(after(t)))) : -1;
-  if (tipped >= 0) {
-    const [t] = tokens.splice(tipped, 1);
-    tip = t.value;
-    tipIncluded = /\bincl\w*\.?\s+(?:a\s+|the\s+)?(?:tip\s+(?:of\s+)?)?$/i.test(before(t));
-    cuts.push([t.index, t.end]);
-  }
+  const tipped = !percentTip && tokens.length > 1 ? tokens.findIndex(isTip) : -1;
+  const [plainTip] = tipped >= 0 ? tokens.splice(tipped, 1) : [];
+  if (plainTip) cuts.push([plainTip.index, plainTip.end]);
+  const tipIncluded = [percentTip, plainTip].some(t => t && /\bincl\w*\.?\s+(?:a\s+|the\s+)?(?:tip\s+(?:of\s+)?)?$/i.test(before(t)));
 
   // "2 coffees 90", "90 for 2 coffees": a small number in front of a word counts things.
   if (tokens.length > 1) {
@@ -506,6 +505,7 @@ export function readMoney(input) {
   const plain = tokens.filter(t => !t.marked);
   if (!tokens.length || plain.length > 3) return null; // "lotto numbers 5 12 23 34 41 49"
   const best = marked.length ? marked[marked.length - 1] : plain[plain.length - 1];
+  const tip = percentTip ? round2(best.value * percentTip.value / (tipIncluded ? 100 + percentTip.value : 100)) : plainTip?.value;
   const unsure = loose || marked.length > 1 || plain.length > (marked.length ? 0 : 1) || (!best.marked && best.value >= 1_000_000);
 
   let rest = text;
@@ -1047,7 +1047,7 @@ function splitRun(line, custom) {
 }
 
 /** "Claim 600 from the medical aid", "3 year warranty", "for work", "private": about the expense in front of it. */
-const isAside = (part, today) => /^(?:for\s+)?(?:work|business)$/i.test(part) || !takePrivate(part).rest
+export const isAside = (part, today) => /^(?:for\s+)?(?:work|business)$/i.test(part) || !takePrivate(part).rest
   || takePromises(part, today)?.rest === '' || takeClaim(`item 100, ${part}`)?.rest.trim() === 'item 100';
 
 // "petrol 600/lunch 85": a slash between whole items. "5/11" and "23.45/l" are none.
@@ -1134,7 +1134,7 @@ function dated(entries, sharedDate, today) {
 const GREETING = /^(?:(?:hi|hey|hello|hallo|howzit|heita|sawubona|molo|dumelang?|good\s+(?:morning|afternoon|evening|day)|goeie\s+(?:m[oô]re|middag|naand))\b(?:\s+there\b)?[\s,!.]*)+(?=\S)/i;
 const SMILEY = /(?<=\s)[:;=]-?[)(DPp]+(?=\s|$)/g;
 const THANKS = /[\s,.!]+(?:thanks|thank\s+you|thanx|thx|dankie|ngiyabonga|please|pls)[\s.!]*$/i;
-const tidyMessage = text => text.trim().replace(GREETING, '').replace(SMILEY, ' ').replace(THANKS, '').trim();
+export const tidyMessage = text => text.trim().replace(GREETING, '').replace(SMILEY, ' ').replace(THANKS, '').trim();
 
 // "domestic worker 350 every tuesday and friday": a bill has one rhythm, so these are two bills.
 const TWO_DAYS = new RegExp(`\\b((?:every|each)\\s+)${WEEKDAY}s?(?:\\s*(?:,|and|&|en)\\s*${WEEKDAY}s?)(?:\\s*(?:,|and|&|en)\\s*${WEEKDAY}s?)?\\b`, 'i');
@@ -1202,7 +1202,7 @@ function oneVisit(shop, entries, total, custom) {
  *   `unsure` marks a reading that needs a second opinion before it is saved.
  */
 export function parseQuickAdd(text, { today, custom = [], accounts = [], asBill = false, once = false }) {
-  const typed = tidyMessage(String(text || ''));
+  const typed = tidyMessage(wordsToDigits(String(text || '')));
   const toPay = !asBill && MUST_PAY.test(typed);
   const input = toPay ? typed.replace(MUST_PAY, 'pay ') : typed;
   if (!input || looksLikeQuestion(input)) return null;

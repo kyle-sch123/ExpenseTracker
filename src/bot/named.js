@@ -3,7 +3,6 @@
 
 import { diffDays, relativeDay, toYmd } from '../utils/dates.js';
 import { formatMoney } from '../utils/money.js';
-import { cut } from '../utils/text.js';
 import { setSession } from '../services/conversationState.js';
 import { latestEntry } from '../services/expenses.js';
 import { changeBill } from './bills.js';
@@ -19,13 +18,6 @@ const JUST_NOW_DAYS = 3; // "netflix should be 229" is about the payment, and la
 function readChange(ctx, { said, isRename }) {
   const change = parseCorrection(said, { ...ctx, replying: true }) || (isRename && parseCorrection(`shop: ${said}`, ctx));
   return change && change.action !== 'undo' ? change : null;
-}
-
-/** "Change lunch to 90 and coffee to 50" as two messages. Null when it is about one thing. */
-function severalChanges(text) {
-  const [, verb, rest] = text.match(/^(change|edit|fix|correct|update|set)\s+(.+)$/is) || [];
-  const parts = rest?.split(/\s*(?:[,;\n]|\band\b)\s*(?:(?:change|edit|fix|correct|update|set|and)\s+)*/i) || [];
-  return parts.length > 1 && parts.every(part => /^\D+\s+to\s+\S/i.test(part)) ? parts.map(part => `${verb} ${part}`) : null;
 }
 
 /** "Lunch was 90", with a lunch of 120 on the same day: that one, or a second lunch? Asks, and returns whether it did. */
@@ -61,11 +53,6 @@ async function notThere(ctx, { name, date, amount, said }, change) {
  * @returns {Promise<boolean>} false when the message is about something else, such as a new expense
  */
 export async function changeByName(ctx, text) {
-  const several = severalChanges(text);
-  if (several) {
-    await ctx.refuse('✏️ One at a time, please. Which one first?', several.slice(0, 3).map(one => ({ id: cut(`cmd:${one}`, 256), title: cut(`✏️ ${one.replace(/^\S+\s+/, '')}`, 20) })));
-    return true;
-  }
   const named = parseNamedChange(text, ctx);
   const change = named && readChange(ctx, named);
   if (!change) {

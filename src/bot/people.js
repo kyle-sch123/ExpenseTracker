@@ -254,7 +254,7 @@ async function paidLoan(ctx, text, kind = '') {
 async function askWho(ctx, said, open) {
   const text = ctx.said || '';
   const at = text.toLowerCase().indexOf(said.toLowerCase());
-  await ctx.refuse(`🤔 ${PRONOUN.test(said) ? 'Who do you mean' : `Which ${capital(thingIn(said))}`}? You have something open with ${listOf(open.map(p => `*${p.person}*`))}.`,
+  await ctx.refuse(`🤔 ${PRONOUN.test(said) || at < 0 || /^the rest$/i.test(said) ? 'Who do you mean' : `Which ${capital(thingIn(said))}`}? You have something open with ${listOf(open.map(p => `*${p.person}*`))}.`,
     at < 0 ? undefined : open.slice(0, 3).map(p => ({ id: cut(`cmd:${text.slice(0, at)}${p.person}${text.slice(at + said.length)}`, 256), title: cut(p.person, 20).trim() })));
   return true;
 }

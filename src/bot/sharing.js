@@ -10,7 +10,7 @@ import { setSession } from '../services/conversationState.js';
 import { isKnown } from '../services/debts.js';
 import { inOwnMoney, typed } from './amounts.js';
 import { readPeople } from './corrections.js';
-import { justNow, saveEntries, shareNote, splitNote } from './entries.js';
+import { justNow, saveEntries, shareNote, splitAs, splitNote } from './entries.js';
 import { clean, entryLine, money } from './messages.js';
 import { EVERYONE, PERSON, SUM, canBeName, canPayForMe, inSentence, people } from './names.js';
 import { askSum } from './people.js';
@@ -44,7 +44,7 @@ async function splitNew(ctx, expense, names, { between = false, ways } = {}) {
   if (!first) return false;
   if (said.what && first.merchant === 'Shared expense') first.merchant = capital(said.what);
   first.category ||= matchCategory(first.merchant, ctx.custom);
-  return saveEntries(ctx, [first], { share: entry => splitNote(ctx, entry, said.people, ways) });
+  return saveEntries(ctx, [first], { share: entry => splitAs(ctx, entry, { ...said, ways: ways || said.ways }) });
 }
 
 /** "Split 300 3 ways": save it, then ask who the others are. */
@@ -55,13 +55,43 @@ async function splitWays(ctx, what, ways) {
   await setSession(ctx.user.phone, 'split', { id: saved.id, ways });
   return ctx.reply(`🤝 Split ${ways} ways, so ${money(ctx, round2(saved.homeTotal / ways))} each. Who with? Send the names, like *Sam and Alex*.`);
 }
+/** "Split dinner 640": who with is asked. */
+async function splitWithWhom(ctx, what) {
+  const first = sharedExpense(ctx, what);
+  if (first?.type !== 'expense' || first.recurring || (first.merchant === 'Shared expense' && !/\bbill\b/i.test(what))) return false;
+  const saved = await saveAndFind(ctx, first);
+  await setSession(ctx.user.phone, 'split', { id: saved.id });
+  return ctx.reply('🤝 Who do you split it with? Send the names, like *Sam* or *Sam and Alex*.');
+}
 async function saveAndFind(ctx, entry) {
   await saveEntries(ctx, [entry]);
   return prisma.receipt.findFirst({ where: { userId: ctx.user.id }, orderBy: { createdAt: 'desc' } });
 }
 
+/** "Split with Sam 200", straight after dinner for 640: is that what Sam pays of it, or something new? */
+async function partOrNew(ctx, words) {
+  if (/^\d/.test(words)) return false; // "2 friends": who are they?
+  const said = readPeople(words, ctx.today);
+  const { shares, people: [name] } = said;
+  if (!shares?.every(s => canBeName(s.person))) return false;
+  const entry = await justNow(ctx);
+  // "Split with Sam 200 and Lebo 100" can only be about something that is there already.
+  if (shares.length > 1) {
+    if (entry) return ctx.reply(`${entryLine(entry, ctx.user, ctx.today, ctx.custom)}\n\n${await splitAs(ctx, entry, said)}`);
+    await ctx.refuse(`🤔 What do you share? Send it with the names, like *dinner 640 split with ${listOf(shares.map(s => `${inSentence(s.person)} ${typed(ctx, s)}`))}*.`);
+    return true;
+  }
+  if (!entry || shares[0].amount > Math.abs(entry.total)) return false;
+  const { amount } = await inOwnMoney(ctx, { currency: entry.currency, ...(shares[0].currency && { currency: shares[0].currency }), amount: shares[0].amount });
+  await ctx.refuse(`🤝 Is that ${inSentence(name)}'s part of *${entry.merchant}* (${formatMoney(entry.total, entry.currency)}), or something new that you share?`, [
+    { id: shareButton(entry, amount, inSentence(name)), title: `🤝 ${inSentence(name)} pays that`.length > 20 ? '🤝 Their part of it' : `🤝 ${inSentence(name)} pays that`, also: `(?:it is |it's )?(?:part|a part|their part)(?: of (?:it|that))?|${entry.merchant.toLowerCase().replace(/[^\p{L}\d\s]/gu, '.')}|yes`, isYes: true },
+    { id: cut(`say:split ${typed(ctx, shares[0])} with ${name}`, 256), title: '➕ Something new', also: "(?:something |it is |it's )?new|another(?: one)?" },
+  ]);
+  return true;
+}
+
 /** "Split with Sam dinner 600": where the names end is where something begins that can be bought. */
-function splitWith(ctx, words) {
+async function splitWith(ctx, words) {
   const [, names, thing] = words.match(/^(.+?)\s+(?:on|for)\s+(?:the\s+)?(.*\d.*)$/i) || [];
   if (names) return splitNew(ctx, thing, names);
   const parts = words.split(' ');
@@ -71,6 +101,7 @@ function splitWith(ctx, words) {
   };
   const sum = parts.findIndex(word => /\d/.test(word));
   const at = parts.findIndex((_, i) => i > 0 && i <= sum && isThing(i));
+  if (at < 0 && await partOrNew(ctx, words)) return true;
   return splitNew(ctx, parts.slice(at > 0 ? at : sum).join(' '), parts.slice(0, at > 0 ? at : sum).join(' '));
 }
 
@@ -223,4 +254,5 @@ export const SHARING_COMMANDS = [
   people(`(?:i|we)\\s+(?:also\\s+)?(?:paid|covered|got|bought)\\s+(?:(?:it|this|that)\\s+)?(for\\s+)?${PERSON}(?:\\s+(?:too|as\\s+well|also))?`, (ctx, m) => forSomebody(ctx, m[2], { isFor: Boolean(m[1]) })),
   people(`(?:it|that|this)(?:'s|\\s+(?:is|was))\\s+${PERSON}('s|s'?)`, (ctx, m) => !findMerchant(`${m[1]}s`, { isName: true }) && forSomebody(ctx, m[1], { isOwner: m[2] !== 's' })),
   people(`(.*\\d\\S*)\\s+(?:(?:for|with)\\s+)?(?:me|myself)\\s+(?:and|&|,)\\s+${NAMES}`, (ctx, m) => wereThere(ctx, m[1], m[2])),
+  [/^(?:(?:i|we|please)\s+)*(?:split|shared?)\s+(?!.*\b(?:ways?|over|into|with|between|of\s+(?:it|that|this))\b)((?:the\s+)?\p{L}.*\d.*)$/iu, (ctx, m) => splitWithWhom(ctx, m[1])],
 ];

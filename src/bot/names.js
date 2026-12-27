@@ -28,7 +28,9 @@ const NO_PERSON = new RegExp(`^(?:${[
 /** "He", "them": whoever has something open. */
 export const PRONOUN = /^(?:he|she|they|him|her|them|hy|sy|hulle|hom|haar)$/i;
 /** Whether this can be somebody at all: "sam" and "my brother", but not "yesterday". */
-export const canBeName = said => Boolean(said) && !NO_PERSON.test(said) && !PRONOUN.test(said);
+export const canBeName = said => Boolean(said) && !NO_PERSON.test(said) && !PRONOUN.test(said) && !IS_SENTENCE.test(said);
+// "Sam he paid", "Sam still owes": more than a name.
+const IS_SENTENCE = /\s(?:he|she|they|i|we|hy|sy|hulle|paid|pays|owes?|owed|gave|gives|sent|got|bought|took|has|had|have|is|are|was|were|will|must|already|still)(?:\s|$)/i;
 
 /** Someone they share a home with, said without a name: "my wife". */
 export const PARTNER = /^(?:(?:my|the|our)\s+)?(?:partner|wife|husband|hubby|spouse|girlfriend|boyfriend|fianc[ée]e?|housemate|flatmate|roommate|other half|better half|vrou|man|maat)$/i;

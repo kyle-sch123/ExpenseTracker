@@ -2,6 +2,7 @@
 // the buttons that are not about one entry (bills, imports, erasing data).
 
 import { matchCategory } from '../config/categories.js';
+import { findMerchant } from '../config/merchants.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import { diffDays, extractDate, formatDay, relativeDay, toYmd } from '../utils/dates.js';
@@ -22,9 +23,10 @@ import { PAID_CARD, answerCard } from './cards.js';
 import { IS_NO, IS_YES, chosenButton } from './answers.js';
 import { answerTripPurpose, isRoute, leaveNow, ownBudget, runCommand } from './commands.js';
 import { isUndo, parseCorrection, parseNamedChange } from './corrections.js';
-import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, shareNote, splitNote } from './entries.js';
+import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, shareNote, splitAs } from './entries.js';
 import { changeByName } from './named.js';
 import { plural } from './messages.js';
+import { canBeName } from './names.js';
 import { answerLender, gotBack, notGotBack, paidByOther, shareSaid } from './people.js';
 import { reverse, undoLast } from './undo.js';
 import { extractAmount, findAmount, looksLikeQuestion, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
@@ -129,11 +131,13 @@ const STEPS = {
 
   /** Who shares the cost, equally or as `sum` that they pay together. */
   async split(ctx, { id, ways, sum }, text) {
-    if (/\d/.test(text) || looksLikeQuestion(text) || parseCorrection(text, ctx) || parseNamedChange(text, ctx)) return false; // names, not a new message
+    if (looksLikeQuestion(text) || parseCorrection(text, ctx) || parseNamedChange(text, ctx)) return false; // names, not a new message
     const split = parseCorrection(`split with ${text.replace(/^with\s+/i, '')}`, ctx);
-    if (split?.action !== 'split') return false;
+    // "Sam 200, Lebo 150" says what each of them pays, and "lunch 200" is a new expense.
+    const isNames = split?.action === 'split' && split.people.length && (!/\d/.test(text) || split.people.every(name => canBeName(name) && !matchCategory(name, ctx.custom) && !findMerchant(name, { isName: true })));
+    if (!isNames) return false;
     const entry = await ownEntry(ctx.user, id);
-    await ctx.reply(await (sum ? shareNote(ctx, entry, split.people.map(person => ({ person, amount: round2(sum / split.people.length) }))) : splitNote(ctx, entry, split.people, ways)));
+    await ctx.reply(await (sum && !split.shares ? shareNote(ctx, entry, split.people.map(person => ({ person, amount: round2(sum / split.people.length) }))) : splitAs(ctx, entry, { ...split, ways: split.ways || ways })));
     return true;
   },
 
@@ -201,10 +205,11 @@ async function sameWithAmount(ctx, note, text) {
   return `${old.before}${money.amount}${currency && currency !== ctx.user.currency ? ` ${currency}` : ''}${old.after}`;
 }
 
-/** The answer to a question that came with buttons, when it is typed. */
+/** The answer to a question that came with buttons, when it is typed. A string is what to read in its place. */
 async function answerTyped(ctx, { kind, buttons, messageId }, text) {
   if (!buttons || (ctx.replyTo && ctx.replyTo !== messageId)) return false;
   const button = chosenButton(buttons, text, { isWaiting: kind === 'failed' });
+  if (button?.id.startsWith('say:')) return button.id.slice(4);
   if (button) return handleAction(ctx, button.id);
   if (kind !== 'failed' || !CLOSES.test(text)) return false;
   await ctx.reply(CLOSED.default);
@@ -214,7 +219,7 @@ async function answerTyped(ctx, { kind, buttons, messageId }, text) {
 /**
  * Use a message as the answer to an open question.
  * @returns {Promise<boolean|string>} false when there is none, or it was not an answer.
- *   A string is the message to read in its place: the last one, with a corrected amount.
+ *   A string is the message to read in its place: the last one with a corrected amount, or what the answer stands for.
  */
 export async function continueFlow(ctx, text) {
   const session = await ctx.takeOpen(); // a step that wants another try opens it again
@@ -227,7 +232,7 @@ export async function continueFlow(ctx, text) {
       return true;
     }
     const answered = await answerTyped(ctx, session.data, text);
-    if (answered) return true;
+    if (answered) return answered;
     const again = await sameWithAmount(ctx, session.data, text);
     if (again) return again;
     // "Make it private" after a budget is about that budget.
@@ -240,7 +245,7 @@ export async function continueFlow(ctx, text) {
     const isPayment = PAID_CARD.test(text) || (paid && session.data.said?.toLowerCase().includes(paid));
     const failed = session.data.kind === 'failed';
     if (failed && !ctx.replyTo && await answerTripPurpose(ctx, session.data.said, text)) return true;
-    if ((failed || REDO.has(session.data.kind)) && session.data.said && !ctx.replyTo && !isPayment && !isRoute(text) && ['patch', 'ask'].includes(parseCorrection(text, ctx)?.action)) {
+    if ((failed || session.data.kind === 'several' || REDO.has(session.data.kind)) && session.data.said && !ctx.replyTo && !isPayment && !isRoute(text) && ['patch', 'ask'].includes(parseCorrection(text, ctx)?.action)) {
       await setSession(ctx.user.phone, 'done', session.data);
       const again = failed ? 'Nothing was saved, so please send all of it again.' : 'Send *undo*, and then all of it again the right way.';
       await ctx.reply(`Do you mean *${session.data.said}*? ${again}\n_To change an expense, reply to the message about it._`);
@@ -369,6 +374,15 @@ async function handleSuggestion(ctx, answer, key) {
     : `👍 I won't ask about ${bill.merchant} again.`);
 }
 
+/** The button under an answer to several things at once. How to take them back is only known until they do something else. */
+async function undoSeveral(ctx, key) {
+  const session = await takeSession(ctx.user.phone);
+  const note = session?.step === 'done' ? session.data : session?.data?.last;
+  if (note?.key === key) return reverse(ctx, note);
+  if (session) await setSession(ctx.user.phone, session.step, session.data);
+  return ctx.reply("I can't take that back all at once any more. Send *recent* for your expenses, or *owed* for who owes what, and change them there.");
+}
+
 /** Money that was not logged at the time, or that only moved: count it after all. */
 async function countAnyway(ctx, how, value) {
   const [amount, ...name] = value.split(':');
@@ -407,6 +421,7 @@ export async function handleAction(ctx, id) {
         }
         return finishImport(ctx, action === 'yes' ? session.data.rows : null);
       }
+      case 'several': await undoSeveral(ctx, action); return true;
       case 'acct': await handleAccountAction(ctx, action, value); return true;
       case 'count': await countAnyway(ctx, action, value); return true;
       case 'paid-by': await paidByOther(ctx, action, value); return true;

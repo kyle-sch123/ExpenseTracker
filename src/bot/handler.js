@@ -6,6 +6,7 @@
 import { MAX_FILE_MB, settings } from '../config/settings.js';
 import { decodeText } from '../utils/csv.js';
 import { UserError } from '../utils/errors.js';
+import { wordsToDigits } from '../utils/numberWords.js';
 import { answering, hasChanged } from '../utils/turns.js';
 import { cut } from '../utils/text.js';
 import { interpretText, interpretVoice } from '../services/gemini.js';
@@ -23,6 +24,7 @@ import { askWhatFor, replyWithSlip, saveEntries, tryCorrection } from './entries
 import { continueFlow, handleAction, offerImport } from './flows.js';
 import { changeByName } from './named.js';
 import { answerQuestionAtHome, askAboutPerson } from './people.js';
+import { severalThings } from './several.js';
 import { findAmount, looksLikeQuestion, looksPrivate, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
 
 const HINT = "🤔 I didn't get that. Tell me what you spent (*coffee 45*), send a slip, or ask *how much on groceries this month?*\n\nSend *help* to see everything.";
@@ -66,6 +68,10 @@ async function respond(ctx, message) {
     case 'button': return handleText(ctx, message.button?.text);
     case 'interactive': {
       const choice = message.interactive?.button_reply || message.interactive?.list_reply;
+      if (choice?.id.startsWith('say:')) { // a whole sentence, as if they had typed it
+        await ctx.takeOpen();
+        return readText(ctx, choice.id.slice(4));
+      }
       if (choice && !(await handleAction(ctx, choice.id))) await ctx.reply(HINT);
       return;
     }
@@ -83,16 +89,21 @@ async function respond(ctx, message) {
  * @param {Object} [heard] - what Gemini made of a voice note; its transcript is the text
  */
 async function handleText(ctx, input, heard) {
-  let text = String(input || '').replace(/[^\S\n]+/g, ' ').replace(/ ?\n\s*/g, '\n').trim();
-  const { user } = ctx;
-  if (!text) return;
-  if (text.length > MAX_TEXT && !heard) { await ctx.reply(TOO_LONG); return; }
+  const typed = String(input || '').replace(/[^\S\n]+/g, ' ').replace(/ ?\n\s*/g, '\n').trim();
+  if (!typed) return;
+  if (typed.length > MAX_TEXT && !heard) { await ctx.reply(TOO_LONG); return; }
+  const text = wordsToDigits(typed);
   const answer = await continueFlow(ctx, text);
-  if (answer === true) return;
-  if (answer) text = answer; // the last message again, with the amount put right
+  if (answer !== true) await readText(ctx, answer || text, heard); // `answer`: what to read in its place
+}
+
+/** What somebody says, when it answers no question. */
+async function readText(ctx, text, heard) {
+  const { user } = ctx;
   ctx.said = text;
   if ((IS_YES.test(text) || IS_NO.test(text)) && !IS_THANKS.test(text) && await answerQuestionAtHome(ctx, IS_YES.test(text))) return;
   if (!heard && isAdmin(user) && await runAdminCommand(ctx, text)) return;
+  if (await severalThings(ctx, text, { source: heard ? 'voice' : 'text' })) return;
   // Someone who replies to a message, or says "undo", means an earlier expense.
   if ((ctx.replyTo || isAboutLast(text)) && await tryCorrection(ctx, text)) return;
   if (await runCommand(ctx, text)) return;

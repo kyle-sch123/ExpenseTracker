@@ -119,7 +119,12 @@ const REVERSE = {
     for (const { kind, ...data } of [...list].reverse()) {
       lines.unshift(await REVERSE[kind](ctx, data).catch(err => { if (isGone(err)) return null; throw err; }));
     }
-    return lines.filter(Boolean).join('\n') || null;
+    // What is in an account changed again with each thing that was taken back after it.
+    const ids = new Set(list.filter(({ kind, before }) => kind === 'balance' && before).map(({ id }) => id));
+    const accounts = ids.size ? (await listAccounts(ctx.user)).filter(a => ids.has(a.id)) : [];
+    const old = accounts.map(a => accountLine(a, ctx.user.currency).split(':')[0]);
+    const texts = lines.filter(Boolean).join('\n').split('\n').filter(line => !old.some(name => line.startsWith(`${name}:`)));
+    return [...new Set(texts), ...accounts.map(a => accountLine(a, ctx.user.currency))].join('\n') || null;
   },
   async goal(ctx, { id }) { return `↩️ Removed the goal ${(await deleteGoal(ctx.user, id)).name}.`; },
   async saving(ctx, { id, amount }) {

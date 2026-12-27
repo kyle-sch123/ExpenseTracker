@@ -303,7 +303,7 @@ test('sentences the parser cannot read go to Gemini', async () => {
   await say('so we went and I ended up spending two hundred and fifty rand on braai meat at checkers');
   const entry = await only();
   assert.deepEqual([entry.merchant, entry.total, entry.category, entry.note], ['Checkers', 250, 'groceries', 'braai meat']);
-  assert.match(JSON.stringify(app.state.aiRequests[0].request), /two hundred and fifty/);
+  assert.match(JSON.stringify(app.state.aiRequests[0].request), /spending 250 rand on braai meat/);
 });
 
 test('small talk costs no AI call, and AI being down gives a clear answer', async () => {

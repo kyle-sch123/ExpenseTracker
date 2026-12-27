@@ -338,6 +338,15 @@ export async function shareNote(ctx, entry, said) {
   return splitText(ctx, shares);
 }
 
+/**
+ * Share an expense the way they said: equally, or with what each of them pays.
+ * @param {{ people: string[], ways?: number, shares?: Object[] }} said - from readPeople() or parseCorrection()
+ */
+export async function splitAs(ctx, entry, { people, ways, shares }) {
+  if (!shares) return splitNote(ctx, entry, people, ways);
+  return shareNote(ctx, entry, await Promise.all(shares.map(async s => ({ person: s.person, amount: (await inOwnMoney(ctx, { currency: entry.currency, ...(s.currency && { currency: s.currency }), amount: s.amount })).amount }))));
+}
+
 /** @param {{ person: string, amount: number, left?: number }} claim - left: what still counts as spent; not said when it is not known yet */
 function claimNote({ person, amount, left }, entry, { currency }, { isOneOfMany = false } = {}) {
   const name = `🧾 ${isOneOfMany ? `${entry.merchant}: ` : ''}*${person}* pays back`;
@@ -402,7 +411,7 @@ async function divideAs(ctx, entry, said) {
 /** What the caption of a slip asked for: "split with Sam", "claim from Acme", "the doll was a gift". */
 async function followCaption(ctx, entry, { action, ...said }) {
   const { user, today } = ctx;
-  if (action === 'split') return { note: await splitNote(ctx, entry, said.people, said.ways) };
+  if (action === 'split') return { note: said.people.length ? await splitAs(ctx, entry, said) : '🤝 Who do you split it with? Reply for example *split with Sam*.' };
   if (action === 'claim') {
     const person = said.person || await lastClaimant(user);
     if (!person) return { note: '🧾 Who pays it back? Send for example *claim from Acme*.' };
@@ -546,7 +555,7 @@ export async function applyChange(ctx, entry, change, text) {
       await ctx.reply(`Who are you splitting ${entry.merchant} with?`);
       return true;
     }
-    await ctx.reply(paragraphs(entryLine(entry, user, today, custom), await splitNote(ctx, entry, change.people, change.ways)));
+    await ctx.reply(paragraphs(entryLine(entry, user, today, custom), await splitAs(ctx, entry, change)));
     return true;
   }
   if (change.action === 'repeat') {
@@ -766,7 +775,8 @@ export async function answerEdit(ctx, { id, field }, text) {
     const claim = parseCorrection(text, { today, replying: true });
     if (claim?.action === 'claim') { await claimFor(ctx, entry, claim); return true; }
     const split = parseCorrection(/^(?:with|\d+ ways?)\b/i.test(text) ? `split ${text}` : `split with ${text}`, { today });
-    await ctx.reply(await splitNote(ctx, entry, split?.people || [], split?.ways));
+    if (split?.people.length) await ctx.reply(await splitAs(ctx, entry, split));
+    else await applyChange(ctx, entry, { action: 'split', people: [], ways: split?.ways }, text); // asks for the names
     return true;
   }
   let patch = patches[field]?.();
