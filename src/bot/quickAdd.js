@@ -1270,6 +1270,7 @@ function splitSegments(typed, { today, custom }) {
 // "checkers 450 including airtime 100": also a part of the 450, and nothing on top of it.
 const OF_WHICH = /^(.*?\d.*?)[\s,;.]+(?:of\s+which\s+(.+)|((?:r\s?)?\d[\d.,]*\s+of\s+(?:it|that|this|which)\s+.+|half(?:\s+of\s+(?:it|that|this|which))?\s+(?:was|is|were|are)\s+.+)|incl(?:uding|udes|\.)?\s+(.*\d.*))$/iu;
 // "checkers 350, divide it: groceries 200, pets 150", "checkers 350 split into groceries 200 and pets 150"
+const ONE_SENTENCE = 300; // characters: looking for a sentence like these in a very long text takes seconds
 const DIVIDED_INTO = /^(.*?\d.*?)[\s,;.]+(?:(?:and|then|please|i|we|it\s+was)\s+)*(?:(?:split|divid\w+|break|broken)(?:\s+(?:it|this|that))?(?:\s+(?:up|down))?(?:\s+(?:into|in|as|over|between))?(?:\s*:)?\s+(?=\S)|(?=(?:half|\d{1,3}\s?%)\s.*\s(?:half|rest|\d{1,3}\s?%)\s))(.+)$/iu;
 
 // "The rest is pets", "pets the rest", "half groceries, half pets"
@@ -1316,7 +1317,7 @@ export const areClear = parts => parts.length > 0 && parts.every(p => !p.isStran
  * With people in the place of categories it gives what to read instead: "dinner 640 split with sam 200 and kim 150".
  */
 export function saysDivision(text, context) {
-  const m = text.match(DIVIDED_INTO);
+  const m = text.length <= ONE_SENTENCE && text.match(DIVIDED_INTO);
   if (!m) return null;
   if (divided(text, context)) return true;
   const all = partsIn(m[2], context);

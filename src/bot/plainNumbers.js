@@ -185,9 +185,9 @@ function unwrapped(line) {
 }
 
 // "Taxi 18 monday, 20 tuesday and 25 wednesday", "taxi monday 18, tuesday 20"
-const NEXT = '(?:\\s*(?:,|and|&|en)\\s*)?';
+const NEXT = '(?:\\s*[,&]\\s*|\\s+(?:(?:and|en)\\s+)?)'; // one way to read each, and never nothing: "122 jan" is not "1" and "22 jan"
 const PER_DAY = [[`${N}\\s+${WHEN}`, `(${N})\\s+(${WHEN})`, 1, 2], [`${WHEN}\\s+${N}`, `(${WHEN})\\s+(${N})`, 2, 1]]
-  .map(([one, parts, ...order]) => [new RegExp(`^([^\\d:]*?\\p{L})\\s+((?:${one}${NEXT}){2,})$`, 'iu'), new RegExp(parts, 'giu'), ...order]);
+  .map(([one, parts, ...order]) => [new RegExp(`^([^\\d:]*?\\p{L})\\s+(${one}(?:${NEXT}${one})+)$`, 'iu'), new RegExp(parts, 'giu'), ...order]);
 function perDay(line) {
   for (const [pattern, one, sum, when] of PER_DAY) {
     const m = line.match(pattern);

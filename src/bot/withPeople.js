@@ -13,7 +13,7 @@ const THE_BILL = '(?:it|that|this|the\\s+(?:bill|costs?))';
 const BETWEEN = '(?:between|among(?:st)?)';
 const EVENLY = '(?:equally|evenly|fifty[\\s-]fifty|50\\s?[/-]\\s?50|between\\s+us)';
 const POLITE = '(?:(?:and|we|i|please|let\'?s)\\s+)*';
-const FRONT = '((?:.*\\d.*?[\\s,.;]+)?)'; // the expense, when it is in the same message
+const FRONT = '((?:.*?[\\s,.;](?![\\s,.;])(?<=\\d.*))?)'; // the expense, when it is in the same message
 const AND = /\s*,\s*(?:(?:and|&|en)\s+)?|\s+(?:and|&|en)\s+/iu;
 const IS_ME = /^(?:me|myself|i|us|mine|ek)$/i;
 
@@ -78,6 +78,9 @@ const SAME_FOR_EACH = [
   new RegExp(`^([^\\d]+?)[\\s,]+(?:(?:at|for|(?:they\\s+)?(?:(?:must|will|each|both|all)\\s+)*(?:pay|owe)(?:\\s+me)?)\\s+)?(${A_SUM})\\s*${EACH}(?:\\s+([^\\d,]+))?(,\\s.*)?$`, 'iu'),
   new RegExp(`^([^\\d]+?)[\\s,]+(?:they\\s+)?each(?:\\s+(?:pays?|owes?)(?:\\s+me)?)?\\s+(${A_SUM})(?:\\s+([^\\d,]+))?(,\\s.*)?$`, 'iu'),
 ];
+// A first look, which costs nothing. In a very long text the rest would take seconds.
+const HAS_CUE = new RegExp(`\\b(?:${SPLIT}|half|halves|dutch|fifty|50|${EACH})\\b`, 'i');
+const MOST = 300;
 const FIRST_ME = /^(?:me|myself|us)(?:\s*,\s*|\s+(?:and|&|en)\s+)/i;
 
 /**
@@ -85,6 +88,7 @@ const FIRST_ME = /^(?:me|myself|us)(?:\s*,\s*|\s+(?:and|&|en)\s+)/i;
  * @returns {string} the same text when nobody shares anything, or when it is plain already
  */
 export function withPeople(typed) {
+  if (typed.length > MOST || !HAS_CUE.test(typed)) return typed;
   let text = typed;
   for (const [pattern, say] of WAYS) {
     const said = text.match(pattern);
