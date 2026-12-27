@@ -50,6 +50,33 @@ test('"lunch was 90" can be a change or another lunch, so it asks', async () => 
   await talk(['dinner was 200', '✅ *Dinner*: *R 200.00*'], ['dinner was 200', '✅ *Dinner*: *R 200.00*']);
 });
 
+test('undo while it asks which one takes back what was done before', async () => {
+  await talk(['lunch 120'], ['coffee 45'], ['lunch was 90', 'Should it be *R 90.00*'], ['undo', 'Removed', '*Coffee*: R 45.00']);
+  assert.deepEqual(await entries(), [['Lunch', 120]]);
+});
+
+test('two changes in one message are no new expenses', async () => {
+  await talk(
+    ['lunch 120'], ['coffee 30'],
+    ['change lunch to 90 and coffee to 50', 'One at a time'], ['[✏️ lunch to 90]', '*Lunch*: *R 90.00*'], ['undo', '*Lunch*: *R 120.00*'],
+    ['change lunch to 90, coffee to 50', 'One at a time'], ['[✏️ coffee to 50]', '*Coffee*: *R 50.00*'],
+    ['change the thing to 40', 'I changed nothing'], ['update all to 60', 'I changed nothing'],
+    ['change lunch to food and drinks', '✏️ *Updated*'], // one change, with an "and" in it
+  );
+  assert.deepEqual((await entries()).map(([, total]) => total), [50, 120]);
+});
+
+test('the next expense is no answer to a question about the last one', async () => {
+  await talk(
+    ['lunch 120'], ['not cash', 'How did you pay?'], ['petrol 500', '✅ *Petrol*: *R 500.00*'],
+    ['it was not eating out', 'Which category for'], ['coffee 45', '✅ *Coffee*: *R 45.00*'],
+    ['change the payment', 'How did you pay?'], ['fnb card', '*Coffee*', 'fnb card'],
+    ['change the shop', 'What is the shop'], ['taxi 80', 'the new name, or a new expense?'], ['[➕ A new expense]', '✅ *Taxi*: *R 80.00*'],
+    ['change the shop', 'What is the shop'], ['Studio 54', 'the new name'], ['[✏️ The new name]', '*Studio 54*: *R 80.00*'],
+  );
+  assert.deepEqual(await entries(), [['Studio 54', 80], ['Coffee', 45], ['Petrol', 500], ['Lunch', 120]]);
+});
+
 test('something is wrong with it: what it should be is asked', async () => {
   await talk(
     ['coffee 45'], ['lunch 120'], ['petrol 800 at shell'],

@@ -7,12 +7,12 @@ import { formatMoney } from '../utils/money.js';
 import { toYmd } from '../utils/dates.js';
 import { removeBudget, setBudget } from '../services/budgets.js';
 import { deleteAccount, deleteTransfer, listAccounts, restoreBalance, updateAccount, withCards } from '../services/accounts.js';
-import { claimEntry, deleteDebt, dropShares, reopenDebts, restoreShares } from '../services/debts.js';
+import { claimEntry, deleteDebt, dropShares, restoreShares } from '../services/debts.js';
 import { deleteBatch, deleteEntry, latestEntry, updateEntry } from '../services/expenses.js';
 import { contribute, deleteGoal } from '../services/goals.js';
-import { dropQuestion } from '../services/household.js';
 import { joinParts } from '../services/parts.js';
 import { deleteRecurring, restoreRecurring } from '../services/recurring.js';
+import { reopenWith, takeBackPayment } from '../services/repayments.js';
 import { deleteRule, learnRule } from '../services/rules.js';
 import { deleteTrip } from '../services/trips.js';
 import { accountLine, cardLines, entryCard, entryLine, plural } from './messages.js';
@@ -100,10 +100,10 @@ const REVERSE = {
     await dropTransfer(ctx.user, transfer);
     return '↩️ Taken off the list.';
   },
-  async settle(ctx, { person, undo, transfer, notice }) {
-    await reopenDebts(ctx.user, undo);
-    if (notice) await dropQuestion(notice);
-    await dropTransfer(ctx.user, transfer);
+  async settle(ctx, { person, undo, payment, transfers }) {
+    if (payment) await takeBackPayment(ctx.user, { ...payment, person });
+    if (undo) await reopenWith(ctx.user, undo);
+    for (const id of transfers) await dropTransfer(ctx.user, id);
     return `↩️ Open again with ${person}. Send *owed* to see the list.`;
   },
   async goal(ctx, { id }) { return `↩️ Removed the goal ${(await deleteGoal(ctx.user, id)).name}.`; },

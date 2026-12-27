@@ -222,6 +222,9 @@ const PHRASES = [
   ['pay day 15000', { type: 'income', amount: 15000, category: 'salary' }],
   ['tax refund 4200 from SARS', { type: 'income', amount: 4200, category: 'other-income' }],
   ['Thabo paid 500', { type: 'income', amount: 500, merchant: 'Thabo', unsure: true }],
+  ['Thabo has just paid $50', { type: 'income', amount: 50, currency: 'USD', merchant: 'Thabo', unsure: true }],
+  ['insurance paid 5000', { type: 'income', amount: 5000, unsure: true }],
+  ['rent paid 9000', { type: 'expense', amount: 9000, merchant: 'Rent', category: 'home', unsure: undefined }],
   // A tip belongs to the meal
   ['lunch 120, R50 tip', { type: 'expense', amount: 170, tip: 50, merchant: 'Lunch' }],
   ['lunch 120 plus 20 tip', { amount: 140, tip: 20 }],
@@ -427,6 +430,7 @@ test('what the others must not see is said in many ways, and is no part of the n
     'gift 350 private', 'private gift 350', 'private: gift 350', 'Private - gift 350', 'gift 350 (private)', 'gift 350, private', 'gift 350 *private*', 'gift 350 #private',
     'gift 350, keep it private', 'gift 350 please keep this private', "gift 350 don't tell Sipho", "gift 350 don't show it to thandi", 'gift 350 just for me', 'just for me: gift 350',
     'gift 350 keep it a secret', 'gift 350 hide it', 'gift 350 hide this from sipho', 'private 350 gift',
+    'secret gift 350', 'gift 350 secret', 'gift R350 (secret)', 'gift 350 rand, secretly', 'gift 350 privately', 'gift 350 hidden', "gift 350, it's a secret", 'gift 350 this is private',
   ]) assert.deepEqual(parse(text).map(e => [e.merchant, e.amount, e.isPrivate, e.note, e.tags]), [['Gift', 350, true, null, []]], text);
   assert.deepEqual(parse('geskenk 350 privaat').map(e => [e.merchant, e.isPrivate]), [['Geskenk', true]]);
 

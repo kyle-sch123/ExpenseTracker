@@ -251,8 +251,8 @@ async function makeHousehold() {
 test('a household shares expenses, except private ones', async () => {
   const { partner } = await makeHousehold();
   await say('coffee 45');
-  await say('gift for Thandi 500');
-  await say('private');
+  assert.match(await say('gift for Thandi 500'), /Thandi can see this\. Send \*private\* to hide it/);
+  assert.doesNotMatch(await say('private'), /can see this/);
   await say('petrol 700', partner);
   const mine = await say('summary');
   assert.match(mine, /R 1,245\.00/);

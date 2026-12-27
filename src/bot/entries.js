@@ -5,7 +5,7 @@ import { nanoid } from 'nanoid';
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
-import { listOf } from '../utils/text.js';
+import { cut, listOf } from '../utils/text.js';
 import { addDays, extractDate, formatDay, fromYmd, readDeadline, relativeDay, todayIn, toYmd } from '../utils/dates.js';
 import {
   EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryEmoji, categoryLabel, matchCategory,
@@ -15,7 +15,8 @@ import {
 } from '../services/expenses.js';
 import { askWhatToUndo, removedText, restorePatch, reverse } from './undo.js';
 import { listAccounts, withCards } from '../services/accounts.js';
-import { claimEntry, dropShares, lastClaimant, splitEntry } from '../services/debts.js';
+import { asListed, claimEntry, dropShares, firstName, lastClaimant, nameKey, splitEntry } from '../services/debts.js';
+import { getHousehold } from '../services/household.js';
 import { divideEntry, joinParts, suggestParts } from '../services/parts.js';
 import { createRecurring, isOnce, listRecurring, rhythm, shiftDue } from '../services/recurring.js';
 import { applyRuleToPast, deleteRule } from '../services/rules.js';
@@ -66,6 +67,15 @@ export async function askWhatFor(ctx, entry) {
   await setSession(ctx.user.phone, 'what-for', { type, amount, currency, date, paymentMethod, accountId, tags, isBusiness, isPrivate });
   const sum = `*${formatMoney(amount, currency || ctx.user.currency)}*${isPrivate && ctx.user.householdId ? ' 🔒' : ''}`;
   await ctx.reply(type === 'income' ? `Where did the ${sum} come from?\n_For example: salary_` : `What was the ${sum} for?\n_For example: lunch at Nando's_`);
+}
+
+/** "Gift for Lerato 350", when Lerato sees the same list. */
+async function surpriseNote(user, entry) {
+  const words = `${entry.merchant} ${entry.note || ''}`;
+  if (!entry.householdId || !(entry.category === 'gifts' || /\b(?:gift|present|surprise|birthday)\b/i.test(words))) return null;
+  const { members } = await getHousehold(user);
+  const seenBy = members.find(m => m.id !== user.id && firstName(m.name) && ` ${nameKey(words)} `.includes(` ${firstName(m.name)} `));
+  return seenBy ? `👀 ${seenBy.name.trim().split(/\s+/)[0]} can see this. Send *private* to hide it.` : null;
 }
 
 /**
@@ -120,6 +130,7 @@ export async function saveEntries(ctx, entries, { source = 'text', people = null
     card = dividedCard(entry, parts, { custom, today });
   }
   notes.push(await accountNote(user, saved.flatMap(movesOf), saved.map(e => toYmd(e.date)).sort().at(-1)));
+  if (saved.length === 1) notes.push(await surpriseNote(user, saved[0]));
   if (ctx.accounts.length) notes.push(...new Set(single.map(e => FOLLOW[e.unkept])));
   const id = saved.length === 1
     ? await ctx.reply(paragraphs(card, notes), entryButtons(saved[0], { isPart: Boolean(results[0].bill?.part) }))
@@ -231,7 +242,7 @@ export async function replyWithSlip(ctx, result, extraIds = []) {
     const amount = formatMoney(strays.reduce((n, p) => n + p.amount, 0), entry.currency);
     buttons[1] = { id: `divide:${entry.id}`, title: amount.length > 11 ? '➗ Move it' : `➗ Move ${amount}` }; // at most 20 characters
   }
-  notes.push(await accountNote(user, movesOf(entry), toYmd(entry.date)));
+  notes.push(await accountNote(user, movesOf(entry), toYmd(entry.date)), await surpriseNote(user, entry));
   const id = await ctx.reply(paragraphs(card, warning, notes), buttons);
   await Promise.all([ctx.remember([id, ctx.messageId, ...extraIds], [entry]), ctx.done('entries', { batchId: entry.batchId, messageId: id })]);
   return id;
@@ -273,7 +284,7 @@ function owedText(shares, currency) {
 }
 
 export async function splitNote(ctx, entry, people, ways) {
-  const shares = await splitEntry(ctx.user, entry.id, people, ways);
+  const shares = await splitEntry(ctx.user, entry.id, await asListed(ctx.user, people), ways);
   await ctx.done('split', { id: entry.id });
   return `🤝 Split: ${owedText(shares, ctx.user.currency)}. Send *owed* to see who owes what.`;
 }
@@ -557,7 +568,7 @@ async function repeatEntry(ctx, entry, recurring) {
   ]);
   await ctx.reply(
     `🔁 *${bill.merchant}* is now a bill: ${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)}. Next one: ${formatDay(bill.nextDue, { today: ctx.today })}.${ctx.user.reminders && bill.type === 'expense' ? ' I will remind you the day before.' : ''}`,
-    billButtonsFor(bill).slice(1),
+    billButtonsFor(bill, {}).slice(1),
   );
   await ctx.done('bills', { bills: [{ id: bill.id, before: bill.earlier }] });
 }
@@ -652,6 +663,14 @@ async function askField(ctx, entry, field) {
 export async function answerEdit(ctx, { id, field }, text) {
   const { user, today, custom } = ctx;
   if (!field || isUndo(text)) return answerMenu(ctx, await ownEntry(user, id), text);
+  // "Petrol 500" is a new expense, and not how lunch was paid. A shop can have a number in its name.
+  const isNew = (parseQuickAdd(text, ctx) || []).some(e => e.merchant && !e.unsure);
+  if (isNew && (field === 'payment' || (field === 'category' && !/^(?:r|[$€£])?\s?\d/i.test(text)))) return false; // "200 gifts" is a part of it
+  if (isNew && field === 'shop') {
+    await openEdit(ctx, { id, field });
+    await ctx.reply(`Is *${cut(text, 100)}* the new name, or a new expense?`, [{ id: cut(`as:${id}:shop: ${text}`, 256), title: '✏️ The new name' }, { id: cut(`log:${text}`, 256), title: '➕ A new expense' }]);
+    return true;
+  }
   const patches = {
     // "coffee 45" is a new expense, not an answer.
     amount: () => { const m = extractAmount(text); return m && !m.rest.replace(/^(?:it )?(?:was|is|should be)$/i, '') && { total: m.amount, ...(m.currency && { currency: m.currency }) }; },

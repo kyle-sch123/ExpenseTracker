@@ -150,7 +150,7 @@ test('who it is shared with, and what else they said', () => {
 });
 
 test('private, and shared again', () => {
-  for (const text of ['private', 'make it private', 'keep this private please', "don't tell Sipho", 'hide it', 'hidden', 'just for me']) assert.deepEqual(patchOf(text), { isPrivate: true }, text);
+  for (const text of ['private', "that's private", 'it is a secret', 'this was meant to be a surprise', 'make it private', 'keep this private please', "don't tell Sipho", 'hide it', 'hidden', 'just for me']) assert.deepEqual(patchOf(text), { isPrivate: true }, text);
   for (const text of ['not private', "it's not private", 'no longer private', 'make it shared again', 'share it with everyone', 'share this with the household']) assert.deepEqual(patchOf(text), { isPrivate: false }, text);
   assert.equal(read('shared'), null);
   assert.deepEqual(patchOf('shared', { replying: true }), { isPrivate: false });

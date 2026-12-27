@@ -79,7 +79,9 @@ const WAGES_PAID = /\b(?:domestic|maid|housekeeper|cleaner|gardener|garden|nanny
 // "got R500 from mom", "got 450 cash for the callout"
 const GOT_MONEY = /^(?:i\s+)?(?:just\s+)?got\s+(?:back\s+)?(?:r\s?)?\d[\d.,]*k?\s+(?:rands?\s+|bucks\s+)?(?:back|from|cash|for)\b/i;
 // "Thabo paid 500": to me or by me? Read as money in, and ask Gemini.
-const SOMEONE_PAID = /^(?!(?:i|we|ive|i've|just)\s)[\p{L}'-]+(?:\s[\p{L}'-]+)?\s+(?:paid|returned|gave|sent|transferred)\s+(?:back\s+)?r?\s?\d[\d\s.,]*k?$/iu;
+const SOMEONE_PAID = /^(?!(?:i|we|ive|i've|just)\s)[\p{L}'-]+(?:\s[\p{L}'-]+)?\s+(?:(?:has|have|just|already|finally|also|now)\s+){0,2}(?:paid|returned|gave|sent|transferred)\s+(?:back\s+)?[r$€£]?\s?\d[\d\s.,]*k?(?:\s?(?:rands?|dollars?|euros?|pounds?|usd|eur|gbp))?$/iu;
+// "School fees paid 4000" says what was paid. Insurance and a medical aid may have paid out.
+const THING_PAID = /^(?!jean\b|.*\b(?:insurance|medical aid|sars|uif|grant)\b)(.+?)\s+(?:(?:just|already|finally)\s+)*paid\s+(?!back\b)/i;
 const REFUND_CUES = /\b(?:refund(?:ed)?|money back|returned)\b/i;
 // "takealot paid me back 250", "checkers gave 60 back"
 const SHOP_PAYS_BACK = /^(.+?)\s+(?:has\s+)?(?:(?:paid|gave|sent)\s(?:.*\s)?back\b|(?:repaid|reimbursed)\b)/i;
@@ -133,6 +135,7 @@ const FILLER = new Set([
   'add', 'log', 'record', 'please', 'pls', 'also', 'then', 'me', 'received', 'receive', 'income', 'earned', 'been',
   'betaal', 'vir', 'gekoop', 'het', 'ek', 'die', "'n", 'refund', 'refunded', 'repaid', 'reimbursed', 'wait', 'gave', 'sent', 'put', 'back',
   'yoh', 'eish', 'haibo', 'sho', 'ngithenge', 'ngikhokhe', 'took', 'transferred', 'into', 'onto', 'towards', 'actually', 'really', 'already',
+  'has', 'finally', 'accidentally',
 ]);
 
 const MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
@@ -553,6 +556,10 @@ const KEEP = `(?:keep|make|mark|log|save)\\s+(?:${IT}\\s+|one\\s+)*(?:as\\s+|a\\
 const KIND_OF_PRIVATE = 'schools?|lessons?|tuition|tut(?:or|ori)\\w*|teachers?|class(?:es)?|doctors?|dr|gp|hospitals?|clinics?|nurses?|wards?|rooms?|physio\\w*|dentists?|specialists?|practice|consult\\w*|medical|health\\w*|cars?|drivers?|taxis?|cabs?|shuttles?|transfers?|jets?|charters?|plates?|tours?|guides?|guided|chefs?|cooks?|coach\\w*|train(?:er|ing)|sessions?|part(?:y|ies)|functions?|events?|dining|hire|parking|security|propert(?:y|ies)|beach|game|villas?|cabins?|bank\\w*|clients?|wealth|equity|loans?|label|investigators?|detectives?|college|creche|nursery|sale|skool|lesse?|dokter|hospitaal|kliniek';
 const HIDDEN = `(?:please\\s+)?(?:${[
   `(?:${KEEP})?(?:private|privaat)(?!\\s+(?:${KIND_OF_PRIVATE})\\b)(?:\\s+(?:expenses?|purchases?))?`,
+  `${IT}(?:'s|\\s+(?:is|was))\\s+(?:a\\s+|still\\s+|meant\\s+to\\s+be\\s+|supposed\\s+to\\s+be\\s+)*(?:private|privaat|secret|hidden|surprise)(?=[\\s.!)]*(?:$|[,;:]))`,
+  // "Gift 350 secret" and "secret gift 350", but not "Victoria's Secret 500".
+  '(?<=\\d(?:\\s?rands?)?[\\s,;:.(–-]*)(?:in\\s+|a\\s+)?(?:secret(?:ly)?|hidden|privately)(?=[\\s.!)]*$)',
+  '(?:secret|hidden)(?=\\s+(?:gifts?|presents?|surprise|expenses?|purchases?)\\b)',
   `${KEEP}(?:secret|hidden|to\\s+myself)`,
   `hide\\s+${IT}(?:\\s+one)?(?:\\s+from\\s+.+)?`,
   '(?:don\'?t|do\\s+not)\\s+(?:show|share|tell)\\b.*',
@@ -838,7 +845,7 @@ function parseSegment(input, context) {
   const rest = money.rest.replace(PUNCTUATION, ' ');
 
   const said = segment.trim();
-  const someone = SOMEONE_PAID.test(said);
+  const someone = SOMEONE_PAID.test(said) && !matchCategory(said.match(THING_PAID)?.[1] || '', custom);
   // "tax refund" is money in; a refund from a shop is spending that came back.
   const taxBack = TAX_REFUND.test(said);
   // "Acme will refund me" is about who pays it back, and not about a refund.

@@ -2,10 +2,11 @@
 // the time they can go out. Outside WhatsApp's 24 hours one may wait for days.
 
 import { categoryEmoji } from '../config/categories.js';
-import { addDays, diffDays, formatDay } from '../utils/dates.js';
+import prisma from '../db.js';
+import { addDays, diffDays, formatDay, fromYmd, relativeDay, todayIn } from '../utils/dates.js';
 import { formatMoney } from '../utils/money.js';
 import { listAccounts, withCards } from './accounts.js';
-import { nameKey, openDebts } from './debts.js';
+import { openWithUser } from './debts.js';
 import { dueBetween, isBillFor, isOnce, listRecurring } from './recurring.js';
 
 // The end of an id tells the bills of one person apart, and lets 27 of them fit in a button.
@@ -90,9 +91,15 @@ export async function renew(user, notice, today) {
     const due = [...Map.groupBy(dueSoon(billsInButton(await listRecurring(user), ids), day), d => d.bill.id).values()].map(dates => dates.find(isNamed) || dates[0]);
     return due.length ? { ...notice, ...billReminder(due, day) } : null;
   }
-  if (about === 'repaid') {
-    const name = notice.buttons[0].id.split(':').slice(2).join(':');
-    return (await openDebts(user)).some(p => p.amount > 0 && nameKey(p.person) === nameKey(name)) ? notice : null;
+  if (about === 'repaid') { // see repayments.js
+    if (!((await openWithUser(user, key))?.amount > 0)) return null;
+    // They noted a payment that the other one did not mention. It may well be this one, with another amount.
+    const noted = await prisma.notice.findFirst({
+      where: { userId: key, dedupeKey: { startsWith: `got:${user.id}:` }, createdAt: { gte: fromYmd(addDays(today, -3)) } }, orderBy: { createdAt: 'desc' },
+    });
+    if (!noted) return notice;
+    const day = relativeDay(fromYmd(todayIn(user.timezone, noted.createdAt)), today, { inline: true });
+    return { ...notice, body: `${notice.body}\n_You noted ${formatMoney(Number(noted.dedupeKey.split(':')[2]), user.currency)} from them already (${day}). Only say yes if this is another payment._` };
   }
   return notice;
 }

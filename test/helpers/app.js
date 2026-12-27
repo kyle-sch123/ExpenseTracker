@@ -52,7 +52,7 @@ export async function startApp({ port = 0, copyDatabase = true } = {}) {
       await currentRun(); // started by an earlier /health
       const tables = await app.prisma.$queryRaw`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'`;
       await app.prisma.$executeRawUnsafe(`TRUNCATE ${tables.map(t => `"${t.tablename}"`).join(', ')} CASCADE`);
-      Object.assign(state, { sent: [], typing: [], aiAnswers: [], answerAi: null, aiRequests: [], problems: [], failSends: 0, refuses: null, storageWaits: null });
+      Object.assign(state, { sent: [], typing: [], aiAnswers: [], answerAi: null, aiRequests: [], problems: [], failSends: 0, refuses: null, storageWaits: null, mayCrash: false });
       state.media.clear(); state.uploads.clear(); state.files.clear();
       await ensureAdmin();
     },
@@ -81,7 +81,10 @@ export async function startApp({ port = 0, copyDatabase = true } = {}) {
       });
       if (status !== 200) throw new Error(`Webhook answered ${status}`);
       if (state.problems?.length) throw new Error(`Meta would have rejected a message: ${state.problems.splice(0).join('; ')}`);
-      return state.sent.slice(before);
+      const sent = state.sent.slice(before);
+      const crash = !state.mayCrash && sent.find(m => /Something went wrong/.test(m.text));
+      if (crash) throw new Error(`The bot crashed on ${JSON.stringify(message).slice(0, 200)}: ${crash.text}`);
+      return sent;
     },
     say: (user, text, extra) => app.receive(user, { type: 'text', text: { body: text }, ...extra }),
     replyTo: (user, messageId, text) => app.say(user, text, { context: { id: messageId } }),

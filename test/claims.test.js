@@ -149,7 +149,7 @@ test('what a housemate noted is there for both of them, and paying it back is no
 
   await app.talk(thandi, [
     ['paid Sam 200', '*R 200.00* paid back to Sam', 'no new spending, because Dinner counted already', 'ask Sam to tick it off', 'R 800.00'],
-    ['paid sam 200', 'You told me that already today'],
+    ['paid sam 200', 'You told me that already'],
     ['undo', 'Open again with Sam'], ['balance', 'R 1,000.00'],
     ['paid Sam 350', '*R 300.00* paid back to Sam', '*R 50.00 more* than was open', 'R 650.00'],
   ]);
@@ -159,13 +159,13 @@ test('what a housemate noted is there for both of them, and paying it back is no
   const yes = question.buttons.find(b => b.title.includes('Yes')).id;
   assert.match((await app.tap(user, yes))[0].text, /Noted R 300\.00\. Still open with Thandi: R 950\.00/);
   await app.talk(user, [['settle Thandi', 'All settled']]);
-  assert.match((await app.tap(user, yes))[0].text, /Thandi owes you nothing any more/);
+  assert.match((await app.tap(user, yes))[0].text, /not open any more/);
   await app.talk(thandi, [['owed', 'Nobody owes anybody'], ['paid Sam 70', '*Sam*: *R 70.00*']]);
 
   // For what is open, or for something else.
   await app.talk(user, [['rent 9000 split with Thandi', 'R 4,500.00']]);
   await app.talk(thandi, [
-    ['paid Sam 1000 for the rent', '*R 1,000.00* paid back to Sam'], ['paid Sam 4500 for the house', '*R 4,500.00* paid back to Sam'],
+    ['paid Sam 1000 for the rent', '*R 1,000.00* paid back to Sam'], ['undo'], ['paid Sam 4500 for the house', '*R 4,500.00* paid back to Sam'],
     ['paid Sam 80 for a haircut', '✅ *Sam*: *R 80.00*'],
   ]);
   await app.talk(user, [['Thandi paid 4500 for rent', 'All settled']]);
@@ -174,8 +174,8 @@ test('what a housemate noted is there for both of them, and paying it back is no
   // The same from the dashboard. Ticked off before it could be asked, there is nothing to ask.
   await app.talk(user, [['groceries 500'], ['split with Thandi']]);
   const { userId } = (await call('GET', '/debts', undefined, thandi)).atHome[0];
-  assert.deepEqual([await call('POST', '/debts/repaid', { userId }, thandi), await call('POST', '/debts/repaid', { userId }, thandi)].map(r => [r.person, r.paid, r.isNew, r.transfer?.amount]),
-    [['Sam', 250, true, 250], ['Sam', 250, false, undefined]]);
+  assert.deepEqual([await call('POST', '/debts/repaid', { userId }, thandi), await call('POST', '/debts/repaid', { userId }, thandi)].map(r => [r.person, r.paid, r.state, r.transfer?.amount]),
+    [['Sam', 250, 'asked', 250], ['Sam', 250, 'known', undefined]]);
   const answers = await app.say(user, 'Thandi paid');
   assert.match(answers[0].text, /All settled/);
   assert.deepEqual([answers.length, await notices()], [1, []]);
@@ -245,6 +245,11 @@ test('a corrected amount: a claim for a part of it stays, and a split follows wh
   await claim(hotel, 'Acme', 60);
   assert.deepEqual(await change(hotel, { total: 120 }), [{ person: 'Pete', amount: 40 }, { person: 'Zanele', amount: 40 }, { person: 'Acme', amount: 40 }]);
   assert.deepEqual(await change(hotel, { total: 240 }), [{ person: 'Pete', amount: 80 }, { person: 'Zanele', amount: 80 }, { person: 'Acme', amount: 80 }], 'all of it stays all of it');
+
+  // A third is a third, however small it was before.
+  const pizza = await add({ amount: 10 });
+  await call('POST', `/receipts/${pizza.id}/split`, { people: ['Pete', 'Zanele'] });
+  assert.deepEqual(await change(pizza, { total: 1000 }), [{ person: 'Pete', amount: 333.33 }, { person: 'Zanele', amount: 333.33 }]);
 
   // "It was in dollars" goes for the part as well.
   const taxi = await add({ amount: 100, claimFrom: 'Acme', claimAmount: 25 });
@@ -331,6 +336,37 @@ test('a part payment settles the oldest first', async () => {
   assert.deepEqual((await call('GET', '/debts')).people[0].entries.map(e => e.amount), [300, 150]);
   assert.equal((await call('POST', '/debts/settle', { person: 'Acme', amount: 500 })).over, 50);
   assert.deepEqual([(await call('GET', '/debts')).people, (await spent()).spent], [[], 0]);
+});
+
+test('after a correction and "undo", everybody owes to the cent what they owed before', async () => {
+  const lines = async () => (await call('GET', '/debts')).people.flatMap(p => p.entries.map(e => `${p.person} ${e.amount}`)).sort();
+  for (const [before, corrections] of [
+    // The part they claim fits the new amount exactly, so nothing changes for it.
+    [[['taxi 200'], ['claim 50 from Acme']], ['it was 50', 'it was 20', 'it was 500']],
+    [[['dinner 300'], ['claim 20 from Acme'], ['split with Pete, Zan and Al']], ['change dinner to 20', 'change dinner to 10', 'change dinner to 1000', 'change dinner to 300 USD', 'change dinner to refund']],
+    [[['lunch 100 split with Pete and Zan'], ['Pete paid 20']], ['change lunch to 40', 'change lunch to 10', 'change lunch to 700']],
+    // Pete paid all of his share.
+    [[['snacks 300 split with Pete and Zan'], ['Pete paid 100']], ['change snacks to 600', 'change snacks to 90', 'change snacks to 300.10']],
+  ]) {
+    await app.talk(user, before);
+    const [was, cost] = [await lines(), (await spent()).spent];
+    for (const text of corrections) {
+      await app.talk(user, [[text], ['undo', /Changed back|back as it was/]]);
+      assert.deepEqual([await lines(), (await spent()).spent], [was, cost], `after "${text}" and undo`);
+    }
+    await app.prisma.receipt.deleteMany();
+  }
+});
+
+test('who paid their share pays the rest once it turns out to be more', async () => {
+  await app.talk(user, [
+    ['dinner 300 split with Pete and Zanele', 'each owe you *R 100.00*'], ['Pete paid 100', 'All settled'],
+    ['change dinner to 300.10', /^((?!Pete).)*$/s], // nobody is asked for three cents
+    ['change dinner to 600', 'Zanele owes you *R 200.00* and Pete *R 100.00* now'], ['total', 'R 200.00'],
+    ['change dinner to 300', 'Zanele owes you *R 100.00* now'], ['owed', /^((?!Pete).)*$/s], ['total', 'R 100.00'],
+    ['Zanele paid', 'All settled'], ['change dinner to 330', 'Pete and Zanele each owe you *R 10.00* now'], ['change dinner to 150'], ['owed', 'Nobody owes anybody'],
+  ]);
+  await app.talk(user, [['hotel 900'], ['claim from Acme'], ['Acme paid', 'All settled'], ['change hotel to 1000', 'Acme owes you *R 100.00* now']]);
 });
 
 test('nobody pays back what turned out to be a refund', async () => {

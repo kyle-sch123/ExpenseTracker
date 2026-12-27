@@ -219,6 +219,7 @@ test('unknown kinds of messages never break anything', async () => {
 });
 
 test('when a reply cannot be sent, the expense is still saved and the next message works', async () => {
+  app.state.mayCrash = true;
   const user = await app.user();
   app.state.failSends = 1;
   await app.say(user, 'coffee 45');

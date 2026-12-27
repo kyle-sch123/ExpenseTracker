@@ -19,7 +19,7 @@ import { budgetName, budgetStatus, describeBudget, removeBudget, setBudget } fro
 import { addCategory, listCategories, removeCategory } from '../services/categories.js';
 import { clearSession, setSession } from '../services/conversationState.js';
 import { listAccounts, together } from '../services/accounts.js';
-import { openDebts } from '../services/debts.js';
+import { isCalled, nameKey, openDebts } from '../services/debts.js';
 import { changeCurrency } from '../services/expenses.js';
 import { MIME, buildExport, buildLogbook } from '../services/exporter.js';
 import { contribute, createGoal, deleteGoal, findGoal, listGoals, updateGoal } from '../services/goals.js';
@@ -40,7 +40,7 @@ import { BILL_COMMANDS, stopBill } from './bills.js';
 import { CARD_COMMANDS } from './cards.js';
 import { findNamed, showReview } from './entries.js';
 import { HELP, HELP_MENU, HELP_TOPIC_MENU, accountLine, clean, entryLine, helpAbout, money, plural } from './messages.js';
-import { NAME, PEOPLE_COMMANDS } from './people.js';
+import { FULL_NAME, PEOPLE_COMMANDS } from './people.js';
 
 const bar = percent => '▓'.repeat(Math.min(10, Math.max(0, Math.round(percent / 10)))) + '░'.repeat(10 - Math.min(10, Math.max(0, Math.round(percent / 10))));
 
@@ -474,7 +474,8 @@ async function sendClaim(ctx, format, text) {
   const period = extractPeriod(text, ctx.today) || { start: fromYmd('2000-01-01'), end: fromYmd('2100-01-01'), label: 'all time', rest: text };
   const name = clean(period.rest).replace(/^(?:for|from|to)\s+/i, '');
   const claims = people.filter(p => p.claims);
-  const person = name ? people.find(p => p.person.toLowerCase() === name.toLowerCase()) : (claims.length === 1 ? claims[0] : null);
+  const called = name ? people.filter(p => isCalled(p.person, name)) : claims;
+  const person = called.find(p => nameKey(p.person) === nameKey(name)) || (called.length === 1 ? called[0] : null);
   if (!person) {
     const names = claims.map(p => `*${p.person}*`).join(', ');
     return ctx.reply(name ? `Nothing is open with ${name}.${names ? ` I have claims for ${names}.` : ''}` : (names ? `Who is it for? I have claims for ${names}. Send for example *report claim ${claims[0].person}*.` : 'There is nothing to claim back. Reply *claim from Acme* to an expense that somebody else pays back.'));
@@ -849,7 +850,7 @@ const COMMANDS = [
     return ctx.reply('🔕 I will only answer when you write to me. Send *start summary* or *start reminders* to change that.');
   }],
   // Only a name fits here: "call me on 082…" and "call me later" are not one.
-  [new RegExp(`^(?:my name is|call me|(?:change|set)\\s+my\\s+name\\s+to)\\s+(${NAME}(?:\\s${NAME})?)$`, 'iu'), async (ctx, m) => {
+  [new RegExp(`^(?:my name is|call me|(?:change|set)\\s+my\\s+name\\s+to)\\s+(${FULL_NAME})$`, 'iu'), async (ctx, m) => {
     if (/^call me\b/i.test(m[0]) && NOT_A_NAME.test(m[1])) return false;
     const { name } = await updateUser(ctx.user, { name: cut(m[1], 40) });
     return ctx.reply(`👋 Nice to meet you, ${name}.`);
@@ -903,7 +904,9 @@ export const COMMAND_PATTERNS = COMMANDS.map(([pattern]) => pattern);
  * @returns {Promise<boolean>} whether it was handled
  */
 export async function runCommand(ctx, input) {
-  const text = clean(input).replace(/^\//, '').replace(/[.!]+$/, '').replace(/[’`]/g, "'").replace(/\s+/g, ' ');
+  const text = clean(input).replace(/^\//, '').replace(/[.!]+$/, '').replace(/[’`]/g, "'").replace(/\s+/g, ' ')
+    // "R 200" and "200 rand" are one word in the patterns, like "R200".
+    .replace(/(?<![\p{L}\d])(R|[$€£]) (?=\d)/giu, '$1').replace(/(?<![\p{L}\d.,])(\d[\d.,]*(?: \d{3})*) ?rands?(?!\p{L})/giu, 'R$1');
   if (!text || text.length > 200) return false;
   for (const [pattern, handler] of COMMANDS) {
     const match = text.match(pattern);

@@ -4,13 +4,9 @@
 import { customAlphabet } from 'nanoid';
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
-import { addDays, fromYmd, toYmd, todayIn } from '../utils/dates.js';
-import { formatMoney, round2 } from '../utils/money.js';
 import { cleanName } from '../utils/text.js';
 import { inTurn } from '../utils/turns.js';
-import { moveThroughMain } from './accounts.js';
 import { isValidCategory } from './categories.js';
-import { firstName, nameKey } from './debts.js';
 import { queueNotice } from './notifications.js';
 
 const MAX_MEMBERS = 10;
@@ -26,65 +22,6 @@ export async function getHousehold(user) {
     include: { members: { select: { id: true, name: true, phone: true }, orderBy: { createdAt: 'asc' } } },
   });
 }
-
-/**
- * What someone owes the others in their household, by what those noted themselves: a share of an
- * expense that everybody there can see. Each keeps their own list, so only they can tick it off.
- * @returns {Promise<{ userId: string, person: string, calls: string, amount: number, entries: { amount, note, day, receiptId }[] }[]>}
- *   largest first; `calls` is what the housemate calls them
- */
-export async function owedAtHome(user) {
-  const household = user.name ? await getHousehold(user) : null;
-  if (!household) return [];
-  const shares = await prisma.debt.findMany({
-    where: {
-      userId: { not: user.id }, person: { startsWith: firstName(user.name), mode: 'insensitive' }, isClaim: false, settledAt: null, amount: { gt: 0 },
-      receipt: { householdId: household.id, type: 'expense', homeTotal: { gt: 0 } }, user: { householdId: household.id },
-    },
-    include: { receipt: { select: { merchant: true, date: true } }, user: { select: { name: true, phone: true } } },
-    orderBy: { createdAt: 'desc' },
-  });
-  // Of two housemates called Sam, "Sam S" is one, and "Sam" could be either.
-  const isMe = ({ person, userId }) => {
-    const called = household.members.filter(m => m.id !== userId && firstName(m.name) === firstName(person));
-    const fitting = called.length > 1 ? called.filter(m => nameKey(m.name).startsWith(nameKey(person))) : called;
-    return fitting.length === 1 && fitting[0].id === user.id;
-  };
-  return [...Map.groupBy(shares.filter(isMe), share => share.userId)].map(([userId, list]) => ({
-    userId, person: memberName(list[0].user), calls: list[0].person, amount: round2(list.reduce((n, share) => n + share.amount, 0)),
-    entries: list.map(({ amount, receipt, receiptId }) => ({ amount, note: receipt.merchant, day: toYmd(receipt.date), receiptId })),
-  })).sort((a, b) => b.amount - a.amount);
-}
-
-/**
- * Someone paid a housemate back what that one noted. That is no spending, but it leaves their main account.
- * The housemate is asked, and ticks it off with one tap.
- * @param {string} who - the name of the housemate, or their id
- * @returns {Promise<null | { person: string, about: string[], paid: number, over: number, isNew: boolean, notice: string, transfer: Object|null }>}
- *   null when nothing is open; `over` is what was paid on top of it; `isNew` is false when they said the same earlier today;
- *   `notice` is for dropQuestion()
- */
-export const repayAtHome = inTurn(async (user, who, amount) => {
-  const open = (await owedAtHome(user)).find(p => p.userId === who || firstName(p.person) === firstName(who));
-  if (!open) return null;
-  const given = amount === undefined || amount === null ? open.amount : round2(Number(amount));
-  if (!(given > 0)) throw new UserError('Please enter an amount.');
-  const paid = Math.min(given, open.amount);
-  const today = todayIn(user.timezone);
-  const notice = `repaid:${user.id}:${paid}:${today}`;
-  const isNew = await queueNotice({ id: open.userId }, {
-    kind: 'household', dedupeKey: notice, expiresAt: fromYmd(addDays(today, 14)),
-    body: `🤝 *${memberName(user)}* says they paid you back *${formatMoney(paid, user.currency)}*. Did you get it?`,
-    buttons: [{ id: `repaid:${paid}:${open.calls}`, title: '✅ Yes, tick it off' }, { id: 'cmd:owed', title: '🤝 Who owes what' }],
-  });
-  return {
-    person: open.person, about: [...new Set(open.entries.map(e => e.note))], paid, over: round2(given - paid), isNew, notice,
-    transfer: isNew ? await moveThroughMain(user, -given, `Paid back ${open.person}`) : null,
-  };
-});
-
-/** Take that question back. */
-export const dropQuestion = dedupeKey => prisma.notice.deleteMany({ where: { dedupeKey } });
 
 export function memberName(member) {
   return cleanName(member?.name) || `+${String(member?.phone || '').slice(-4).padStart(8, '•')}`;

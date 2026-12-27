@@ -22,8 +22,9 @@ import { PAID_CARD, answerCard } from './cards.js';
 import { leaveNow, ownBudget, runCommand } from './commands.js';
 import { isUndo, parseCorrection, parseNamedChange } from './corrections.js';
 import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, splitNote } from './entries.js';
+import { changeByName } from './named.js';
 import { plural } from './messages.js';
-import { answerLender, gotBack } from './people.js';
+import { answerLender, gotBack, notGotBack } from './people.js';
 import { reverse, undoLast } from './undo.js';
 import { extractAmount, findAmount, looksLikeQuestion, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
 
@@ -360,7 +361,7 @@ async function countAnyway(ctx, how, value) {
 
 /** Handle a tapped button or a row chosen from a menu. */
 export async function handleAction(ctx, id) {
-  if (id.startsWith('cmd:')) return runCommand(ctx, id.slice(4));
+  if (id.startsWith('cmd:')) return await runCommand(ctx, id.slice(4)) || changeByName(ctx, id.slice(4));
   if (id.startsWith('adm:')) return handleAdminAction(ctx, id);
   if (id.startsWith('log:')) { // these words, as an expense
     const entries = parseQuickAdd(id.slice(4), ctx);
@@ -386,7 +387,8 @@ export async function handleAction(ctx, id) {
       }
       case 'acct': await handleAccountAction(ctx, action, value); return true;
       case 'count': await countAnyway(ctx, action, value); return true;
-      case 'repaid': await gotBack(ctx, action, value); return true;
+      case 'repaid': await gotBack(ctx, id); return true;
+      case 'unrepaid': await notGotBack(ctx, id.slice(2)); return true;
       case 'claim': { // the undo button: "drop:<entry>", or "back:<entry>:<amount>:<person>" for the claim it replaced
         const [entryId, amount, ...name] = value.split(':');
         await clearSession(ctx.user.phone);

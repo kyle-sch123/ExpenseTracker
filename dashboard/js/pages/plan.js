@@ -351,10 +351,15 @@ function owed(url) {
         h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: e.note }),
           h('span', { class: 'list-sub' }, formatDay(e.date, { today: app.today }), ' · ', h('a', { href: link('/transactions', { entry: e.receiptId }), text: 'the expense' }))),
         h('span', { class: 'num', text: `−${money(e.amount)}` })))),
-      h('p', { class: 'small muted', text: `${p.person} noted this, so ${p.person} ticks it off.` }),
-      h('div', { class: 'row' }, actionButton('I paid it all back', async () => {
+      h('p', { class: 'small muted', text: p.waiting > 0
+        ? `You paid ${p.waiting < p.amount ? `${money(p.waiting)} of it` : 'it back'}. It goes off the list once ${p.person} confirms that.`
+        : `${p.person} noted this, so ${p.person} ticks it off.` }),
+      p.waiting < p.amount && h('div', { class: 'row' }, actionButton(p.waiting > 0 ? 'I paid the rest too' : 'I paid it all back', async () => {
         const r = await api('/debts/repaid', { method: 'POST', body: { userId: p.userId } });
-        toast(r.isNew ? `Noted. ${r.person} is asked to tick it off.` : `You noted that already today. ${r.person} still has to tick it off.`);
+        toast({
+          asked: `Noted. ${r.person} is asked to tick it off.`, ticked: `Noted. ${r.person} has ticked it off already.`,
+        }[r.state] || `You noted that already. ${r.person} still has to tick it off.`);
+        reload();
       }, { iconName: 'check' })))), data.people.map(p => {
       const theyOwe = p.amount > 0;
       return h('article', { class: 'card stack' },
@@ -376,6 +381,11 @@ function owed(url) {
             reload();
           }, { iconName: 'check' }),
           h('button', { type: 'button', class: 'btn btn-quiet', text: 'Part of it…', onclick: () => settlePart(p) })),
+        p.asked.map(q => h('div', { class: 'stack-sm claim-send' },
+          h('p', { text: `${p.person} says they paid you back ${money(q.amount)} (${formatDay(q.date, { today: app.today })}). Did you get it?` }),
+          h('div', { class: 'row' },
+            actionButton('Yes, tick it off', () => answer(p, q, true), { iconName: 'check' }),
+            actionButton('No', () => answer(p, q, false))))),
         p.claims > 0 && h('div', { class: 'stack-sm claim-send' },
           h('p', { class: 'small muted', text: `To send to ${p.person}: ${plural(p.claims, 'expense')} they still have to pay back, with the slips.` }),
           h('div', { class: 'row' },
@@ -385,6 +395,12 @@ function owed(url) {
     }))];
   }, { skeleton: () => skeletonRows(4) });
   reload().then(() => openIfAsked(url, () => debtForm()));
+
+  async function answer(p, q, isRight) {
+    const r = await api('/debts/answer', { method: 'POST', body: { question: q.id, isRight } });
+    toast(isRight ? `Settled ${money(r.settled)} with ${p.person}.` : `It stays on the list, and ${p.person} is told.`);
+    reload();
+  }
 
   function settlePart(p) {
     const amount = amountField(p.amount > 0 ? `How much did ${p.person} pay back?` : `How much did you pay ${p.person}?`, '', { hint: `${money(Math.abs(p.amount))} is open.` });

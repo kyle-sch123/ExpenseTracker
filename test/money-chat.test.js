@@ -239,6 +239,35 @@ test('what is paid back to somebody, whichever way round it is said', async () =
   assert.equal(await spent(), 180);
 });
 
+test('an amount with a space, and names of one, two or four words', async () => {
+  await talk(
+    ['I owe Sam R 200', 'You owe Sam *R 200.00*'], ['paid Sam R 50', 'Still open with Sam: R 150.00'], ['paid Sam cash 50', 'Still open with Sam: R 100.00'],
+    ['paid Sam another 40', 'Still open with Sam: R 60.00'], ['paid Sam in full', 'All settled with Sam (R 60.00)'],
+    ['lent R 200 to Kim', 'Kim owes you *R 200.00*'], ['Kim has paid me R 50', 'Still open with Kim: R 150.00'], ['Kim finally paid me 50 rand', 'Still open with Kim: R 100.00'],
+    ['Kim still owes me 300', 'Kim owes you *R 400.00*'], ['Kim paid me everything', 'All settled with Kim'],
+    ['borrowed R 200 from Alex', 'You owe Alex *R 200.00*'], ['sent Alex the R 200', 'All settled with Alex'],
+  );
+  await talk(
+    ['lent Jan van der Merwe 500', 'Jan van der Merwe owes you *R 500.00*'], ['Jan van der Merwe paid 100', 'Still open with Jan van der Merwe: R 400.00'], ['Jan paid me 100', 'Still open with Jan van der Merwe: R 300.00'],
+    ['lent André 80', 'André owes you *R 80.00*'], ['Andre paid', 'All settled with André'], ["my mom's friend owes me 70", "friend owes you *R 70.00*"],
+  );
+  await talk(['lent Sam Smith 100'], ['lent Sam Jones 30', 'Sam Jones owes you *R 30.00*'], ['Sam Jones paid', 'All settled with Sam Jones (R 30.00)'], ['owed', '*Sam Smith* owes you R 100.00']);
+  await talk( // "Sam" is the one Sam on the list, and with two of them it asks
+    ['lent Sam 10', 'Sam Smith owes you *R 110.00*'], ['lunch 80 split with sam', 'Sam Smith owes you *R 40.00*'], ['Sam paid 20', 'Still open with Sam Smith: R 130.00'],
+    ['I owe Sam Jones 70', 'You owe Sam Jones *R 70.00*'], ['paid sam 30', 'Still open with Sam Jones: R 40.00'], ['Sam paid 30', 'Still open with Sam Smith: R 100.00'],
+    ['settle sam', 'Which Sam?', '*Sam Jones*', '*Sam Smith*'], ['[Sam Smith]', 'All settled with Sam Smith (R 100.00)'], ['settle sam', 'All settled with Sam Jones (R 40.00)'],
+  );
+  assert.deepEqual(await entries(), [['Lunch', 80, 'dining']], 'none of the rest was spent or earned');
+});
+
+test('"last night" and "accidentally" are not people, and "she" has a name', async () => {
+  await talk(
+    ['last night paid 300 for dinner', '✅ *Dinner*: *R 300.00*'], ['accidentally paid 50 for parking', '✅ *Parking*: *R 50.00*'], ['finally paid 500 for the plumber', '✅ *Plumber*: *R 500.00*'],
+    ['she paid 300 for dinner', 'Who paid?', '*I owe Sam 300 for dinner*', '*dinner 300*'], ['it was 320', 'Who paid?', '*dinner 320*'], ['undo'],
+    ['school fees paid 4000', '✅ *School Fees*: *R 4,000.00*'], ['the gardener paid 350', '✅ *Gardener*: *R 350.00*'],
+  );
+});
+
 test('"for lunch" pays back the lunch that was noted, and is something new when it was not', async () => {
   await talk(
     ['balance 1000'], ['i owe Kim 100 for the lunch', 'You owe Kim *R 100.00*'],
@@ -264,6 +293,14 @@ test('"my car loan" is the loan, when that is the only one', async () => {
   );
   assert.equal(await spent(), 0);
   await talk(['balance home loan 900000', '*Home loan*'], ['paid 100 on my car loan', '✅ *Car Loan*: *R 100.00*']);
+});
+
+test('a loan from somebody goes down with "my loan", and with "my car loan" only when it is one', async () => {
+  await talk(
+    ['got a loan of 5000 from Capitec', 'You owe Capitec *R 5,000.00*'], ['paid 2000 on my car loan', '✅ *Car Loan*: *R 2,000.00*'],
+    ['paid 500 on my loan', 'Still open with Capitec: R 4,500.00'], ['paid 300 off my personal loan', 'R 4,200.00'], ['paid 200 on my capitec loan', 'R 4,000.00'],
+    ['got a car loan of 90000 from Wesbank', 'Noted: car loan'], ['paid 1000 on my car loan', 'Still open with Wesbank: R 89,000.00'], ['owed', 'You owe *Capitec* R 4,000.00'],
+  );
 });
 
 test('what someone else pays back does not count as spent', async () => {
@@ -385,7 +422,7 @@ test('part of an expense goes to another category', async () => {
   );
   assert.deepEqual((await entries()).map(e => [e[1], e[2]]).sort(), [[100, 'groceries'], [200, 'gifts'], [550, 'groceries']]);
   await talk(['spar 400'], ['400 of that was gifts', '✏️ *Updated*', 'Gifts & giving'], ['[Edit]']);
-  await talk(['makro 900'], ['[Category]'], ['150 gifts', 'Groceries: *R 750.00*\n🎁 Gifts & giving: *R 150.00*']);
+  await talk(['makro 900'], ['[Category]'], ['R 150 gifts', 'Groceries: *R 750.00*\n🎁 Gifts & giving: *R 150.00*']);
 });
 
 test('one message says it all', async () => {

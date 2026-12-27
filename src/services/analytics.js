@@ -12,7 +12,7 @@ import { FULL_INVOICE_ABOVE } from '../config/tax.js';
 import { findMerchant, merchantKey } from '../config/merchants.js';
 import { visibleTo } from './expenses.js';
 import { getHousehold, memberName } from './household.js';
-import { nameKey } from './debts.js';
+import { plainName } from './debts.js';
 import { monthsLeft } from './goals.js';
 import { dueBetween, isBillFor, listRecurring, monthlyCost } from './recurring.js';
 import { ownAccounts } from './accounts.js';
@@ -72,7 +72,7 @@ export function buildWhere(user, filters = {}) {
   if (taxCategory) and.push({ taxCategory: taxCategory === 'any' ? { not: null } : taxCategory });
   if (tax) and.push({ OR: [{ isBusiness: true }, { taxCategory: { not: null } }] });
   if (owedBy) {
-    const names = ['', 'my ', 'the ', 'our '].map(lead => ({ person: { equals: lead + literal(nameKey(owedBy)), mode: 'insensitive' } }));
+    const names = ['', 'my ', 'the ', 'our '].map(lead => ({ person: { equals: lead + literal(plainName(owedBy)), mode: 'insensitive' } }));
     and.push({ type: 'expense', homeTotal: { gt: 0 }, debts: { some: { ...(owedBy !== 'any' && { OR: names }), userId: user.id, settledAt: null, amount: { gt: 0 } } } });
   }
   if (slip !== undefined) and.push({ imageUrl: slip ? { not: null } : null });

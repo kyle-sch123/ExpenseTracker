@@ -258,8 +258,13 @@ test('every field in the edit menu', async () => {
   assert.equal(await app.prisma.debt.count(), 2);
   await open('Mark as business');
   assert.equal((await only()).isBusiness, true);
-  await open('Happens monthly');
+  const [bill] = await open('Happens monthly');
+  assert.match(bill.text, /is now a bill: R [\d,.]+ monthly\. Next one: /);
+  assert.deepEqual(bill.buttons.map(b => b.title), ['📅 Change day', '↩️ Undo']);
   assert.equal(await app.prisma.recurring.count(), 1);
+  assert.match((await app.say(user, 'undo'))[0].text, /is no longer tracked/);
+  assert.equal(await app.prisma.recurring.count(), 0);
+  assert.equal((await entries()).length, 1);
   const [removed] = await open('Delete');
   assert.match(removed.text, /Removed/);
   assert.equal((await entries()).length, 0);
@@ -366,6 +371,7 @@ test('a correction after a message that came to nothing is about that message', 
 });
 
 test('when it goes wrong after saving, nobody is told to send it again, and a correction changes what was saved', async () => {
+  app.state.mayCrash = true;
   app.state.failSends = 1;
   assert.match(await say('coffee 45'), /I had saved it already\. Send \*recent\* to check/);
   await say('it was 50');

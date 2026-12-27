@@ -21,14 +21,14 @@ import {
 import { buildWhere, byDay, comingUp, loadEntries, overview, paidBackOf, priceHistory } from '../services/analytics.js';
 import { budgetStatus, removeBudget, setBudget } from '../services/budgets.js';
 import { addCategory, listCategories, removeCategory } from '../services/categories.js';
-import { addDebt, claimEntry, deleteDebt, dropShares, knownPeople, openDebts, settleDebt, splitEntry } from '../services/debts.js';
+import { addDebt, claimEntry, deleteDebt, dropShares, knownPeople, openDebts, splitEntry } from '../services/debts.js';
 import {
   changeCurrency, createEntry, deleteBatch, deleteEntry, ownEntry, resolveReview, updateEntry, visibleTo,
 } from '../services/expenses.js';
 import { buildPersonalData } from '../services/exporter.js';
 import { contribute, createGoal, deleteGoal, listGoals, updateGoal } from '../services/goals.js';
 import {
-  createHousehold, getHousehold, joinHousehold, leaveHousehold, memberName, owedAtHome, removeMember, renameHousehold, renewCode, repayAtHome,
+  createHousehold, getHousehold, joinHousehold, leaveHousehold, memberName, removeMember, renameHousehold, renewCode,
 } from '../services/household.js';
 import { commitImport, previewCsv, previewTransactions } from '../services/importer.js';
 import { divideEntry, joinParts, suggestParts } from '../services/parts.js';
@@ -37,6 +37,7 @@ import {
   answerSuggestion, createRecurring, deleteRecurring, listRecurring, monthlyCost, ownRecurring,
   skipRecurring, suggestRecurring, toPay, updateRecurring,
 } from '../services/recurring.js';
+import { confirmPayment, denyPayment, openQuestions, owedAtHome, repayAtHome, settleWith } from '../services/repayments.js';
 import { applyRuleToPast, deleteRule, learnRule, listRules } from '../services/rules.js';
 import { SLIP_TYPES, processSlip } from '../services/slips.js';
 import { signedUrl } from '../services/storage.js';
@@ -429,16 +430,20 @@ router.post('/goals/:id/entries', route(async req => {
   return { ...await oneGoal(req, id), justCompleted };
 }));
 
-router.get('/debts', route(async req => ({
-  people: (await openDebts(req.user)).map(p => ({
-    person: p.person, amount: p.amount, claims: p.claims,
-    entries: p.entries.map(({ id, amount, note, receiptId, isClaim, day }) => ({ id, amount, note, receiptId, isClaim, date: day })),
-  })),
-  atHome: (await owedAtHome(req.user)).map(({ userId, person, amount, entries }) => ({
-    userId, person, amount, entries: entries.map(({ day, ...e }) => ({ ...e, date: day })),
-  })),
-  names: await knownPeople(req.user),
-})));
+router.get('/debts', route(async req => {
+  const [people, atHome, questions, names] = await Promise.all([openDebts(req.user), owedAtHome(req.user), openQuestions(req.user), knownPeople(req.user)]);
+  return {
+    people: people.map(p => ({
+      person: p.person, amount: p.amount, claims: p.claims,
+      entries: p.entries.map(({ id, amount, note, receiptId, isClaim, day }) => ({ id, amount, note, receiptId, isClaim, date: day })),
+      asked: questions.filter(q => p.amount > 0 && q.from === p.housemate).map(({ id, amount, day }) => ({ id, amount, date: day })),
+    })),
+    atHome: atHome.map(({ userId, person, amount, waiting, entries }) => ({
+      userId, person, amount, waiting, entries: entries.map(({ day, ...e }) => ({ ...e, date: day })),
+    })),
+    names,
+  };
+}));
 router.post('/debts', route(async (req, res) => {
   const { person, amount, note, moved } = req.body || {};
   res.status(201);
@@ -446,14 +451,21 @@ router.post('/debts', route(async (req, res) => {
   return { id: debt.id, person: debt.person, amount: debt.amount, note: debt.note };
 }));
 router.post('/debts/settle', route(async req => {
-  const { transfer, undo, ...result } = await settleDebt(req.user, req.body?.person, req.body?.amount);
+  const { transfer, undo, housemate, theyPaid, ...result } = await settleWith(req.user, req.body?.person, req.body?.amount);
   return { ...result, ...(transfer && { transfer: transferJson(transfer) }) };
 }));
 router.post('/debts/repaid', route(async req => {
   const repaid = await repayAtHome(req.user, String(req.body?.userId || ''), req.body?.amount);
   if (!repaid) throw new UserError('There is nothing open with them any more.', { status: 404 });
-  const { person, paid, over, isNew, transfer } = repaid;
-  return { person, paid, over, isNew, ...(transfer && { transfer: transferJson(transfer) }) };
+  const { state, person, paid, over, transfer } = repaid;
+  return { state, person, paid, over, ...(transfer && { transfer: transferJson(transfer) }) };
+}));
+// "They say they paid you back. Did you get it?"
+router.post('/debts/answer', route(async req => {
+  const question = String(req.body?.question);
+  const answer = question.startsWith('repaid:') && await (req.body.isRight === true ? confirmPayment : denyPayment)(req.user, question);
+  if (!answer) throw new UserError('That was answered already, or taken back.', { status: 404 });
+  return { settled: answer.settled || 0, left: answer.left ?? null };
 }));
 router.delete('/debts/:id', route(async req => { await deleteDebt(req.user, req.params.id); }));
 
