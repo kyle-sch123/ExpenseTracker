@@ -1,6 +1,7 @@
 // What a command needs to answer one message: who is asking, what day it is for
 // them, and how to reply.
 
+import { nanoid } from 'nanoid';
 import prisma from '../db.js';
 import { ownAccounts } from '../services/accounts.js';
 import { customCategories } from '../services/categories.js';
@@ -12,6 +13,13 @@ import { hasChanged } from '../utils/turns.js';
 import { cut } from '../utils/text.js';
 
 const MAX_BODY = 1024; // for messages with buttons
+const [MAX_ID, MAX_ROW_ID] = [256, 200]; // characters behind a button, and behind a row of a menu
+
+/** What is too long to go behind a button waits in the note about the question, and the button points to it. */
+export function fitting(buttons) {
+  const most = buttons?.length > 3 ? MAX_ROW_ID : MAX_ID;
+  return buttons?.map(b => (b.id.length > most ? { ...b, id: `kept:${nanoid(8)}`, kept: b.id } : b));
+}
 
 /**
  * @param {Object} user
@@ -80,6 +88,7 @@ export async function createContext(user, message = {}) {
   ctx.list = (text, label, rows) => deliver(text, 4000, full => sendList(user.phone, full, label, rows));
   ctx.link = (text, label, url) => deliver(text, MAX_BODY, full => sendLink(user.phone, full, label, url));
   const offer = (text, buttons) => (buttons?.length > 3 ? ctx.list(text, 'Choose', buttons) : ctx.reply(text, buttons)); // no more than three buttons go in a message
+  const answers = (buttons, typed = []) => ({ buttons: [...buttons, ...typed] });
   ctx.document = file => { ctx.replied = true; return sendDocument(user.phone, file); };
   ctx.typing = () => showTyping(ctx.messageId);
 
@@ -110,22 +119,25 @@ export async function createContext(user, message = {}) {
   /**
    * Say why nothing was saved, or what to choose from first. "It was 50" is about this message then, and not about
    * whatever went well before it. What is on a button can be typed too, see answers.js. More than three choices go in a menu.
+   * @param {{ typed?: Object[] }} [options] - typed: what they can also answer, without a button for it
    */
-  ctx.refuse = async (text, buttons) => {
+  ctx.refuse = async (text, choices, { typed } = {}) => {
     ctx.last = null;
-    await Promise.all([(ctx.said || buttons) && ctx.done('failed', buttons && { buttons }).catch(() => {}), offer(text, buttons)]);
+    const buttons = fitting(choices);
+    await Promise.all([(ctx.said || buttons || typed) && ctx.done('failed', (buttons || typed) && answers(buttons || [], typed)).catch(() => {}), offer(text, buttons)]);
   };
 
   /**
    * Ask before something is done. "Yes", "no" and what is on a button can be typed too, see answers.js.
    * After "no", another "undo" is about what was done before the question: `last`.
-   * @param {{ typed?: Object[], replyTo?: string|null }} [options] - typed: what they can also answer, without a button for it.
+   * @param {{ typed?: Object[], replyTo?: string|null }} [options] - typed: as above.
    *   replyTo: the message that their answer is about
    */
-  ctx.ask = async (text, buttons, { typed = [], replyTo } = {}) => {
+  ctx.ask = async (text, choices, { typed, replyTo } = {}) => {
     const last = ctx.last?.kind === 'asked' ? ctx.last.last : ctx.last;
     ctx.last = null;
-    const [id] = await Promise.all([offer(text, buttons), ctx.done('asked', { buttons: [...buttons, ...typed], ...(last && { last }), ...(replyTo && { replyTo }) })]);
+    const buttons = fitting(choices);
+    const [id] = await Promise.all([offer(text, buttons), ctx.done('asked', { ...answers(buttons, typed), ...(last && { last }), ...(replyTo && { replyTo }) })]);
     return id;
   };
 

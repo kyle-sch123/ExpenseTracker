@@ -3,6 +3,7 @@
 
 import { inOneWord } from '../config/merchants.js';
 import { introduced } from './aboutMe.js';
+import { inEnglish } from './afrikaans.js';
 import { spreadOut } from './headings.js';
 import { plainNumbers } from './plainNumbers.js';
 import { withPeople } from './withPeople.js';
@@ -175,7 +176,7 @@ function inShort(typed) {
  */
 export function inPlainWords(typed) {
   if (typed.length > MAX_LENGTH) return typed;
-  const text = plainNumbers(spreadOut(typed.split('\n').map(inOneWord).join('\n')));
+  const text = plainNumbers(spreadOut(inEnglish(typed).split('\n').map(inOneWord).join('\n')));
   const facts = introduced(text);
   if (facts) return facts;
   if (ONLY_HELLO.test(text)) return 'hi';

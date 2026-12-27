@@ -7,7 +7,7 @@ import { heard, startApp } from './helpers/app.js';
 import { stored } from './helpers/stored.js';
 
 const app = await startApp();
-const { todayIn } = await import('../src/utils/dates.js');
+const { addDays, todayIn } = await import('../src/utils/dates.js');
 
 let user;
 const newUser = async () => { await app.reset(); user = await app.user({ name: 'Thabo Nkosi' }); };
@@ -37,6 +37,7 @@ test('what somebody has, owes, earns or wants is no purchase', async () => {
     ['my savings are 50000', 'account Savings 50000'],
     ['my savings are R50 000.50', 'account Savings 50000.5'],
     ['my emergency fund is 30000', 'account Emergency fund 30000'],
+    ['my holiday fund is 3000', 'account Holiday fund savings 3000'],
     ['my credit card is 5000', 'account Credit card -5000'],
     ['i have a loan of 200000', 'account Loan -200000'],
     ['i have a car loan of 200000 left to pay', 'account Car loan -200000'],
@@ -46,9 +47,15 @@ test('what somebody has, owes, earns or wants is no purchase', async () => {
     ['my spending limit is 5000 a month', 'budget total 5000'],
     ['my limit on eating out is 1500', 'budget dining 1500'],
     ['my max for petrol is 1500', 'budget gas 1500'],
+    ['my target is 3000 for petrol', 'budget gas 3000'],
+    ['limit eating out 800', 'budget dining 800'],
+    ['limit 800 for eating out', 'budget dining 800'],
     // a goal
     ['my goal for holiday is 10000', 'goal Holiday 10000'],
     ['my goal is 10000 for a holiday', 'goal Holiday 10000'],
+    ['im saving for a car, 50000', 'goal Car 50000'],
+    ['my holiday goal is 10000', 'goal Holiday 10000'],
+    ['my wedding savings goal is 50000', 'goal Wedding 50000'],
     // what they earn
     ['my net salary is 20000', 'earns 20000'],
     ['my net pay is 20000', 'earns 20000'],
@@ -85,13 +92,21 @@ test('a loan that is told: still owed, every month, or paid', async () => {
   // From then on, about that much is what is left of it now, and a small sum is a payment or not.
   await talk(['my car loan is 195000', 'R 195,000.00 owed', 'R 5,000.00 less'], ['my car loan is 3500', 'Is *R 3,500* what you still owe'], ['paid it', '*R 3,500.00* to Car loan', 'R 191,500.00 owed']);
 
-  for (const [answer, expected] of [['still owe it', 'account Car loan -200000'], ['every month', 'bill Car Loan 200000 monthly'], ['[✅ I paid it]', 'Car Loan 200000 transport']]) {
+  for (const [answer, expected] of [
+    ['still owe it', 'account Car loan -200000'], ['[✅ I paid it]', 'Car Loan 200000 transport'], ['4500 a month', 'bill Car Loan 4500 monthly'], ['i pay R4 500 every month', 'bill Car Loan 4500 monthly'],
+  ]) {
     await newUser();
     await talk(['my car loan is 200000', ASKS], [answer]);
     assert.deepEqual(await all(), [expected], answer);
   }
+  // Nobody pays that much each month, and of a smaller sum it can be.
   await newUser();
-  await talk(['my car loan is $5000', 'Is *$5,000* what you still owe']);
+  const [{ buttons }] = await app.say(user, 'capitec loan 200000');
+  assert.deepEqual(buttons.map(b => b.title), ['📄 I still owe it', '✅ I paid it']);
+  await talk(['my car loan is 200000', ASKS], ['every month', 'How much is *Car Loan*'], ['4500', '*Car Loan*: R 4,500.00 monthly']);
+  await newUser();
+  await talk(['my car loan is $5000', 'Is *$5,000* what you still owe'], ['[🔁 Every month]', '*Car Loan*: $5,000.00 monthly']);
+  await each([['i have a loan of 50000 at capitec', 'account Capitec loan -50000'], ['capitec loan 500', 'Capitec Loan 500 fees']]);
 });
 
 test('what costs the same every month is asked about: paid, or a bill', async () => {
@@ -105,6 +120,41 @@ test('what costs the same every month is asked about: paid, or a bill', async ()
   assert.deepEqual(await all(), ['bill Medical Aid 2300 monthly']);
   await newUser();
   await talk(['my pension is 5000', 'Did you get the *R 5,000* now, or does it come every month?'], ['[🔁 Every month]', '*Pension*: R 5,000.00 monthly']);
+});
+
+test('the question whether it was paid can be answered with when, how, or not yet', async () => {
+  const yesterday = addDays(today, -1);
+  for (const [answer, ...expected] of [
+    ['i paid it yesterday', `DStv 899 subscriptions ${yesterday}`], ['paid by card', 'DStv 899 subscriptions Card'], ['i paid it yesterday with my credit card', `DStv 899 subscriptions ${yesterday} Credit card`],
+    ["it's a debit order", 'bill DStv 899 monthly'], ['a subscription', 'bill DStv 899 monthly'], ['on the 1st', 'bill DStv 899 monthly'],
+    ['not yet'], ["i haven't paid it yet"],
+  ]) {
+    await newUser();
+    await talk(['dstv is 899', 'Did you pay this, or does it come back every month?'], [answer, '']);
+    assert.deepEqual(await all(), expected, answer);
+  }
+  await newUser();
+  await talk(['dstv is 899 and gym fees are 450', 'Did you pay these'], ['they are debit orders', '*DStv*: R 899.00 monthly', '*Gym Fees*: R 450.00 monthly']);
+});
+
+test('the question whether it was paid can be answered in many words', async () => {
+  const paid = 'DStv 899 subscriptions';
+  for (const [answer, ...expected] of [
+    ['yes paid', paid], ['i paid it', paid], ['ja i just paid it now', paid], ['it comes back every month', 'bill DStv 899 monthly'], ['yes monthly', 'bill DStv 899 monthly'],
+    ['both', paid, 'bill DStv 899 monthly'], ['it is monthly please', 'bill DStv 899 monthly'],
+  ]) {
+    await newUser();
+    await talk(['dstv is 899', 'Did you pay this, or does it come back every month?'], [answer]);
+    assert.deepEqual(await all(), expected, answer);
+  }
+  await newUser();
+  await talk(
+    ['dstv is 899', 'Did you pay this'], ['yes', 'Which one? Tap a button, or type *i paid it* or *every month*.'], ['yes please', 'Which one?'],
+    ['every month on the 1st', /\*DStv\*: R 899\.00 monthly\nNext due: [^\n]*\b1 [A-Z]/],
+    // The same next to something that was saved: "undo" still takes that back.
+    ['my gym is 450, coffee 45', '*Coffee*: *R 45.00*', 'Did you pay this'], ['yes', 'Which one?'], ['undo', 'left it as it is'], ['undo', 'Removed: 🍽️ *Coffee*'],
+  );
+  assert.deepEqual(await all(), ['bill DStv 899 monthly']);
 });
 
 test('somebody who introduces themselves', async () => {
@@ -136,6 +186,46 @@ test('somebody who introduces themselves', async () => {
   ]);
 });
 
+test('what was bought is a purchase, whatever they tell next to it', async () => {
+  await each([
+    ['my salary is 22000 and today i bought petrol 800', 'Petrol 800 gas', 'earns 22000'],
+    ['my salary is 22000, i paid rent 8500 and bought groceries 1200', 'Rent 8500 home', 'Groceries 1200 groceries', 'earns 22000'],
+    ['my salary is 22000. bought petrol 800 and groceries 1200 today', 'Petrol 800 gas', 'Groceries 1200 groceries', 'earns 22000'],
+    ['my salary is 22000 paid rent 8500 today', 'Rent 8500 home', 'earns 22000'],
+    ['i earn 15000 a month and paid doctor 650', 'Doctor 650 health', 'earns 15000'],
+    ['i earn 22000. spent 800 on petrol and 1200 at pnp', 'Petrol 800 gas', 'Pick n Pay 1200 groceries', 'earns 22000'],
+    ['my rent is 8500 paid gym 450', 'Gym 450 health'],
+    ['my medical aid is 2000 and my doctor was 450 today', 'Doctor 450 health'],
+    ['insurance is 1250, petrol 900, pnp 600', 'Petrol 900 gas', 'Pick n Pay 600 groceries'],
+    // said once for all of them
+    ['paid: rent 8500, dstv is 899, wifi 699', 'Rent 8500 home', 'DStv 899 subscriptions', 'Wifi 699 airtime'],
+    ['rent is 8500 and electricity 900 paid today', 'Rent 8500 home', 'Electricity 900 utilities'],
+    ['rent is 8500, lights 400, all paid', 'Rent 8500 home', 'Lights 400 utilities'],
+    // the price of one thing, and not of a month
+    ['water is 15, chips 12', 'Water 15 utilities', 'Chips 12 dining'],
+    ['car maintenance is 1200', 'Car Maintenance 1200 home'],
+    ['the taxi is 18 now', 'Taxi 18 transport'],
+    ['the rent was 8500 this month', 'Rent 8500 home'],
+  ]);
+});
+
+test('what others earn is no money of theirs', async () => {
+  await each([
+    ['my husband earns 30000 and i earn 12000', 'earns 12000'], ["my mother's pension is 2100"], ["my son's bursary is 5000 a month and i earn 12000", 'earns 12000'], ['that makes 450 at spar', 'Spar 450 groceries'],
+  ]);
+  await talk(["my mother's pension is 2100", 'no money of yours', 'got 5000 from my mother']);
+});
+
+test('told in Afrikaans', async () => {
+  await each([
+    ['ek verdien 22000 per maand', 'earns 22000'], ['my salaris is 28000', 'earns 28000'],
+    ['petrol R800 en my huur is R7500', 'Petrol 800 gas'],
+    ['ons betaal 8500 vir huur elke maand', 'bill Rent 8500 monthly'],
+    ['huur 6500', 'Huur 6500 home'],
+  ]);
+  await talk(['my huur is 6500', 'Did you pay this, or does it come back every month?', 'Rent 6500'], ['every month', '*Rent*: R 6,500.00 monthly']);
+});
+
 test('the example in the welcome does what it says', async () => {
   const { welcomeText } = await import('../src/bot/messages.js');
   const [, example] = welcomeText(user).match(/\*left\* shows[^*]*\*([^*]+)\*/);
@@ -143,9 +233,9 @@ test('the example in the welcome does what it says', async () => {
 });
 
 test('what is not clear among other things is not saved, and the answer says so', async () => {
-  await talk(['my wife earns 20000 and i earn 25000', "I didn't get *my wife earns 20000*. Please send that by itself.", 'Monthly income set to *R 25,000*']);
-  await talk(['sam owes me 200, my net worth is 500000, coffee 45', 'Sam owes you *R 200.00*', "I didn't get *my net worth is 500000*", '*Coffee*: *R 45.00*']);
-  assert.deepEqual(await all(), ['Coffee 45 dining', 'Sam 200 open', 'earns 25000']);
+  await talk(['sam owes me 200, my net worth is 500000, coffee 45', 'Sam owes you *R 200.00*', 'Good to know. Nothing was bought', '*Coffee*: *R 45.00*']);
+  await talk(['kim owes me 200, my shoe size went to 7, coffee 45', 'Kim owes you *R 200.00*', "I didn't get *my shoe size went to 7*. Please send that by itself.", '*Coffee*: *R 45.00*']);
+  assert.deepEqual(await all(), ['Coffee 45 dining', 'Coffee 45 dining', 'Sam 200 open', 'Kim 200 open']);
   // In plain words it can be clear after all.
   await newUser();
   await talk(['drew R500 cash, bank charged 12', '*Bank Charges*: *R 12.00*'], ['sam owes me 200, we went to the movies and it cost 320', 'Sam owes you *R 200.00*', '*Movies*: *R 320.00*']);
@@ -162,20 +252,76 @@ test('each bill of an introduction on its own day, or all of them on one', async
     ['my rent is 8500 on the 1st and my gym is 450 on the 5th', /\*Rent\*: R 8,500\.00 monthly\nNext due: [^\n]*\b1 [A-Z]/, /\*Gym\*: R 450\.00 monthly\nNext due: [^\n]*\b5 [A-Z]/],
   );
   await newUser();
-  await talk(['rent 8500 and gym 450 every month on the 1st', /\*Rent\*: [^\n]*\nNext due: [^\n]*\b1 [A-Z]/, /\*Gym\*: [^\n]*\nNext due: [^\n]*\b1 [A-Z]/]);
+  // The same day is said once.
+  await talk(['rent 8500 and gym 450 every month on the 1st', /^🔁 \*Rent\*: R 8,500\.00 monthly\n🔁 \*Gym\*: R 450\.00 monthly\nNext due: [^\n]*\b1 [A-Z][^\n]*$/]);
 });
 
 test('what somebody usually spends on several things is worth a limit for each', async () => {
-  const ASKS = ['Nothing was bought, so I saved nothing', '• Groceries: *R 3,000*\n• Fuel: *R 1,500*'];
+  const ASKS = ['Nothing was bought, so I saved nothing', '🎯 Groceries: *R 3,000*\n🎯 Fuel: *R 1,500*'];
   for (const message of ['i spend 3000 on groceries and 1500 on petrol every month', 'i spend 3000 a month on groceries and 1500 on petrol', 'every month i spend 3000 on groceries and 1500 on petrol']) {
     await newUser();
     await talk([message, ...ASKS], ['[🎯 Yes, set them]', '2 budgets set']);
     assert.deepEqual(await all(), ['budget groceries 3000', 'budget gas 1500'], message);
   }
-  // One question at a time, and what is left can be sent as it stands.
+});
+
+test('a list of somebody who tells what they earn: every month, or just paid', async () => {
+  const LIST = 'i earn 25000, rent 8500, food 4000, petrol 1500, eating out 900, takeaways 300';
+  const ASKS = ['Do you pay these every month, or did you pay them just now?', '🔁 Rent: *R 8,500*\n🎯 Groceries: *R 4,000*\n🎯 Fuel: *R 1,500*\n🎯 Eating out: *R 1,200*'];
+  const LIMITS = ['budget groceries 4000', 'budget gas 1500', 'budget dining 1200'];
+  await talk([LIST, 'Monthly income set to *R 25,000*', ...ASKS], ['[🔁 Every month]', '*Rent*: R 8,500.00 monthly', '3 budgets set']);
+  assert.deepEqual(await all(), ['bill Rent 8500 monthly', ...LIMITS, 'earns 25000']);
   await newUser();
-  await talk(['i earn 25000, rent 8500, groceries 4000, petrol 1500', '• Rent 8500', 'please send *limits: groceries 4000; petrol 1500* again'], ['limits: groceries 4000; petrol 1500', '• Groceries: *R 4,000*'], ['no', 'OK']);
+  await talk([LIST, ...ASKS], ['every month on the 1st', '*Rent*: R 8,500.00 monthly', /Next due: [^\n]*\b1 [A-Z]/, '3 budgets set']);
+  assert.deepEqual(await all(), ['bill Rent 8500 monthly', ...LIMITS, 'earns 25000']);
+  await newUser();
+  await talk([LIST, ...ASKS], ['i paid them', '5 saved: R 15,200.00'], ['undo', 'Removed 5 entries']);
   assert.deepEqual(await all(), ['earns 25000']);
+  // A name that says nothing goes with the others, and alone it was bought.
+  await newUser();
+  await talk(['my salary is 22000, rent 8500, gogo 1500, taxi 1200', '🔁 Rent: *R 8,500*\n🔁 Gogo: *R 1,500*\n🎯 Transport: *R 1,200*']);
+  await each([['my salary is 22000, coffee 45', 'Coffee 45 dining', 'earns 22000'], ['every month i pay rent 8500, gym 450 and groceries 4000', 'bill Rent 8500 monthly', 'bill Gym 450 monthly']]);
+});
+
+test('what does not fit behind a button waits until it is tapped', async () => {
+  const names = ['rent 8500', 'car payment 4800', 'medical aid 2100', 'school fees 3200', 'gym 450', 'netflix 199', 'dstv 899', 'wifi 699', 'airtime 300', 'domestic 1600', 'insurance 950', 'bond 12000'];
+  const LIST = `my salary is 60000. my ${names.join(', ')}, groceries 5000, petrol 1800`;
+  await talk([LIST, 'Do you pay these every month'], ['yes', 'Which one?'], ['[🔁 Every month]', '*Rent*: R 8,500.00 monthly', '*Bond*: R 12,000.00 monthly', '2 budgets set'], ['undo', 'Rent is no longer tracked', 'Bond is no longer tracked', 'as they were before']);
+  assert.deepEqual(await all(), ['earns 60000']);
+  await talk([LIST, 'Do you pay these every month'], ['i paid them', '14 saved: R 42,497.00']);
+  assert.equal((await all()).length, 15);
+  // Once it was answered, the button in the older message is about nothing.
+  await newUser();
+  const [{ buttons: [monthly, paid] }] = await app.say(user, LIST);
+  assert.ok([monthly, paid].every(b => b.id.length <= 256), 'what WhatsApp takes');
+  await app.say(user, 'coffee 45');
+  assert.match((await app.tap(user, monthly.id))[0].text, /no longer open/);
+  assert.match((await app.say(user, 'undo'))[0].text, /Removed: 🍽️ \*Coffee\*/);
+  assert.deepEqual(await all(), ['earns 60000']);
+});
+
+test('what somebody usually spends, or what others need, is no purchase', async () => {
+  await talk(['i usually spend 900 on groceries', '*R 900 a month* your limit for *Groceries*'], ['yes', 'Budget set'], ['i usually spend 300 on airtime', 'Did you pay this, or does it come back every month?'], ['every month', '*Airtime*: R 300.00 monthly']);
+  assert.deepEqual(await all(), ['bill Airtime 300 monthly', 'budget groceries 900']);
+  for (const message of ['my mom needs 500', 'groceries 1200 and my daughter needs 300 for school', 'pnp 450, my change is 50']) {
+    await newUser();
+    await talk([message, 'I saved nothing']); // also when the AI can't be reached
+    assert.deepEqual(await all(), [], message);
+  }
+});
+
+test('what they want to save for is asked, and a word is an answer', async () => {
+  await talk(['my goal is 10000', 'What are you saving the *R 10,000* for?'], ['holiday', '*Holiday*']);
+  assert.deepEqual(await all(), ['goal Holiday 10000']);
+});
+
+test('what their expenses are: of a month when they are that large, and else what was bought', async () => {
+  const LIST = 'my expenses are rent 8500, food 3500, petrol 1500';
+  await talk([LIST, 'Do you pay these every month, or did you pay them just now?'], ['every month', '*Rent*: R 8,500.00 monthly', '2 budgets set']);
+  assert.deepEqual(await all(), ['bill Rent 8500 monthly', 'budget groceries 3500', 'budget gas 1500']);
+  await newUser();
+  await talk([LIST, 'Do you pay these every month'], ['i paid them yesterday', '3 saved: R 13,500.00', '(Yesterday)']);
+  await each([['my expenses are coffee 45 and lunch 120', 'Coffee 45 dining', 'Lunch 120 dining'], ['my monthly expenses are rent 8500, food 3500 and petrol 1500', 'bill Rent 8500 monthly', 'budget groceries 3500', 'budget gas 1500']]);
 });
 
 test('money that is put away every month', async () => {

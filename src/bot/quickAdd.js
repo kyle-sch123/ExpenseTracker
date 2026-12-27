@@ -149,13 +149,19 @@ const NOT_SPENDING = [
 const COSTS_OF = '(?:moving|bank|legal|school|medical|funeral|burial|labour|travel|delivery|shipping|transport|transfer|running|admin|court|vet|installation|repair)';
 // Could be spending, could be something else: a second opinion first.
 const WORKED_OUT = new RegExp(`\\d\\s+(?:less|minus)\\s+r?\\s?\\d[\\d.,]*(?:\\s?%|\\s+${DISCOUNT}\\b)|\\btip\\s+(?:(?:of|was|is)\\s+)?\\d[\\d.,]*\\s?%|\\d\\s?%\\s*tip\\b`, 'gi'); // readMoney() works these out
+// Something they tell, or a price of nothing they bought. Even without a second opinion it is asked, and not saved.
+const NOT_BOUGHT = [
+  // "My car loan is 200000", among other things: facts.js reads these when they stand alone.
+  /\b(?:loan|bond|mortgage|overdraft|debts?|net\s?worth|worth|goal|target|limit|savings|claim|take[ -]?home)\s+(?:(?:for|on)\s+(?:\S+\s+){1,3})?(?:is|are)\s/i,
+  /^(?:(?:my|our|the)\s+)?limits?[\s:]|\bmax(?:imum)?\s+(?:\S*\d\S*\s+)?(?:for|on)\s/i,
+  // "My wife makes 20000", and not "that makes 450 at Spar"
+  /(?<!\b(?:it|that|this|which|total|altogether)|\d)\s(?:earns|makes|(?:takes|brings)\s+home)\s+\S*\d|['’]s?\s+(?:salary|income|pay|wages?|pension|grant|bursary|stipend|commission|bonus)\s+is\s/i,
+  /\b(?:needs|wants)\s+(?:\S+\s+){0,2}\S*\d|\b(?:usually|normally|generally|typically)\s+(?:spend|pay)\b|\b(?:my|the)\s+change\s+(?:is|was)\s/i,
+];
 const UNSURE_CUES = [
   /\b(?:withdrew|withdrawal|withdraw|drew|took out|atm)\b(?!\s+(?:fees?|charges?)\b)/i, // moving money is not spending it
   /\b(?:job|quote|quotation)\b/i, // money in or money out?
   /\b(?:less|minus|twice(?! an? (?:week|month|year)))\b|\bis always\b/i,
-  // "My car loan is 200000", among other things: facts.js reads these when they stand alone.
-  /\b(?:loan|bond|mortgage|overdraft|debts?|net\s?worth|worth|goal|target|limit|savings|claim|take[ -]?home)\s+(?:is|are)\s/i,
-  /\s(?:earns|makes|(?:takes|brings)\s+home)\s+\S*\d|['’]s?\s+(?:salary|income|pay|wages?)\s+is\s/i,
   new RegExp(`(?<!\\b${COSTS_OF}\\s+)\\bcosts\\b`, 'i'),
   // "Half of 900", "double what it was". "Half chicken 90" and "double burger 120" are just names.
   /\b(?:double|half)(?![- ]yearly)(?=\s*(?:$|[,.;]|r?\s?\d)|\s+(?:of|the|that|this|what|it|is|was|my|for|from|to|by|with|on)\b)/i,
@@ -172,7 +178,7 @@ const FILLER = new Set([
   'add', 'log', 'record', 'please', 'pls', 'also', 'then', 'me', 'received', 'receive', 'income', 'earned', 'been',
   'betaal', 'vir', 'gekoop', 'het', 'ek', 'die', "'n", 'refund', 'refunded', 'repaid', 'reimbursed', 'wait', 'gave', 'sent', 'put', 'back',
   'yoh', 'eish', 'haibo', 'sho', 'ngithenge', 'ngikhokhe', 'took', 'transferred', 'into', 'onto', 'towards', 'actually', 'really', 'already',
-  'has', 'finally', 'accidentally', 'made', 'again', 'ugh', 'argh', 'thanks', 'thx', 'dankie',
+  'has', 'are', 'finally', 'accidentally', 'made', 'makes', 'again', 'ugh', 'argh', 'thanks', 'thx', 'dankie',
 ]);
 
 const MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
@@ -1151,8 +1157,9 @@ function parseSegment(input, context) {
   // "Tell me about the 7 dwarfs" has a number too. Worth a second opinion.
   const words = description.split(' ').length;
   const vague = words > 6 || (!money.marked && !entry.category && !entry.recurring && words > 4);
-  if (!merchant && !entry.recurring && isSentence(description)) entry.isOdd = true;
-  if (money.unsure || someone || vague || entry.isOdd || year?.isOdd || wordsLeft > 12 || UNSURE_CUES.some(cue => cue.test(said.replace(WORKED_OUT, ' ')))) entry.unsure = true;
+  const isTold = NOT_BOUGHT.some(cue => cue.test(said));
+  if (!entry.recurring && (isTold || (!merchant && isSentence(description)))) entry.isOdd = true;
+  if (money.unsure || someone || vague || isTold || entry.isOdd || year?.isOdd || wordsLeft > 12 || UNSURE_CUES.some(cue => cue.test(said.replace(WORKED_OUT, ' ')))) entry.unsure = true;
   return entry;
 }
 
@@ -1184,7 +1191,7 @@ const HOW = new RegExp(`^(?:(?:i|we|i've|ive)\\s+)?(?:(?:just|also|then|quickly|
   'went\\s+(?:to|for|out\\s+for)|popped\\s+(?:into|in\\s+(?:at|to)|out\\s+for|by)|stopped\\s+(?:at|by|for)|loaded(?=\\s+(?:some\\s+)?(?:electricity|airtime|data|prepaid))',
 ].join('|')})(?:\\s+|$)`, 'i');
 // "Bread on the way home", "domestic for this week", "tickets for everyone"
-const TAIL = /\s+(?:on\s+(?:the|my)\s+way\s+(?:home|back|to\s+work)|(?:for\s+)?this\s+week|for\s+(?:today|every(?:one|body)|all\s+of\s+us|us|me|myself))$/i;
+const TAIL = /\s+(?:on\s+(?:the|my)\s+way\s+(?:home|back|to\s+work)|(?:for\s+)?this\s+(?:week|month|year)|(?:right\s+|for\s+)?now|for\s+(?:today|every(?:one|body)|all\s+of\s+us|us|me|myself))$/i;
 // "The other day", "a few days ago": not today, and which day is still to be said.
 const SOME_DAY = /(?<=^|[\s,])(?:the\s+other\s+(?:day|night|week)|(?:(?:a\s+)?few|some|several|(?:a\s+)?couple\s+of)\s+(?:days|weeks)\s+(?:ago|back)|a\s+while\s+(?:ago|back)|some\s?time\s+(?:ago|back)|recently|earlier\s+(?:on\s+)?(?:this|in\s+the)\s+week)(?=$|[\s,])/i;
 
@@ -1253,7 +1260,8 @@ function splitSegments(typed, { today, custom }) {
     return money && /\p{L}{2,}/u.test(money.rest) && !paymentMethod(money.rest) && !ONLY_COUNTS.test(p); // "zoo 2 adults and 3 kids 320"
   });
   // "petrol 500 and coffee 35 at engen": one shop at the end is where all of it was bought.
-  const shop = complete ? parts.at(-1).match(SHOP_AT_END) : null;
+  // Not "salary 25000, spent 300 at Woolies".
+  const shop = complete && !/^(?:(?:i|we)\s+)?(?:spent|bought|paid|got)\s/i.test(parts.at(-1)) && !parts.some(p => INCOME_CUES.test(p)) ? parts.at(-1).match(SHOP_AT_END) : null;
   if (shop && findMerchant(shop[0]) && parts.slice(0, -1).every(p => !/\s(?:at|from|@)\s/i.test(p) && !findMerchant(p))) return parts.map((p, i) => (i < parts.length - 1 ? `${p}${shop[0]}` : p));
   if (complete) return parts;
 
@@ -1400,7 +1408,7 @@ function payDeposit(entries) {
   Object.assign(deposit, { merchant: `${plan.merchant} deposit`, category: plan.category });
 }
 
-const TOTAL_LINE = /^(?:total|totaal|sub ?total|sum|altogether|all together|in total)\s*[:=-]?\s*(.+)$/i;
+const TOTAL_LINE = /^(?:(?:(?:my|our|the)\s+)?(?:total|totaal|sub ?total|sum|altogether|all together|in total)\s*(?:[:=-]|(?:is|was)\s)?|(?:so\s+)?(?:it|that|this|which)\s+(?:makes|comes\s+to|adds\s+up\s+to))\s*(.+)$/i;
 // "coffee 45 and muffin 30, 75 in total"
 const TOTAL_BEHIND = /^(?:so\s+|that'?s\s+|is\s+)?(\S+)\s+(?:in\s+total|total|altogether|all\s+together)$/i;
 // "bread 20, milk 35, total 55 at spar": the shop is where the list was bought, and no part of the total.

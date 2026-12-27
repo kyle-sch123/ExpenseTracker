@@ -92,6 +92,10 @@ test('goals, budgets, bills, income and debts can be a list too', async () => {
     ['trip\noffice to sandton 45km', 'trip 45 sandton'],
     ['refund\nshoes 900', 'Shoes -900 shopping'],
     ['split\ndinner 640', 'Dinner 640 dining'],
+    ['limits: groceries 3000, petrol 1500', 'budget groceries 3000', 'budget gas 1500'],
+    // What differs from month to month is a limit, and what is always the same a bill. Two of one category share a limit.
+    ['monthly: rent 8500, groceries 4000', 'bill Rent 8500 monthly', 'budget groceries 4000'],
+    ['monthly: tithe 2500, uber 800, taxi R300, engen 1500, food 2k, checkers 1500', 'bill Tithe 2500 monthly', 'budget transport 1100', 'budget gas 1500', 'budget groceries 3500'],
   ]);
 });
 
@@ -107,18 +111,59 @@ test('a budget, a goal or a bill among purchases, in any order', async () => {
     ['budget groceries 3000, petrol 1500', 'budget groceries 3000', 'budget gas 1500'],
     ['budget groceries 3000 and eating out 500', 'budget groceries 3000', 'budget dining 500'],
     ['budget water and lights 1200', 'budget utilities 1200'],
+    ['budget groceries 3000, eating out 80', 'budget groceries 3000', 'budget dining 80'],
     ['budget groceries 3000 and water and lights 1200 and petrol 1500', 'budget groceries 3000', 'budget utilities 1200', 'budget gas 1500'],
     // And this was paid.
+    ['budget groceries 3000, kfc 120', 'KFC 120 dining', 'budget groceries 3000'],
+    ['shoes 900 and my shoe budget is 1500', 'Shoes 900 shopping', 'budget shopping 1500'],
+    ['woolies 650 & my savings goal is 20000 for a deposit', 'Woolworths 650 groceries', 'goal Deposit 20000'],
+    ['my limit for petrol is 1500, coffee 45', 'Coffee 45 dining', 'budget gas 1500'],
+    ['my limits are groceries 3000 and petrol 1500, coffee 45', 'Coffee 45 dining', 'budget groceries 3000', 'budget gas 1500'],
+    ['i want to limit eating out to 800, coffee 45', 'Coffee 45 dining', 'budget dining 800'],
+    ['coffee 45, i want to spend less than 800 on eating out', 'Coffee 45 dining', 'budget dining 800'],
+    ['i want to spend 3000 on groceries and 1500 on petrol', 'budget groceries 3000', 'budget gas 1500'],
+    ['my goal is 10000 for a holiday, petrol 600, coffee 45', 'Petrol 600 gas', 'Coffee 45 dining', 'goal Holiday 10000'],
+    ['my goal is 10000 for a holiday and 50000 for a car', 'goal Holiday 10000', 'goal Car 50000'],
+    ['coffee 45 and my holiday goal is 10000', 'Coffee 45 dining', 'goal Holiday 10000'],
     ['bill at nandos 450, coffee 45', 'Nando\'s 450 dining "bill"', 'Coffee 45 dining'],
   ]);
   await newUser();
   await talk(['budget rent and rates 9000', 'can be *Home* or *Utilities*'], ['[🏠 Home]', 'Budget set']);
   assert.deepEqual(await stored(app.prisma, today), ['budget home 9000']);
   // What was bought before it counts, and is told once.
+  for (const limit of ['budget water 500', 'my water budget is 500', 'my limit for water is 500', 'limit water to 500']) {
+    await newUser();
+    const [{ text }] = await app.say(user, `water bill 450, ${limit}`);
+    assert.match(text, /R 450\.00[\s\S]*Budget set[\s\S]*90% of R 500 used/, limit);
+    assert.equal(text.match(/% of/g).length, 1);
+  }
+});
+
+test('a limit or a goal is never an expense, also when the AI cannot be reached', async () => {
+  for (const message of ['petrol 600, limits: groceries 3000, petrol 1500', 'coffee 45, max 1500 for petrol', 'my step goal is 10000']) {
+    await newUser();
+    await talk([message, 'I saved nothing']);
+    assert.deepEqual(await stored(app.prisma, today), [], message);
+  }
   await newUser();
-  const [{ text }] = await app.say(user, 'water bill 450, budget water 500');
-  assert.match(text, /R 450\.00[\s\S]*Budget set[\s\S]*90% of R 500 used/);
-  assert.equal(text.match(/% of/g).length, 1);
+  await talk(['coffee 45, my step goal is 10000', "I didn't get *my step goal is 10000*. Please send that by itself.", '*Coffee*: *R 45.00*']);
+  assert.deepEqual(await stored(app.prisma, today), ['Coffee 45 dining']);
+  await newUser();
+  await talk(['coffee 45, my card limit is 20000', '*Coffee*: *R 45.00*', 'how much do you owe on your credit card'], ['3500', '*Credit card*', 'R 20,000']);
+  await each([
+    ['nike air max 2400', 'Nike 2400 shopping "air max"'],
+    ['limited edition shoes 900', 'Limited Edition Shoes 900 shopping'],
+    ['lunch for max 200, coffee 45', 'Lunch for Max 200 dining', 'Coffee 45 dining'],
+  ]);
+});
+
+test('a budget for one shop can be for all of its category', async () => {
+  await talk(['budget uber 800', '*Uber* is part of *Transport*', '*R 800 a month* for all of Transport'], ['yes', 'Budget set', '*Transport*']);
+  assert.deepEqual(await stored(app.prisma, today), ['budget transport 800']);
+  await talk(['my budget for checkers is 3000', '*Checkers* is part of *Groceries*'], ['no', 'OK']);
+  assert.deepEqual(await stored(app.prisma, today), ['budget transport 800']);
+  await talk(['budget groceries 3000, uber 900', '*uber* is part of *Transport*']);
+  assert.deepEqual(await stored(app.prisma, today), ['budget transport 800']);
 });
 
 test('a budget for something without a category is asked about, and none of the list is set', async () => {
@@ -242,8 +287,8 @@ test('what somebody usually spends is no expense and no bill: it can become a li
   await talk(['my expenses are around 5000 a month', 'I saved nothing', '*R 5,000 a month* your limit for everything together'], ['[Yes, set it]', 'Budget set']);
   assert.deepEqual(await stored(app.prisma, today), ['budget total 5000']);
   await newUser();
-  await talk(['we spend about 1200 a week on food', 'your limit for *Eating out*'], ['yes', 'Budget set', 'I turned R 1,200 a week into this']);
-  assert.deepEqual(await stored(app.prisma, today), ['budget dining 5200']);
+  await talk(['we spend about 1200 a week on food', 'your limit for *Groceries*'], ['yes', 'Budget set', 'I turned R 1,200 a week into this']);
+  assert.deepEqual(await stored(app.prisma, today), ['budget groceries 5200']);
   await newUser();
   await talk(['petrol is about 2000 a month', 'your limit for *Fuel*'], ["it's a monthly bill", '*Petrol*: R 2,000.00 monthly']);
   assert.deepEqual(await stored(app.prisma, today), ['bill Petrol 2000 monthly']);

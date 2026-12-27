@@ -2,7 +2,10 @@
 // The same again with that word in front of each, which is what the rest of the bot reads. A heading above plain expenses
 // ("cash:", "checkers yesterday") is read in quickAdd.js.
 
-import { matchCategory } from '../config/categories.js';
+import { categoryLabel, matchCategory } from '../config/categories.js';
+import { findMerchant } from '../config/merchants.js';
+import { monthlyKind, usualCategory } from './monthly.js';
+import { markOf, valueOf } from './plainNumbers.js';
 
 const MOST = 20; // things below one heading
 const MAX_LENGTH = 1000;
@@ -31,14 +34,31 @@ const withSum = say => (item, m) => (HAS_SUM.test(item) ? say(item, m) : null);
 // "Rent 8500 on the 1st" comes back, and "rent 8500" may be paid already.
 const COMES_BACK = /\b\d{1,2}(?:st|nd|rd|th)\b|\b(?:monthly|weekly|yearly|every|each|annual(?:ly)?)\b/i;
 
+const nameOf = item => item.replace(/(?:(?<!\p{L})[r$€£]\s?)?\d[\d.,\s]*k?/giu, ' ').replace(/\s+/g, ' ').trim();
+/** "Monthly: rent 8500, groceries 4000". Groceries are bought day by day, so for them it is a limit. */
+const eachMonth = (item, m) => {
+  const isLimit = /month/i.test(m[1]) && !/^(?:bill|pay|debit|sub)/i.test(m[2] || '') && !COMES_BACK.test(item) && monthlyKind(nameOf(item)) === 'limit';
+  return isLimit ? `budget ${item}` : `bill ${item}${COMES_BACK.test(item) ? '' : everySo(m[1])}`;
+};
+const ONE_SUM = new RegExp(SUM, 'i');
+const billsAndLimits = list => {
+  // "Uber 800, taxi 300": a limit is for the category.
+  const limits = Map.groupBy(list.filter(line => line.startsWith('budget ')).map(line => line.slice(7)), item => categoryLabel(usualCategory(nameOf(item))).toLowerCase());
+  const said = [...limits].map(([label, items]) => {
+    const [first, ...more] = items.map(item => item.match(ONE_SUM)[0]);
+    return `${label} ${more.length ? `${markOf(first)}${[first, ...more].reduce((sum, one) => sum + valueOf(one), 0)}` : first}`;
+  });
+  return [...list.filter(line => line.startsWith('bill ')), ...(said.length ? [`budget ${said.join(', ')}`] : [])].join('\n');
+};
+
 const ON_LINES = list => list.join('\n');
 const billsOf = list => (list.some(item => COMES_BACK.test(item)) ? list.map(item => `bill ${item}`).join('\n') : `bills: ${list.join('; ')}`);
 
 // [the heading, what it says of one thing below it, how the things are put together again (each on its own line, unless it says so)]
 const HEADINGS = [
   [`${MINE}(?:savings?\\s+)?goals?`, withSum(item => `goal ${item}`)],
-  [`${MINE}(?:(?:monthly|new|${MONTH})\\s+)?budgets?(?:\\s+limits?)?(?:\\s+for\\s+(?:(?:the|this|next)\\s+month|${MONTH}(?:\\s+20\\d\\d)?))?`, withSum(item => item), list => `budget: ${list.join(', ')}`],
-  [`${MINE}${RHYTHM}(?:\\s+(?:bills?|payments?|expenses?|costs?|debit\\s+orders?|subscriptions?))?`, withSum((item, m) => `bill ${item}${COMES_BACK.test(item) ? '' : everySo(m[1])}`)],
+  [`${MINE}(?:(?:monthly|new|${MONTH})\\s+)?(?:budgets?(?:\\s+limits?)?|(?:spending\\s+)?limits?)(?:\\s+for\\s+(?:(?:the|this|next)\\s+month|${MONTH}(?:\\s+20\\d\\d)?))?`, withSum(item => item), list => `budget: ${list.join(', ')}`],
+  [`${MINE}${RHYTHM}(?:\\s+(bills?|payments?|expenses?|costs?|debit\\s+orders?|subscriptions?))?`, withSum(eachMonth), billsAndLimits],
   [`${MINE}(?:debit\\s+orders?|subscriptions?)`, withSum(item => `bill ${item}`)],
   [`${MINE}bills?`, withSum(item => item), billsOf],
   [`${MINE}(?:income|earnings|money\\s+(?:in|received)|received|inkomste)`, withSum(item => `received ${item}`)],
@@ -53,19 +73,28 @@ const HEADINGS = [
 
 // Without anything in between: "goal holiday 10000, car 50000". Only when each of them has its own amount.
 const isAtLeast = (item, least) => (item.match(/\d[\d.,\s]*k?/gi) || []).some(sum => /k$/i.test(sum) || Number(sum.replace(/[.,]\d{1,2}$|\D/g, '')) >= least);
-const isBought = item => /\b(?:taxi|uber|bolt|parking|toll)\b/i.test(item) || ['dining', 'groceries', 'gas', 'airtime'].includes(matchCategory(item.replace(/\s*(?:[r$€£]\s?)?\d[\d.,\s]*k?/gi, ' ').trim()));
+const isBought = item => /\b(?:taxi|uber|bolt|parking|toll)\b/i.test(item) || ['dining', 'groceries', 'gas', 'airtime'].includes(matchCategory(nameOf(item)));
+const GOAL_IS = /\bgoal\s+is\s/i;
+const SUM_ON = new RegExp(`^(${SUM})(?:\\s+(?:a|per|each|every)\\s+month)?\\s+(?:on|for)\\s+${MINE}(\\p{L}[\\p{L}' &-]*?)(?:\\s+(?:(?:a|per|each|every|this)\\s+month|monthly))?$`, 'iu');
 const INLINE = [
   [/^(?:(?:new|set|add|my)\s+)*goals\s+(?=\p{L})/iu, item => `goal ${item}`],
   // "Goal holiday 10000, coffee 45" is a goal and an expense.
-  [/^(?:(?:new|set|add|my)\s+)*goal\s+(?!(?:is|are)\s)(?=\p{L})/iu, (item, i, _, isApart) => (i === 0 || isAtLeast(item, 1000) || !(isApart || isBought(item)) ? `goal ${item}` : item)],
+  [/^(?:(?:new|set|add|my)\s+)*goal\s+(?!(?:is|are)\s)(?=\p{L}|\S*\d)|^(?=(?:my|our)\s+(?:[^\s,;\d]+\s+){0,2}goal\s+is\s)/iu, (item, i, _, isApart) => (GOAL_IS.test(item) ? item : i === 0 || isAtLeast(item, 1000) || !(isApart || isBought(item)) ? `goal ${item}` : item)],
   [/^(?:(?:new|set|add|my)\s+)*bills\s+(?=\p{L})/iu, item => item, billsOf],
+  // "I want to spend 3000 on groceries and 1500 on petrol" is not spent yet.
+  [/^(?:i|we)\s+(?:want|would\s+like|need|plan|hope)\s+to\s+spend\s+(?:(?:at\s+most|only|max(?:imum)?|less\s+than|no\s+more\s+than|under|about|around)\s+)?(?=\S*\d)/iu,
+    item => { const [, sum, name] = item.match(SUM_ON) || []; return name ? `${name} ${sum}` : null; }, list => `budget ${list.join(', ')}`],
 ];
 // "Coffee 45, budget groceries 3000 and goal holiday 10000": such a word begins something of its own, and not another purchase.
-const BEGINS = '(?:(?:set|add|new|my|a)\\s+)*(?:(?:budgets?|goals?)\\s[^,;]*\\d|bills?\\s[^,;]*\\d[^,;]*\\b(?:monthly|weekly|yearly|every|each|\\d{1,2}(?:st|nd|rd|th))\\b)';
-const BEFORE_IT = new RegExp(`(?:\\s*[,;]\\s*(?:(?:and|also|then|plus)\\s+)?|\\.\\s+|\\s+(?:and|also|then|plus)\\s+)(?=${BEGINS})`, 'giu');
-// "Budget groceries 3000, coffee 45", "budget groceries 3000, Sam owes me 200": the second is no limit.
-const BUDGET = /^(?:(?:new|set|add|my)\s+)*budget\s+(?=\p{L})[^\n]*$/iu;
-const isNoLimit = item => (isBought(item) && !isAtLeast(item, 100)) || /\b(?:owes?|lent|paid|spent|bought|got|received|remind)\b/i.test(item);
+const BEGINS = '(?:(?:set|add|new|my|a)\\s+)*(?:(?:budgets?|goals?)\\s[^,;]*\\d|(?:my|our)\\s+(?:[^\\s,;\\d]+\\s+){1,2}(?:budget|goal)\\s+is\\s[^,;]*\\d|bills?\\s[^,;]*\\d[^,;]*\\b(?:monthly|weekly|yearly|every|each|\\d{1,2}(?:st|nd|rd|th))\\b)';
+const BEFORE_IT = new RegExp(`(?:\\s*[,;]\\s*(?:(?:and|also|then|plus)\\s+)?|\\.\\s+|\\s+(?:and|also|then|plus|&)\\s+)(?=${BEGINS})`, 'giu');
+// "Budget groceries 3000, coffee 45", "my limit for petrol is 1500, Sam owes me 200": the second is no limit.
+const BUDGET = new RegExp(`^(?:(?:(?:new|set|add|my)\\s+)*budget\\s+(?=\\p{L})|(?:my|our|the)\\s+(?:[^\\s,;\\d]+\\s+){0,2}(?:budget|limits?|max(?:imum)?|target)\\s+(?:(?:for|on)\\s+[^,;\\d]{2,30}?\\s+)?(?:is|are)\\s`
+  + `|(?:(?:i|we)\\s+(?:want|would\\s+like|need|plan|hope|have)\\s+to\\s+)?(?:limit|cap)\\s+[^,;\\d]{2,30}?\\s(?:to|at)\\s|(?:i|we)\\s+(?:want|would\\s+like|need|plan)\\s+to\\s+spend\\s)[^\\n]*$`, 'iu');
+// "Eating out 80" is, by the name of the category, and "KFC 120" is not.
+const isCategory = name => categoryLabel(matchCategory(name)).toLowerCase() === name.toLowerCase();
+const isNoLimit = item => (isBought(item) && !isAtLeast(item, 100) && !isCategory(nameOf(item))) || /\b(?:owes?|lent|paid|spent|bought|got|received|remind|today|yesterday|tonight|vandag|gister)\b/i.test(item)
+  || (['dining', 'groceries', 'gas'].includes(findMerchant(nameOf(item), { isName: true })?.category) && !isAtLeast(item, 500));
 // "Sam 200 and Lerato 300 owe me"
 const OWE_ME = /^(.*\d.*?)[\s,]+(?:(?:all|both|each|still)\s+)*owes?\s+(?:me|us)(?:\s+money)?$/isu;
 
@@ -128,18 +157,18 @@ function pairUp(text) {
  * @returns {string} the same text when no heading goes for each of them
  */
 export function spreadOut(typed) {
-  if (typed.length > MAX_LENGTH || !/[\n:,;.]|\s(?:and|also|then|plus)\s/i.test(typed)) return typed;
+  if (typed.length > MAX_LENGTH || !/[\n:,;.]|\s(?:and|also|then|plus|&)\s/i.test(typed)) return typed;
   const own = typed.split(BEFORE_IT);
   if (own.length > 1 && own.every(part => /\d/.test(part))) return own.map(spreadOut).join('\n');
   const text = pairUp(typed);
   const limits = BUDGET.test(text) ? itemsOf(text) : [];
   const others = limits.slice(1).filter(isNoLimit);
-  if (others.length) return [limits.filter(item => !others.includes(item)).join(', '), ...others].join('\n');
+  if (others.length) return [spreadOut(limits.filter(item => !others.includes(item)).join(', ')), ...others].join('\n');
   const spread = below(text);
   if (spread) return spread;
   for (const [head, say, together = ON_LINES] of INLINE) {
     const items = head.test(text) ? itemsOf(text.replace(head, '')) : [];
-    const said = items.length > 1 && items.length <= MOST && items.every(item => HAS_SUM.test(item) && !head.test(item)) ? items.map((item, i) => (together === ON_LINES && HAS_OWN.test(item) ? item : say(item, i, items, text.includes('\n')))) : [null];
+    const said = items.length > 1 && items.length <= MOST && items.every((item, i) => HAS_SUM.test(item) && (i === 0 || !head.test(item))) ? items.map((item, i) => (together === ON_LINES && HAS_OWN.test(item) ? item : say(item, i, items, text.includes('\n')))) : [null];
     if (said.every(Boolean)) return together(said);
   }
   const [, list] = text.match(OWE_ME) || [];

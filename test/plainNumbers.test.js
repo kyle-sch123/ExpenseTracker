@@ -49,6 +49,11 @@ const SAID = [
   // Every month, until a day
   ['car payment 3100 until december 2028', 'Car Payment 3100 monthly'], ['monthly shopping 3500', 'Monthly Shopping 3500'], ['monthly rent 8500', 'Rent 8500 monthly'],
   ['fridge 6000 in 12 payments of 550', 'Fridge 550 monthly'], ['spent 500 of my salary', '500'], ['used 300 from my salary for petrol', 'Petrol 300'],
+  // What they say around it
+  ['dress 450ish', 'Dress 450'], ['kfc 120, i think, and uber 60ish', 'KFC 120, Uber 60'], ['200 odd for lunch', 'Lunch 200'], ['coffee 45 now', 'Coffee 45'], ['rent 8500 this month', 'Rent 8500'],
+  ['bread 20 and milk 30 makes 50', 'Bread 20, Milk 30'], ['bread 18, milk 32, my total is 50', 'Bread 18, Milk 32'], ['coffee 45, that makes 45', 'Coffee 45'],
+  ['salary 25k. spent 300 at woolies today', '+Salary 25000, Woolworths 300'], ["my son's school fees are 3200 a term", "Son's School Fees 3200 monthly"], // every three of them
+
   // Not clear: asked about first
   ['eggs 30 tray 85', 'Eggs 30 Tray 85?'], ['tyres 4 3200', 'Tyres 4 3200?'], ['3 for 100', '3 100?'],
 ];

@@ -6,8 +6,8 @@ import { parseNumber, round2 } from '../utils/money.js';
 const MARK = '(?:(?:r|us\\$|n\\$|[$€£])\\s?)?';
 const N = `${MARK}\\d+(?:[.,]\\d+)*(?:\\s\\d{3}(?!\\d))*k?(?:\\s(?:rands?|bucks))?`;
 const END = '(?![\\p{L}\\d])';
-const valueOf = said => parseNumber(String(said).replace(/^\D+|\s?(?:rands?|bucks)$|[.,]+$/giu, ''), { dotThousands: true }) || 0;
-const markOf = said => String(said).match(/^(?:r|us\$|n\$|[$€£])/i)?.[0] || '';
+export const valueOf = said => parseNumber(String(said).replace(/^\D+|\s?(?:rands?|bucks)$|[.,]+$/giu, ''), { dotThousands: true }) || 0;
+export const markOf = said => String(said).match(/^(?:r|us\$|n\$|[$€£])/i)?.[0] || '';
 // What can stand behind an amount without being a part of it: "350 + 120 cash", and not "640 + 60 tip".
 const STOP = '(?=\\s*(?:$|[,;)=]|\\.(?:\\s|$))|\\s+(?:card|cash(?!\\s*back)|eft|debit|credit|tap|online|at|on|from|by|via|in|yesterday|today|tonight|last|this|gister|vandag|paid)(?![\\p{L}]))';
 
@@ -58,6 +58,12 @@ const RULES = [
   rule('(\\d)\\s?\\((\\d{1,3}(?:[.,]\\d+)?)\\s?%\\)', '$1 ($2 percent)'),
   // "You bought R50 electricity. Token 1234 5678… Units 21.5"
   rule("^you(?:'ve|\\s+have)?\\s+bought\\s+", 'bought '),
+  // "Coffee 45ish", "about 60 or so"
+  rule(`(${N})(?:\\s?-?ish|\\s+or\\s+so|\\s+odd|\\s+rand\\s+or\\s+so)(?![\\p{L}])`, '$1'),
+  // "KFC 120, I think, and uber 60"
+  rule(`(${N})[\\s,]+(?:i\\s+(?:think|guess|believe|reckon|suppose)|if\\s+i\\s+remember(?:\\s+(?:correctly|right))?|or\\s+something(?:\\s+like\\s+that)?)(?=\\s*(?:$|[,;.]|(?:and|&|en)\\s))`, '$1'),
+  // "My salary is 22000 paid rent 8500"
+  rule(`(\\s(?:is|are|=|earn|make)\\s+${N})\\s+(?=(?:(?:i|we)\\s+)?(?:(?:have|just|already|today)\\s+)*(?:paid|bought|spent)\\s+(?!(?:on|in|by|at|via|with|from|for|today|yesterday|cash|card|eft|already|now|last|this)\\b)\\p{L}[^,;\\d]*\\d)`, '$1, '),
   rule('(\\d.*?)[\\s,;.]+(?:units?\\s*:|(?<!\\d\\s+)units?)\\s*(\\d+(?:[.,]\\d+)?)(?:\\s*kwh)?(?=\\s*(?:$|[.,;]))', '$1 ($2 units)'),
   // "Electricity 65 units 200" and "electricity R200 units 65": one unit costs more than a rand
   rule(`(?<![\\d.,])(${N})\\s+units?\\s+(${N})(?=\\s*(?:$|[.,;]))`, (found, one, other) => {
@@ -147,7 +153,7 @@ const addUp = line => sumsIn(line).reduce((text, { said, value, mark }) => text.
 
 // ── Lists that say what they add up to ───────────────────────────────────────
 
-const TOTAL = "(?:total(?:ling|led|s)?|in\\s+total|altogether|all\\s+together)";
+const TOTAL = "(?:(?:(?:my|our|the)\\s+)?total(?:ling|led|s)?|in\\s+total|altogether|all\\s+together)";
 const SO = "(?:(?:so|that'?s|it'?s|(?:it\\s+|that\\s+|all\\s+)?(?:was|is|came\\s+to|comes\\s+to))\\s+)?";
 const LISTS = [
   // "Spar 103 (bread 20, milk 35, eggs 48) card", "spar 103 - bread 20, milk 35, eggs 48"
@@ -157,6 +163,8 @@ const LISTS = [
   // "Petrol 600, lunch 85 = 685", "coffee 45 and muffin 30 so 75 altogether", "petrol 600 lunch 85 total 685"
   `^(?<list>.*\\d\\S*(?:\\s+tip)?)[\\s,;]*(?<=[\\s,;])(?:and\\s+)?${SO}(?:${TOTAL}|=)\\s*(?:[:=]|is|was)?\\s*(?<total>${N})$`,
   `^(?<list>.*\\d\\S*)[\\s,;]+(?:and\\s+)?${SO}(?<total>${N})\\s+${TOTAL}$`,
+  // "Bread 20 and milk 30 makes 50"
+  `^(?<list>.*\\d\\S*)[\\s,;]+(?:(?:so|and|that|which|it|all|together)\\s+)*(?:makes?|equals|comes?\\s+to|adds?\\s+up\\s+to)\\s+(?<total>${N})$`,
 ].map(pattern => new RegExp(pattern, 'iu'));
 const BETWEEN = /\s*[,;]\s+|\s+(?:and|&|plus|en)\s+|\s*\+\s*(?=\p{L})|(?<=\d)\s+(?=\p{L})/iu;
 const ITEM = new RegExp(`^\\p{L}.*?\\s(${N})$`, 'iu');
@@ -204,7 +212,7 @@ function numbered(line) {
 }
 
 /** "Coffee 45. Lunch 120" is two things. The "1." in front of a list is none. */
-const separate = line => line.replace(/(\d)\.\s+(?!(?:units?|token|avail\w*|bal(?:ance)?|ref|vat|how)\b)(?=\p{L}{2}.*\d)/giu, (found, digit, at) => (/\p{L}/u.test(line.slice(0, at)) ? `${digit}, ` : found));
+const separate = line => line.replace(/(\dk?)\.\s+(?!(?:units?|token|avail\w*|bal(?:ance)?|ref|vat|how)\b)(?=\p{L}{2}.*\d)/giu, (found, digit, at) => (/\p{L}/u.test(line.slice(0, at)) ? `${digit}, ` : found));
 
 const IS_QUESTION = /\?\s*$|^(?:what|how|who|when|where|which|why|is|are|do|does|did|can|could|should|will|would)\b/iu;
 const plainLine = line => (IS_QUESTION.test(line) ? line : addUp(listed(unwrapped(separate(RULES.reduce((said, [words, short]) => said.replace(words, short), line.trim()))))));

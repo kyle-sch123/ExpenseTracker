@@ -2,7 +2,7 @@
 export const cut = (text, max) => text.slice(0, max).replace(/[\ud800-\udbff]$/, '');
 
 /** "Sam", "Sam and Alex", "Sam, Alex and Kim" */
-export const listOf = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join(''));
+export const listOf = (names, word = 'and') => (names.length > 1 ? `${names.slice(0, -1).join(', ')} ${word} ${names.at(-1)}` : names.join(''));
 
 /** Something typed or read, such as a note: on one line and not too long. */
 export const oneLine = (value, max) => cut(String(value || '').replace(/\s+/g, ' ').trim(), max).trimEnd();

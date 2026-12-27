@@ -12,6 +12,7 @@ import {
 } from '../services/recurring.js';
 import { MOST_IN_BUTTON, billLine, cardsToPay, reminded } from '../services/reminders.js';
 import { PAY_OFF_COMMANDS } from './accounts.js';
+import { EACH_MONTH, PAID_IT, onADay, paidOn } from './answers.js';
 import { billName, dueNote, knownBill, knownNote, saveBill, saveEntries } from './entries.js';
 import { cardLines, clean, money, plural } from './messages.js';
 import { extractAmount, extractFrequency, extractPayment, looksLikeQuestion, parseQuickAdd, readBillDay, takeSource } from './quickAdd.js';
@@ -487,13 +488,15 @@ export async function paidOrMonthly(ctx, said) {
   const list = said.split(/\s*;\s*/);
   const isOne = list.length === 1;
   const question = `🤔 Did you pay ${isOne ? 'this, or does it' : 'these, or do they'} come back every month?\n${list.map(one => `• ${one.replace(/^./, c => c.toUpperCase())}`).join('\n')}`;
+  const monthly = list.map(one => `bill ${one} monthly`).join('\n');
   const buttons = [
-    { id: `log:${list.join('\n')}`, title: `✅ I paid ${isOne ? 'it' : 'them'}`, also: '(?:i )?(?:already )?paid(?: (?:them|it|all|these))?(?: (?:all|already|today))?' },
-    { id: `say:${list.map(one => `bill ${one}`).join('\n')}`, title: '🔁 Every month', also: '(?:they )?(?:come back )?(?:every|each|per|a) month|monthly|recurring|(?:they )?come back' },
+    { id: `log:${list.join('\n')}`, title: `✅ I paid ${isOne ? 'it' : 'them'}`, also: PAID_IT },
+    { id: `say:${monthly}`, title: '🔁 Every month', also: EACH_MONTH },
   ];
-  // Behind a button there is not much room.
-  const isLong = buttons.some(b => b.id.length > 250);
-  await (isLong ? ctx.refuse(`${question}\n\nSend the list again with *paid:* or *monthly:* above it.`) : ctx.refuse(question, buttons));
+  // "Both" of two bills may be about the two.
+  const typed = [onADay(monthly), paidOn(list), isOne && { id: `say:${monthly}\npaid ${said}`, also: '(?:yes )?both' },
+    { id: 'never-mind', also: 'not yet|neither|i (?:did not|didn.?t|have not|haven.?t)(?: (?:pay|paid)(?: (?:it|them))?)?(?: yet)?' }].filter(Boolean);
+  await ctx.refuse(question, buttons, { typed });
   return true;
 }
 

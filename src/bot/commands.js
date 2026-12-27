@@ -41,7 +41,7 @@ import { BACK_COMMANDS } from './bringBack.js';
 import { CARD_COMMANDS } from './cards.js';
 import { findEachNamed, findNamed, notTheirsNote, showReview } from './entries.js';
 import { HELP, HELP_MENU, HELP_TOPIC_MENU, accountLine, clean, entryLine, helpAbout, helpIn, money, plural } from './messages.js';
-import { HABIT_COMMANDS } from './habits.js';
+import { HABIT_COMMANDS, HABIT_LISTS } from './habits.js';
 import { itemsOf } from './headings.js';
 import { EVERYONE, FULL_NAME, PARTNER } from './names.js';
 import { PEOPLE_COMMANDS } from './people.js';
@@ -241,7 +241,8 @@ const budgetWords = text => clean(text).replace(/^(?:(?:for|of|to|on|is|at|now|t
 function budgetCategory(ctx, text) {
   const name = budgetWords(text);
   if (TOTAL_WORDS.test(name)) return 'total';
-  const key = findCategories(name, ctx.custom) || bothCategories(ctx, name);
+  // "My shoe budget": the word that we know is "shoes".
+  const key = findCategories(name, ctx.custom) || findCategories(`${name}s`, ctx.custom) || bothCategories(ctx, name);
   return key && ![key].flat().some(isIncomeCategory) ? key : null;
 }
 
@@ -259,6 +260,15 @@ function askWhichBudget(ctx, categories, text, amount) {
   const word = budgetWords(amount.rest);
   const choice = key => ({ id: cut(`cmd:budget ${text.replace(new RegExp(`\\b${word}\\b`, 'i'), budgetName(key).toLowerCase())}`, 256), title: cut(`${categoryEmoji(key, ctx.custom)} ${budgetName(key)}`, 20) });
   return ctx.refuse(`A budget is for one category, and ${word} can be ${categories.map(key => `*${budgetName(key)}*`).join(' or ')}. Which one is the ${money(ctx, amount.amount, 0)} for?`, categories.slice(0, 3).map(choice));
+}
+
+/** "Budget Uber 800": a limit is for a whole category, so it can be for all of Transport. */
+function askForAllOf(ctx, shop, amount) {
+  const label = budgetName(shop.category);
+  const sum = formatMoney(amount.amount, amount.currency || ctx.user.currency, { decimals: 0 });
+  return ctx.refuse(`🎯 A budget is for a whole category, and *${shop.name}* is part of *${label}*. Shall I set *${sum} a month* for all of ${label}?`, [
+    { id: `cmd:budget ${label.toLowerCase()} ${typed(ctx, amount)}`, title: '🎯 Yes, set it', isYes: true }, { id: 'never-mind', title: 'No', isNo: true },
+  ]);
 }
 
 async function showBudgets(ctx, only) {
@@ -291,6 +301,8 @@ function budgetList(ctx, input) {
 function refuseBudgets(ctx, odd) {
   const why = odd.map(({ category, amount }) => {
     const name = nameOfPlace(budgetWords(amount.rest)).toLowerCase();
+    const shop = !category && findMerchant(name, { isName: true });
+    if (shop) return `*${name}* is part of *${budgetName(shop.category)}*, and a budget is for all of that.`;
     return category ? `*${name}* can be ${category.map(key => `*${budgetName(key)}*`).join(' or ')}.` : `There is no category called *${name}*. To make one, send *add category ${name}*.`;
   });
   return ctx.refuse(`🤔 I set none of these yet:\n${why.map(line => `• ${line}`).join('\n')}\nPlease send the list again after that.`);
@@ -320,7 +332,9 @@ async function budget(ctx, text) {
   if (!several && !amount && /\s0(?:[.,]0+)?$/.test(input)) return ctx.refuse(`A budget has to be more than zero. To take it away, send *remove budget ${clean(input.replace(/\s0(?:[.,]0+)?$/, ''))}*.`);
   const category = several ? null : budgetCategory(ctx, amount ? amount.rest : input);
   if (!several && !category) {
-    const name = nameOfPlace(clean(amount ? amount.rest : input));
+    const name = nameOfPlace(budgetWords(amount ? amount.rest : input));
+    const shop = findMerchant(name, { isName: true });
+    if (shop) return amount ? askForAllOf(ctx, shop, { ...amount, amount: Math.round(amount.amount * (every?.[1] || 1)) }) : showBudgets(ctx, shop.category);
     return ctx.refuse(`I don't have a category called "${name}". Send *categories* to see them, or *add category ${name}* first.`);
   }
   if (!several && !amount) return showBudgets(ctx, category);
@@ -457,11 +471,15 @@ function showSavings(ctx) {
   return kept ? showAccounts(ctx, kept.name) : showGoals(ctx);
 }
 
+const DAY_TO_DAY = new Set(['groceries', 'dining', 'gas', 'airtime', 'utilities']);
+// "Holiday", "for a new car", as the answer to what they are saving for. Not "thanks" or "budgets".
+const WHAT_FOR = "(?!(?:hi|hello|thanks?|ok|okay|yes|no|nothing|cancel|stop|help|menu|undo|left|bills?|budgets?|goals?|summary|recent|owed|show|what|how|when|who|why|export|settings|dashboard|categories|household)\\b)(?:(?:it'?s|it is|that'?s)\\s+)?(?:for\\s+)?(?:(?:a|an|my|our|the)\\s+)?(\\p{L}[\\p{L}'-]*(?:\\s+\\p{L}[\\p{L}'-]*){0,3})";
+
 async function goal(ctx, text) {
   const by = text.match(/\s+(?:by|before|until|in)\s+(.+)$/i);
   const deadline = by ? goalDeadline(by[1], ctx.today) : null;
   const amount = extractAmount(deadline ? text.slice(0, by.index) : text);
-  const name = clean(amount?.rest).replace(/^(?:(?:for|a|an|my|our|of|the|is|to|save|have|buy|get)(?:\s+|$))+|(?:\s+(?:for|of|is|to))+$/gi, '');
+  const name = clean(amount?.rest).replace(/^(?:(?:for|a|an|my|our|of|the|is|to|save|have|buy|get)(?:\s+|$))+|(?:\s+(?:for|of|is|to))+$|[\s,;:.=-]+$/gi, '');
   const dated = !amount && deadline && await findGoal(ctx.user, text.slice(0, by.index), { exact: true });
   if (dated) { // "goal holiday by june": another date for the one that is there
     await updateGoal(ctx.user, dated.id, { deadline });
@@ -472,9 +490,12 @@ async function goal(ctx, text) {
   if (!amount || !name) {
     const existing = amount ? null : await findGoal(ctx.user, text);
     if (existing) return showGoals(ctx);
-    return ctx.refuse(amount ? `🎯 What are you saving the *${money(ctx, amount.amount, 0)}* for? Send for example *goal holiday ${amount.amount}${deadline ? ` by ${formatDay(deadline)}` : ''}*.`
-      : 'Tell me what for and how much. For example: *goal holiday 10000 by december*');
+    if (!amount) return ctx.refuse('Tell me what for and how much. For example: *goal holiday 10000 by december*');
+    const sum = `${typed(ctx, amount)}${deadline ? ` by ${formatDay(deadline)}` : ''}`;
+    return ctx.refuse(`🎯 What are you saving the *${money(ctx, amount.amount, 0)}* for? Send for example *goal holiday ${sum}*.`, null, { typed: [{ id: `say:goal %s ${sum}`, fill: WHAT_FOR }] });
   }
+  // "My target is 3000 for petrol": nobody saves up for that.
+  if (!deadline && DAY_TO_DAY.has(matchCategory(name, ctx.custom, { exact: true }))) return budget(ctx, `${name} ${typed(ctx, amount)}`);
   const own = await inOwnMoney(ctx, amount);
   const known = await findGoal(ctx.user, name, { exact: true });
   const saved = await createGoal(ctx.user, { name: name.charAt(0).toUpperCase() + name.slice(1), target: own.amount, ...(deadline && { deadline }) });
@@ -914,14 +935,17 @@ const COMMANDS = [
   [/^(?:remove|delete|cancel|stop)\s+(?:goal\s+(.+)|(.+?)\s+goal)$/i, (ctx, m) => dropGoal(ctx, m[1] || m[2])],
   [new RegExp(`^(?:${CHANGE}\\s+)?(?:the\\s+|my\\s+|our\\s+)?(?:(.+?)\\s+)?goal(?:\\s+(?:for|of)\\s+(.+?))?\\s+(?:to|should\\s+be|must\\s+be)\\s+(.+)$`, 'i'), (ctx, m) => changeGoal(ctx, m[1] || m[2] || '', m[3])],
   [/^(?:new\s+|add\s+|set\s+)?(?:a\s+)?(?:savings?\s+)?goal\s*:?\s+(.+)$/i, (ctx, m) => goal(ctx, m[1])],
-  [/^(?:my|our|the)\s+(?:savings?\s+)?(?:goal|target)\s+(?!.*\bspend)(.*\d.*)$/i, (ctx, m) => goal(ctx, m[1])],
+  [/^(?:my|our|the)\s+(?:(?:savings?|monthly|yearly|money|financial|main|big|new)\s+)*(?:goal|target)\s+(?!.*\bspend)(.*\d.*)$/i, (ctx, m) => goal(ctx, m[1])],
+  [/^(?:my|our|the)\s+(?!(?:daily|weekly|steps?|weight|running|reading|fitness|gym|water|sleep|calorie|protein|sales)\b)(\D{2,30}?)\s+(?:savings?\s+)?goal\s+is\s+(?:now\s+)?(\S*\d.*)$/i, (ctx, m) => goal(ctx, `${m[1]} ${m[2]}`)],
   // "My cap is 120" may have been bought.
   [/^(?:(?:my|our|the)\s+)+(?:(?:(?:spending|monthly|total|overall)\s+)+(?:limit|max(?:imum)?|cap)|limit|max(?:imum)?|cap(?=\s+(?:for|on)\s))\s+(?:(?:for|on|is|of|=)\s+)+(.*\d.*)$/i, (ctx, m) => budget(ctx, m[1])],
   // Plans are goals and budgets, not spending: "i want to save 10000 for a holiday by december".
   [/^(?:(?:i|we)\s+)?(?:(?:want|would like|need|plan|hope|am trying|'m trying)\s+to\s+)?(?:save|put\s+(?:away|aside))\s+(\S*\d\S*(?:\s\d{3})*)\s+(?:(?:a|per|each|every)\s+month|monthly)$/i, (ctx, m) => saveMonthly(ctx, m[1])],
   [/^(?:i\s+)?(?:want|would like|need|plan|hope|am trying|'m trying)\s+to\s+save\s+(?:up\s+)?(.*\d.*)$/i, (ctx, m) => goal(ctx, m[1])],
-  [/^(?:i\s+am\s+|i'm\s+)?saving\s+(?:up\s+)?for\s+(.*\d.*)$/i, (ctx, m) => goal(ctx, m[1])],
-  [/^(?:limit|cap)\s+(?:my\s+)?(.+?)\s+(?:to|at)\s+(\S*\d.*)$/i, (ctx, m) => budget(ctx, `${m[1]} ${m[2]}`)],
+  [/^(?:(?:i\s+am|i'?m|we\s+are|we'?re)\s+)?saving\s+(?:up\s+)?for\s+(.*\d.*)$/i, (ctx, m) => goal(ctx, m[1])],
+  [/^(?:(?:i|we)\s+(?:want|would like|need|plan|hope|have)\s+to\s+)?(?:limit|cap)\s+(?:my\s+)?(\D+?)\s+(?:to|at)\s+(\S*\d.*)$/i, (ctx, m) => budget(ctx, `${m[1]} ${m[2]}`)],
+  [/^limit\s+(?:my\s+)?(\D+?)\s+(\d\S*(?:\s\d{3})*)$/i, (ctx, m) => budget(ctx, `${m[1]} ${m[2]}`)],
+  [/^limit\s+(?:of\s+)?(\S*\d\S*(?:\s\d{3})*)\s+(?:for|on)\s+(\D+)$/i, (ctx, m) => budget(ctx, `${m[2]} ${m[1]}`)],
   [/^(?:i\s+)?(?:want|would like|need|plan|am trying|'m trying)\s+to\s+spend\s+(?:a\s+)?(?:max(?:imum)?|at\s+most|no\s+more\s+than|only|less\s+than|under)?\s*(?:of\s+)?(\S*\d\S*(?:\s\d{3})*(?:\s+(?:a|per|each|every)\s+(?:day|week|month))?)\s+(?:on|for)\s+(.+)$/i, (ctx, m) => budget(ctx, `${m[2]} ${m[1]}`)],
   [/^(?:i\s+|we\s+)?(?:want|would like|need|have|must|am trying|'m trying)\s+to\s+(?:spend\s+less(?:\s+money)?\s+on|cut\s+(?:down|back)\s+on)\s+([^\d]{2,40})$/i, (ctx, m) => spendLess(ctx, m[1])],
   [/^(?:save|saved)\s+(.+)$/i, (ctx, m) => save(ctx, m[1])],
@@ -1059,6 +1083,7 @@ const COMMANDS = [
 const LONG_LISTS = [
   [/^budget: (.+)$/i, (ctx, m) => budget(ctx, m[1])],
   [/^bills: (.+)$/i, (ctx, m) => paidOrMonthly(ctx, m[1])],
+  ...HABIT_LISTS,
   [/^(?:delete|remove) (.+)$/i, (ctx, m) => deleteByName(ctx, m[1])],
 ];
 

@@ -18,16 +18,17 @@ import { inOwnMoney, typed } from './amounts.js';
 import { whenDue } from './bills.js';
 import { readClauses } from './clauses.js';
 import { runCommand } from './commands.js';
+import { fitting } from './context.js';
 import { readName } from './corrections.js';
 import { claimFor, findNamed, saveEntries, shareNote } from './entries.js';
+import { tryFact } from './facts.js';
 import { changeByName } from './named.js';
 import { inSentence } from './names.js';
 import { inPlainWords } from './plainWords.js';
 import { parseQuickAdd, readMoney } from './quickAdd.js';
 import { askWhatToUndo, undoLast } from './undo.js';
 
-const MOST = 10; // things in one message, apart from plain expenses
-const MAX_ID = 256; // characters behind a button
+const MOST = 20; // things in one message, apart from plain expenses
 const CHANGES = /^(?:change|edit|fix|correct|update|set)\s/i;
 
 /** What only the database knows about a name. Each is looked up once. */
@@ -73,7 +74,7 @@ function lookUp(ctx) {
  */
 
 /** What one part did and said, before it does anything. */
-const nothing = said => ({ said, isLookUp: false, texts: [], note: null, entries: [], buttons: null, asks: false, question: null });
+const nothing = said => ({ said, isLookUp: false, texts: [], note: null, entries: [], buttons: null, typed: [], asks: false, question: null });
 
 /** Runs `act` with a context that keeps what it would have sent. */
 async function run(ctx, { said, last = null, isLookUp = false }, act) {
@@ -83,7 +84,7 @@ async function run(ctx, { said, last = null, isLookUp = false }, act) {
     if (buttons?.length) Object.assign(done, { buttons, asks: /\?\s*$/m.test(text) && !buttons.some(b => /undo/i.test(b.title)) });
     return 'part'; // in the place of the id of a message
   };
-  const ask = async (text, buttons) => { await tell(text, buttons); done.asks = Boolean(buttons?.length); return 'part'; };
+  const ask = async (text, buttons, { typed = [] } = {}) => { await tell(text, buttons); Object.assign(done, { typed, asks: Boolean(buttons?.length) }); return 'part'; };
   const own = {
     ...ctx, said, last, prefix: null, ask, refuse: ask,
     reply: tell, list: text => tell(text), link: (text, _label, url) => tell(`${text}\n${url}`),
@@ -127,13 +128,13 @@ function askEach(ctx, { expense, names, sum, say }) {
   return ctx.refuse(`🤔 Is that *${amount}* for each of them, or for ${listOf(names.map(inSentence))} together?`, [
     { id: `say:${each}`, title: `${amount} each`, also: '(?:for )?each(?: of them| one)?|(?:they|both) .*each' },
     { id: `say:${together}`, title: `${amount} together`, also: '(?:for )?(?:both|all)(?: of them)?(?: together)?|together|in total|altogether' },
-  ].filter(b => b.id.length <= MAX_ID));
+  ]);
 }
 
 /** "Groceries 850, lunch 120, split with Sam": both, or only the last one? */
 const askBoth = (ctx, { text, names: [, last], say: [both, only] }) => ctx.refuse(`🤔 *${text.replace(/^./, c => c.toUpperCase())}*: is that about both, or only about *${last}*?`, [
   { id: `say:${both}`, title: '🤝 Both of them', also: 'both|all(?: of (?:it|them))?' }, { id: `say:${only}`, title: cut(`Only ${last}`, 20).trim(), also: '(?:only |just )?(?:the )?(?:last|second)(?: one)?' },
-].filter(b => b.id.length <= MAX_ID));
+]);
 
 async function lookSomethingUp(ctx, text) {
   if (await runCommand(ctx, text)) return true;
@@ -141,7 +142,7 @@ async function lookSomethingUp(ctx, text) {
   return query ? ctx.reply(await answerQuestion(ctx.user, query, ctx)) : false;
 }
 
-const IS_BUDGET = /^(?:(?:set|new|add|my)\s+)*budgets?\s/i;
+const IS_BUDGET = /\b(?:budgets?|limits?|max(?:imum)?|cap|goal|target)\b|^per\s+month\?/i;
 
 /** Does what one part says. False when it is no command, but an expense. */
 async function act(ctx, clause, source) {
@@ -176,6 +177,19 @@ function balancesApart(accounts, parts) {
   return now.map(l => l.line).join('\n');
 }
 
+/** Bills that are due on the same day: that is said once, below all of them. */
+function dueOnce(parts) {
+  const sameDay = new Map();
+  for (const part of parts) {
+    const [, bill, due] = part.texts.length === 1 ? part.texts[0].match(/^(🔁 [^\n]+)\n(Next due: [^\n]+)$/u) || [] : [];
+    if (due) sameDay.set(due, [...(sameDay.get(due) || []), { part, bill }]);
+  }
+  for (const [due, bills] of sameDay) {
+    for (const { part } of bills) part.texts = [];
+    bills[0].part.texts = [[...bills.map(b => b.bill), due].join('\n')];
+  }
+}
+
 /** What can be typed in the place of a button that does not fit any more: "I owe it back: send *i owe Sam 50*". */
 const asWords = buttons => buttons.filter(b => b.id.startsWith('cmd:')).map(b => `_${b.title.replace(/^[^\p{L}\d]+/u, '')}: send *${b.id.slice(4)}*_`).join('\n');
 
@@ -188,13 +202,16 @@ function askTogether(parts) {
   for (const part of others) Object.assign(part, { texts: [], question: null });
 }
 
+/** "Bills: rent 8500; gym 450" is what aboutMe.js made of their words. */
+const inTheirWords = said => said.replace(/^(?:per month\?|limits\?|bills:)\s+/, 'monthly: ').replace(/;\s/g, ', ');
+
 /** One question can be open at a time. The others have to wait, or are answered with a whole sentence. */
 function oneQuestion(parts) {
   askTogether(parts);
   const [first, ...more] = [...parts.filter(p => p.question), ...parts.filter(p => p.asks && !p.question)];
   for (const part of more) {
     if (part.note) part.texts.push(asWords(part.buttons || []));
-    else part.texts = [`🤔 One question at a time: please send *${part.said}* again after this one.`];
+    else part.texts = [`🤔 One question at a time: please send *${inTheirWords(part.said)}* again after this one.`];
   }
   return first;
 }
@@ -203,25 +220,27 @@ async function answer(ctx, parts) {
   const done = parts.filter(p => p.note);
   const asking = oneQuestion(parts);
   const balances = balancesApart(ctx.accounts, parts);
+  dueOnce(parts);
   const text = [...parts.toSorted((a, b) => a.at - b.at).flatMap(p => p.texts), balances].filter(Boolean).join('\n\n');
   const [only, ...others] = done;
   if (!only) {
     if (asking?.question) await setSession(ctx.user.phone, asking.question.step, { ...asking.question.data, ...(ctx.last && { last: ctx.last }) });
-    return asking?.question ? ctx.reply(text) : parts.every(p => p.isLookUp) ? ctx.reply(text) : ctx.refuse(text, asking?.buttons);
+    return asking?.question ? ctx.reply(text) : parts.every(p => p.isLookUp) ? ctx.reply(text) : ctx.refuse(text, asking?.buttons, { typed: asking?.typed });
   }
 
   // One change with a look-up behind it: "it was 50" is about that one.
   const key = nanoid(8);
   const { kind, ...data } = others.length ? { kind: 'several', key, list: done.map(p => p.note) } : only.note;
   const undo = { id: `several:${key}`, title: '↩️ Undo all' };
-  const buttons = asking ? [...(asking.buttons || []), ...(others.length ? [undo] : [])].slice(0, 3)
+  const choices = fitting(asking?.buttons || []);
+  const buttons = asking ? [...choices, ...(others.length ? [undo] : [])].slice(0, 3)
     : others.length ? [undo, { id: 'cmd:summary', title: '📊 This month' }] : only.buttons;
   const id = await ctx.reply(text, buttons);
   const entries = [...new Map(parts.flatMap(p => p.entries).map(e => [e.id, e])).values()];
   await Promise.all([
     ctx.remember([id, ctx.messageId], entries),
     asking?.question ? setSession(ctx.user.phone, asking.question.step, { ...asking.question.data, last: { kind, ...data } })
-      : ctx.done(kind, { ...data, messageId: id, ...(asking && { buttons: asking.buttons }) }),
+      : ctx.done(kind, { ...data, messageId: id, ...(asking && { buttons: [...choices, ...asking.typed] }) }),
   ]);
   return id;
 }
@@ -257,6 +276,14 @@ export async function severalThings(ctx, text, { source = 'text' } = {}) {
 
   const isUnsure = clause => !clause.isOurs && parseQuickAdd(clause.text, ctx).some(e => e.unsure);
   const notRead = (at, said, done = nothing(said)) => parts.push({ at, ...done, texts: [`🤔 I didn't get *${said}*. Please send that by itself.`] });
+  /** "My car loan is 200000", next to something else. */
+  const tellFact = async (at, said) => {
+    const done = await run(ctx, { said }, async own => {
+      const instead = await tryFact(own, said);
+      return typeof instead === 'string' ? act(own, { kind: 'said', text: instead }, source) : instead;
+    });
+    return done.isRead ? parts.push({ at, ...done }) : notRead(at, said);
+  };
 
   try {
     for (const [at, clause] of clauses.entries()) {
@@ -264,7 +291,7 @@ export async function severalThings(ctx, text, { source = 'text' } = {}) {
         // "Drew 500 cash, bank charged 12": in plain words it may be clear after all.
         const said = special && isUnsure(clause) ? [inPlainWords(clause.text)].find(text => parseQuickAdd(text, ctx)?.every(e => e.merchant && !e.unsure)) : clause.text;
         if (said) plain.push({ ...clause, text: said, at });
-        else notRead(at, clause.text);
+        else await tellFact(at, clause.text);
         continue;
       }
       if (clause.kind === 'claim') {
@@ -279,7 +306,7 @@ export async function severalThings(ctx, text, { source = 'text' } = {}) {
       if (['holds', 'ask'].includes(clause.kind) || IS_BUDGET.test(clause.text)) await savePlain();
       const done = await run(ctx, { said: clause.text, last: clause.kind === 'undo' ? ctx.last : null, isLookUp: clause.kind === 'ask' }, own => act(own, clause, source));
       if (done.isRead) parts.push({ at, ...done });
-      else if (parseQuickAdd(clause.text, ctx)?.every(e => e.merchant)) plain.push({ ...clause, at });
+      else if (parseQuickAdd(clause.text, ctx)?.every(e => e.merchant && !e.isOdd)) plain.push({ ...clause, at });
       else notRead(at, clause.text, done);
     }
     if (!parts.length) { // expenses after all

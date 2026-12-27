@@ -128,7 +128,7 @@ const GOES_ON = [
 const HOLDS = /^(?:(?:my|the)\s+)?(?:\S+\s+)?balance\s.*\d|^(?:i|we)(?:\s+have|'ve\s+got|\s+have\s+got)\s+\S*\d\S*\s+(?:left\s+)?(?:(?:in|on)\s|cash\b)/i;
 const PLANS = /^(?:(?:(?:i|we)\s+)?(?:still\s+)?(?:must|have\s+to|need\s+to|should)\s+(?:still\s+)?pay|(?:please\s+)?remind\s+me\s+to\s+pay)\s.*\d/i;
 // "I earn 25000 a month", "I spend 4000 a month on groceries", "rent is due on friday"
-const TOLD = /^(?:(?:i|we)\s+(?:earn|spend)\s.*\d.*\b(?:a|per|each|every)\s+month\b|(?:i|we)\s+(?:want|would\s+like|need|plan|hope)\s+to\s+save\s.*\d|(?:(?:my|our)\s+)(?:\S+\s+)?(?:income|salary|pay|wages?)\s+(?:is|=)\s+\S*\d|limits:\s)/i;
+const TOLD = /^(?:(?:i|we)\s+(?:earn|spend)\s.*\d.*\b(?:a|per|each|every)\s+month\b|(?:i|we)\s+(?:want|would\s+like|need|plan|hope)\s+to\s+save\s.*\d|(?:(?:my|our)\s+)(?:\S+\s+)?(?:income|salary|pay|wages?)\s+(?:is|=)\s+\S*\d|(?:my|our)\s+(?:\S+\s+){0,2}(?:budget|goal|target|limit|max(?:imum)?)\s+(?:(?:for|on)\s+(?:\S+\s+){1,3})?(?:is|=)\s+\S*\d|(?:(?:i|we)\s+(?:want|would\s+like|need|plan|hope|have)\s+to\s+)?(?:limit|cap)\s+\D+\s(?:to|at)\s+\S*\d|(?:i|we)\s+(?:want|would\s+like|need|plan)\s+to\s+spend\s.*\d.*\s(?:on|for)\s|(?:per\s+month|limits)\?\s)/i;
 const IS_DUE = /^(?:(?:the|my|our)\s+)?[^\d]{2,40}?\s+(?:is|are|falls|comes)\s+due\s+(?:(?:on|by)\s+)?(\S.*)$/i;
 const DOES = [
   PLANS,
@@ -177,9 +177,9 @@ const isDetail = (text, ctx) => isDay(text, ctx.today) || TAGS.test(text) || Boo
 // ── Cutting ──────────────────────────────────────────────────────────────────
 
 // A quick look first, so that a plain message costs nothing.
-const HAS_CUE = new RegExp(`(?:\\b(?:owes?|skuld|borrowed|${LENT}|${PAID}|refunded|reimbursed|got|received|gekry|settled|split|shared?|halved|halves|half|fifty|dutch|moved?|transfer|shift(?:ed)?|deposit(?:ed)?|withdrew|withdraw|drew|took|atm|saved?|put|add(?:ed)?|trip|drove|drive|travell?ed|balance|have|got|must|need|should|remind|cancell?ed|cancel|stop(?:ped)?|skip|delete|remove|change|edit|fix|correct|update|set|undo|both|all|each|claim(?:able)?|reimbursable|earn|spend|due|summary|overview|left|owed|debts?|accounts?|bills|budgets?|goals|trips|logbook|recent|salary|pay|wages?)|km)\\b|\\?\\s*$`, 'i');
+const HAS_CUE = new RegExp(`(?:\\b(?:owes?|skuld|borrowed|${LENT}|${PAID}|refunded|reimbursed|got|received|gekry|settled|split|shared?|halved|halves|half|fifty|dutch|moved?|transfer|shift(?:ed)?|deposit(?:ed)?|withdrew|withdraw|drew|took|atm|saved?|put|add(?:ed)?|trip|drove|drive|travell?ed|balance|have|got|must|need|should|remind|cancell?ed|cancel|stop(?:ped)?|skip|delete|remove|change|edit|fix|correct|update|set|undo|both|all|each|claim(?:able)?|reimbursable|earn|spend|due|summary|overview|left|owed|debts?|accounts?|bills|budgets?|goals?|targets?|limits?|max(?:imum)?|trips|logbook|recent|salary|pay|wages?)|km)\\b|\\?\\s*$`, 'i');
 // These read a list by themselves, or have "and" in a name.
-const IS_ONE = /^(?:(?:set|new|add|create|show|my|a|an|the|personal|always)\s+)*(?:budgets?|(?:limit|cap)(?=\s\D*\s)|goals?|bills?|subscriptions?|categor(?:y|ies)|rules?|search|find|compare|export|excel|report|pdf|import|household|join|forget|help|call\s+me|my\s+name|notes?)\b/i;
+const IS_ONE = /^(?:limits|per\s+month)\?\s|^(?:(?:set|new|add|create|show|my|a|an|the|personal|always)\s+)*(?:budgets?|(?:limit|cap)(?=\s\D*\s)|goals?|bills?|subscriptions?|categor(?:y|ies)|rules?|search|find|compare|export|excel|report|pdf|import|household|join|forget|help|call\s+me|my\s+name|notes?)\b/i;
 
 const SHORT = '(?:dr|mr|mrs|ms|prof|st|no|nr|incl|excl|approx|co|ltd|vs|ave|rd)';
 const CUT = new RegExp(`(\\s*\\n\\s*)|(\\s*;\\s*|(?<=[\\p{L}\\d)%])(?<!\\b${SHORT})[.!]\\s+(?=\\S))|(\\s*,\\s+|,(?=\\p{L}))|(\\s+(?:and|en|&|\\+|plus|then)\\s+)`, 'giu');

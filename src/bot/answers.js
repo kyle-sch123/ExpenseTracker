@@ -9,7 +9,18 @@ export const IS_YES = new RegExp(`^${FIRST}${YES}(?:[\\s,]+(?:${YES}|${POLITE}))
 export const IS_NO = new RegExp(`^${FIRST}${NO}(?:[\\s,]+(?:${NO}|${POLITE}))*[.!]*$`, 'iu');
 
 // Also said to say that something was read.
-const IS_OK = /^(?:ok(?:ay)?|k|sure|👍)/iu;
+export const IS_OK = /^(?:ok(?:ay)?|k|sure|👍)/iu;
+
+// What people type for the buttons "every month" and "I paid it", as `also`.
+export const EACH_MONTH = '(?:(?:(?:yes|ja) )?(?:(?:it|they|that|this|these) )?(?:(?:is|are) )?(?:(?:all|both) )?(?:comes? )?(?:back )?(?:(?:for|in) )?(?:(?:every|each|per|a) month|monthly|recurring)|(?:(?:it|they|both) )?comes? back|(?:(?:it|that) is )?(?:an? )?(?:(?:fixed |monthly )?bill|debit order|subscription|fixed(?: (?:cost|expense|price))?)|(?:(?:they|these) are )?(?:(?:fixed |monthly )?bills|debit orders|subscriptions))';
+export const PAID_IT = '(?:(?:yes|ja) )?(?:(?:i|we) )?(?:have )?(?:(?:just|already) )?(?:paid|bought|got)(?: (?:it|them|that|this|these|for it|for them))?(?: (?:all|both))?(?: (?:already|today|now|just now))?';
+const NTH = '\\d{1,2}(?:st|nd|rd|th)';
+const DAY = `(?:yesterday|last\\s+night|(?:(?:on|last)\\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:on\\s+)?(?:the\\s+)?${NTH})`;
+const WAY = '(?:(?:(?:by|with|in|via|on)\\s+)?(?:my\\s+)?(?:(?:credit|debit)\\s+card|card|cash|eft))';
+/** "Every month on the 1st": the same as the button that says "monthly", with that day. */
+export const onADay = say => ({ id: `say:${say.replace(/monthly$/gm, 'monthly on the %s')}`, fill: `(?:${EACH_MONTH}\\s+)?(?:on\\s+)?(?:the\\s+)?(${NTH})`.replace(/ /g, '\\s+') });
+/** "I paid it yesterday", "paid by card": the same as the button that says it was paid, and when or how. @param {string[]} list - what was paid */
+export const paidOn = list => ({ id: `log:${list.map(one => `${one} %s`).join('\n')}`, fill: `${PAID_IT}\\s+(${DAY}(?:\\s+${WAY})?|${WAY}(?:\\s+${DAY})?)`.replace(/ /g, '\\s+') });
 
 /** The words without an emoji, "please" or a full stop, and with "it's" written out. */
 const bare = text => text.toLowerCase().replace(/[’`]/g, "'").replace(/\b(it|that)'?s\b/g, '$1 is').replace(/[^\p{L}\p{N}' ]+/gu, ' ').replace(/\s+/g, ' ').trim()
@@ -17,19 +28,26 @@ const bare = text => text.toLowerCase().replace(/[’`]/g, "'").replace(/\b(it|t
 
 /**
  * The button that somebody typed instead of tapping it: what is on it, or a few words of that.
- * @param {{ id: string, title: string, also?: string, isYes?: boolean, isNo?: boolean }[]} buttons - also: other words for it, as a pattern
+ * @param {{ id: string, title?: string, also?: string, fill?: string, isYes?: boolean, isNo?: boolean }[]} buttons - also: other words for it, as a
+ *   pattern. fill: such words with a part that goes in the place of "%s" in its id. Without a title it can only be typed
  * @param {{ isWaiting?: boolean }} [options] - isWaiting: nothing happens until they answer, so that "ok" is a yes
  * @returns {Object|null} the button. Null when it is something else, or could be two of them
  */
 export function chosenButton(buttons, text, { isWaiting = true } = {}) {
+  const typed = text.trim().replace(/[\s.!]+$/, '');
+  for (const { fill, ...button } of buttons.filter(b => b.fill)) {
+    const [, part] = typed.match(new RegExp(`^(?:${fill})$`, 'iu')) || [];
+    if (part) return { ...button, id: button.id.replaceAll('%s', part) };
+  }
   const said = bare(text);
   const only = fits => { const found = buttons.filter(fits); return found.length === 1 ? found[0] : null; };
   const yesOrNo = words => (IS_YES.test(words) && (isWaiting || !IS_OK.test(words)) && only(b => b.isYes)) || (IS_NO.test(words) && only(b => b.isNo)) || null;
   if (!said) return yesOrNo(text.trim()); // an emoji
   const words = said.split(' ');
   const also = words => only(b => b.also && new RegExp(`^(?:${b.also})$`, 'iu').test(words));
-  return only(b => bare(b.title) === said)
+  const title = b => bare(b.title || '');
+  return only(b => title(b) === said)
     || also(said) || also(said.replace(/^(?:it|that|this) (?:is|was) /, ''))
     || yesOrNo(said)
-    || (words.length <= 5 && words.some(word => word.length > 2) ? only(b => { const title = bare(b.title).split(' '); return words.every(word => title.includes(word)); }) : null);
+    || (words.length <= 5 && words.some(word => word.length > 2) ? only(b => { const all = title(b).split(' '); return words.every(word => all.includes(word)); }) : null);
 }

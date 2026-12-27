@@ -138,6 +138,13 @@ export async function putTogether(ctx, { id, parts, before }) {
   return `↩️ Together again.\n${entryLine(entry, user, today, custom)}`;
 }
 
+/** Bills that were added one after the other are taken back in one step. */
+const inOneStep = notes => notes.reduce((list, note) => {
+  const before = list.at(-1);
+  const isNext = note.kind === 'bills' && before?.kind === 'bills' && !note.bills.some(b => before.bills.some(other => other.id === b.id));
+  return isNext ? [...list.slice(0, -1), { ...before, bills: [...note.bills, ...before.bills] }] : [...list, note];
+}, []);
+
 // How to reverse each kind of action. Gives a Result, or only its text; nothing when it is gone already.
 const REVERSE = {
   entries: (ctx, { batchId, bills }) => removeTogether(ctx, { batchId, bills }),
@@ -201,7 +208,7 @@ const REVERSE = {
   /** Everything one message did, the last thing first. */
   async several(ctx, { list, about }) {
     let lines = [];
-    for (const { kind, ...data } of [...list].reverse()) {
+    for (const { kind, ...data } of inOneStep([...list].reverse())) {
       const result = await REVERSE[kind](ctx, data, { isOneOfMany: true }).catch(err => { if (isGone(err)) return null; throw err; });
       lines.unshift({ kind, text: result?.text ?? result });
     }

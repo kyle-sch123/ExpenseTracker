@@ -6,6 +6,7 @@ import { findMerchant } from '../config/merchants.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import { diffDays, extractDate, formatDay, relativeDay, toYmd } from '../utils/dates.js';
+import { listOf } from '../utils/text.js';
 import { clearSession, setSession, takeSession } from '../services/conversationState.js';
 import { ownEntry } from '../services/expenses.js';
 import { deleteSlips } from '../services/parts.js';
@@ -22,7 +23,7 @@ import { handleAdminAction } from './admin.js';
 import { isWhen, moveBill, newBill, payBills, skipOne } from './bills.js';
 import { redo } from './bringBack.js';
 import { PAID_CARD, answerCard } from './cards.js';
-import { IS_NO, IS_YES, chosenButton } from './answers.js';
+import { IS_NO, IS_OK, IS_YES, chosenButton } from './answers.js';
 import { leaveNow, ownBudget, runCommand } from './commands.js';
 import { isUndo, parseCorrection, parseNamedChange, readDivision, saysUndo } from './corrections.js';
 import { spellOut } from './emoji.js';
@@ -247,11 +248,20 @@ async function answerTyped(ctx, { kind, buttons, messageId, last, replyTo }, tex
   if (!buttons || (ctx.replyTo && ctx.replyTo !== messageId)) return false;
   const isWaiting = ['failed', 'asked'].includes(kind);
   const button = chosenButton(buttons, text, { isWaiting });
-  if (button?.id.startsWith('say:')) {
+  const chosen = button?.kept || button?.id;
+  if (chosen?.startsWith('say:')) {
     if (replyTo) ctx.replyTo = replyTo;
-    return button.id.slice(4);
+    return chosen.slice(4);
   }
-  if (button) return handleAction(ctx, button.id);
+  if (chosen) return handleAction(ctx, chosen);
+  // "Did you pay it, or does it come back every month?" "Yes." Then it asks again.
+  const choices = buttons.filter(b => b.title);
+  if (IS_YES.test(text) && (isWaiting || !IS_OK.test(text)) && choices.length > 1 && !choices.some(b => b.isYes || b.isNo)) {
+    const which = `🤔 Which one? Tap a button, or type ${listOf(choices.map(b => `*${b.title.replace(/^[^\p{L}\p{N}]+/u, '').toLowerCase()}*`), 'or')}.`;
+    const typed = buttons.filter(b => !b.title);
+    await (kind === 'failed' ? ctx.refuse(which, choices, { typed }) : ctx.ask(which, choices, { typed, replyTo }));
+    return true;
+  }
   // "Not yet" is what they say about a bill (bills.js).
   if (!isWaiting || !(CLOSES.test(text) || (IS_NO.test(text) && !/^not yet/i.test(text)) || (kind === 'asked' && isUndo(text)))) return false;
   await ctx.reply(CLOSED[kind] || CLOSED.default);
@@ -497,6 +507,7 @@ export async function handleAction(ctx, id) {
       }
       case 'leave': await leaveNow(ctx, action); return true;
       case 'never-mind': await ctx.reply('👍 OK, I left it as it is.'); return true;
+      case 'closed': await ctx.reply('That question is no longer open. Please send it again.'); return true;
       case 'trip': await replyRemoved(ctx, await deleteTrip(ctx.user, value), '↩️ Trip removed.'); return true;
       case 'wipe': {
         // Only while the question is open, so an old button cannot erase anything.

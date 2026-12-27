@@ -103,7 +103,8 @@ const REMIND = /^(?:please\s+)?(?:remind\s+(?:me|us)|don'?t\s+forget|reminder\s*
  * @returns {Promise<boolean>} false when the text is about something else
  */
 async function setCard(ctx, text, earlier) {
-  const about = aboutCards(ctx, text.replace(REMIND, ''));
+  // "My card limit is 20000": only a credit card has one that is worth noting.
+  const about = aboutCards(ctx, text.replace(REMIND, '').replace(/^((?:(?:my|our|the)\s+)?)card(?=\s+limit\b)/i, '$1credit card'));
   const said = about && readSettings(about.rest);
   if (!said) return false;
   const settings = { ...earlier, ...said, ...(said.creditLimit && { creditLimit: (await inOwnMoney(ctx, said.creditLimit)).amount }) };

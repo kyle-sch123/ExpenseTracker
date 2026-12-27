@@ -191,8 +191,8 @@ test('a question of one part is still asked, and answered in the next message', 
 
 test('what is not understood is said, and the rest is done', async () => {
   await talk(['save 500 holiday, coffee 45', 'no goal called "holiday"', '*Coffee*: *R 45.00*'], ['undo', 'Removed: 🍽️ *Coffee*']);
-  const many = Array.from({ length: 11 }, (_, i) => `lent person${'abcdefghijk'[i]} 10`).join('\n');
-  await talk([many, 'That is 11 things at once', 'I saved nothing yet']);
+  const many = Array.from({ length: 21 }, (_, i) => `lent kim${'abcdefghijklmnopqrstu'[i]} 10`).join('\n');
+  await talk([many, 'That is 21 things at once', 'I saved nothing yet']);
   assert.deepEqual([await open(), await entries()], [{}, []]);
 });
 

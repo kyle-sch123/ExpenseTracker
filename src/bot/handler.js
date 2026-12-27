@@ -80,15 +80,19 @@ async function respond(ctx, message) {
     case 'button': return handleText(ctx, message.button?.text);
     case 'interactive': {
       const choice = message.interactive?.button_reply || message.interactive?.list_reply;
-      if (choice?.id.startsWith('say:')) { // a whole sentence, as if they had typed it
+      if (!choice) return;
+      let { id } = choice;
+      if (/^(?:say|kept):/.test(id)) {
         const open = await ctx.takeOpen();
+        const button = open?.data?.buttons?.find(b => b.id === id);
         if (open?.step === 'done') ctx.last = open.data;
         // It is about what the question was about, which is not always the last expense.
-        if (open?.data?.buttons?.some(b => b.id === choice.id)) ctx.replyTo = open.data.replyTo || null;
+        if (button) ctx.replyTo = open.data.replyTo || null;
         else if (!(await repliedEntries(ctx))) ctx.replyTo = null;
-        return readText(ctx, choice.id.slice(4), { mayAsk: false });
+        if (id.startsWith('kept:')) id = button?.kept || 'closed';
+        if (id.startsWith('say:')) return readText(ctx, id.slice(4), { mayAsk: false }); // a whole sentence, as if they had typed it
       }
-      if (choice && !(await handleAction(ctx, choice.id))) await ctx.reply(HINT);
+      if (!(await handleAction(ctx, id))) await ctx.reply(HINT);
       return;
     }
     case 'image': return handleSlip(ctx, message.image, 'photo');
