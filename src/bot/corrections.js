@@ -11,8 +11,9 @@ import { SPAN_OF_TIME, addDays, addMonths, daysInMonth, extractDate, extractPeri
 import { findMerchant, normalizeMerchant } from '../config/merchants.js';
 import { categoryLabel, matchCategory } from '../config/categories.js';
 import { takeNumbers } from './longNumbers.js';
-import { PERSON } from './names.js';
-import { extractAmount, extractPayment, paymentMethod, readRhythm, takeAccount, takePrivate, takePromises } from './quickAdd.js';
+import { PERSON, canBeName } from './names.js';
+import { isForWork, nameOfPlace, readPlace } from './places.js';
+import { areClear, extractAmount, extractPayment, partsIn, paymentMethod, readRhythm, takeAccount, takePrivate, takePromises } from './quickAdd.js';
 
 const LAST_ONE = '(?:(?:the |my )?last(?: one| expense| entry| thing)?)';
 const UNDOING = `(?:undo(?: (?:that|it|this|${LAST_ONE}))?|reverse (?:that|it|this|${LAST_ONE})|take (?:that|it|this) back)`;
@@ -86,7 +87,11 @@ const MOVE_PART = new RegExp(`^(?:moved?|put|file)\\s+(${NUMBER})(?:\\s+of\\s+(?
 // "move the wine to gifts", "the doll was a gift": a line on the slip.
 const MOVE_LINE = /^(?:move|put|file)\s+(?!(?:it|that|this)\b)(?:the\s+|my\s+)?(\D{2,60}?)\s+(?:to|in|into|under|as)\s+(\D+)$/i;
 const LINE_WAS = /^(?:the|those|my)\s+(?!(?:category|shop|store|merchant|place|name|amount|total|price|payment|date|day|note|tip|budget|balance)\b)(\D{2,60}?)\s+(?:was|is|were|are)\s+(\D+)$/i;
-const WORK = /^(?:for\s+)?(?:work|business|the business|the office)$/i;
+// "Divide it: groceries 200, pets 150", "split into 200 groceries and 150 gifts", "it was groceries 200, pets 150": all of its parts.
+const SLIP = '(?:it|this|that|the\\s+(?:slip|bill|receipt|expense|amount|total|costs?))';
+const LIKE_THIS = '(?:into|in|as|between|over|like\\s+(?:this|so)|by\\s+category)';
+const DIVIDE_INTO = new RegExp(`^(?:(?:i|we|please|can\\s+you|now)\\s+)*(?:(?:divide|break)(?:\\s+${SLIP})?(?:\\s+(?:up|down))?(?:\\s+${LIKE_THIS})?|(?:split|share)(?:\\s+${SLIP}(?:\\s+up)?(?:\\s+${LIKE_THIS})?|\\s+(?:up\\s+)?(?:into|as)|(?=\\s*[:,])))(?:\\s*[:,]\\s*|\\s+)(?=\\S)`, 'i');
+const IT_WAS_PARTS = /^(?:it|that|this)\s+(?:was|is|had)\s*[:,]?\s*(?=\S)/i;
 
 // Who pays something back: "Acme", "my medical aid", "the client".
 const WHO = "(?:my\\s+|the\\s+)?(\\p{L}[\\p{L}\\p{M}\\d&'. -]{0,38}?)";
@@ -117,15 +122,27 @@ function readClaim(text) {
   return null;
 }
 
-/** "was for the kids" → "kids": the name in it, without the words around it. */
-export const nameOfPlace = text => text.trim().replace(/^(?:(?:was|is|were|are|goes|went|should\s+be|belongs?)\s+)?(?:(?:for|to|on|in|under|as|a|an|my|the)\s+)*/i, '');
-
-/** Where part of a slip belongs: "was a gift", "for the dogs", "for work". Null when that is no category. */
-export function readPlace(text, custom) {
-  const name = nameOfPlace(text);
-  if (WORK.test(name)) return { isBusiness: true };
-  const category = matchCategory(name, custom, { exact: true });
-  return category ? { category } : null;
+/**
+ * What a whole slip was, in parts: "divide it: groceries 200, pets 150", "it was half work, half private". People in the place of categories pay a part of it each.
+ * @param {string} input
+ * @returns {null | { action: 'divide', list: Object[] } | { action: 'split', people: string[], shares: Object[] } | { action: 'unknown-category', name: string }}
+ *   list: from partsIn(). Without any amount they have to be asked for.
+ */
+export function readDivision(input, { custom = [], today }) {
+  if (/^(?:split|shared?)\s*:?\s*\n/i.test(input.trim())) return null; // above a list: what is shared with somebody
+  const text = withoutSorry(tidy(input.trim().replace(/\s*\n\s*/g, ', ')), PLAIN_SOFTENERS).plain;
+  const isAsked = DIVIDE_INTO.test(text);
+  const [head] = text.match(DIVIDE_INTO) || text.match(IT_WAS_PARTS) || (/^(?:half|\d{1,3}\s?%)\s/i.test(text) ? [''] : []);
+  if (head === undefined || /\b(?:with|between)\s+\p{L}/iu.test(text.slice(head.length))) return null;
+  const list = partsIn(text.slice(head.length), { custom, isLoose: isAsked });
+  const strange = list.filter(p => p.isStrange);
+  const amounts = list.filter(p => p.amount || p.share);
+  if (!strange.length) return areClear(list) ? (isAsked || (head ? list.length > 1 : list.length > 1 && !list.some(p => p.amount)) ? { action: 'divide', list } : null) : isAsked && !amounts.length ? { action: 'divide', list } : null;
+  if (!isAsked || !amounts.length) return null;
+  if (strange.length < list.length) return { action: 'unknown-category', name: strange[0].name };
+  if (!list.every(p => p.amount && canBeName(p.name))) return null;
+  const { people, shares } = readPeople(list.map(p => `${p.name} ${p.amount}`).join(' and '), today);
+  return shares?.length === list.length ? { action: 'split', people, shares } : null;
 }
 
 // "Monthly", "make it a monthly bill", "every 3 months", and "make it a bill", which does not say how often.
@@ -141,7 +158,7 @@ export const isUndo = text => isOnly(UNDO, text);
 /** "Undo" itself, and not "delete that". */
 export const saysUndo = text => isOnly(JUST_UNDO, text);
 /** "Undo", "refund": said by itself this is about the last expense, whatever else the word can mean. */
-export const isAboutLast = text => isUndo(text) || isOnly(REFUND, text);
+export const isAboutLast = (text, ctx) => isUndo(text) || isOnly(REFUND, text) || Boolean(readDivision(text, ctx));
 
 const FIELD = '(?:category|date|day|amount|price|total|cost|shop|store|place|name|notes?|payment(?:\\s+method)?|tip)';
 // Each field, in the words that parseCorrection() reads.
@@ -246,7 +263,7 @@ export function goalDeadline(input, today) {
  * @param {{ today: string, custom?: Object[], accounts?: Object[], replying?: boolean }} context
  * @returns {null | { action: 'undo' } | { action: 'split', people: string[], ways?: number, shares?: { person: string, amount: number, currency: string|null }[] }
  *   | { action: 'repeat', recurring: Object } | { action: 'patch', patch: Object }
- *   | { action: 'divide', amount?: number, item?: string, category?: string, isBusiness?: boolean }
+ *   | { action: 'divide', amount?: number, item?: string, category?: string, isBusiness?: boolean, list?: Object[] } - list: from readDivision()
  *   | { action: 'claim', person?: string|null, amount?: number, currency?: string, drop?: boolean }
  *   | { action: 'ask', field: string|null } | { action: 'mistake' } | { action: 'tax' }}
  *   ask: what it should be, for one field or, without one, for any. mistake: something has to go, or to change. tax: kept for the
@@ -260,7 +277,7 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
   const whole = tidy(input);
   if (!whole || whole.length > 200) return null;
   // "Sorry, split with Sam", while "no claim" is something they say.
-  const text = aboutOne(withoutSorry(whole, PLAIN_SOFTENERS).plain);
+  const text = aboutOne(withoutSorry(whole, PLAIN_SOFTENERS).plain).replace(/\b(with|from)\s*:\s*(?=\S)/i, '$1 ');
   if (UNDO.test(text)) return { action: 'undo' };
   if (MISTAKE.test(text)) return { action: 'mistake' };
 
@@ -275,7 +292,8 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
   // "Share it" can also be said of what was kept private, see applyChange() in entries.js.
   const isShare = /^shared?\b/i.test(text) && { isShare: true };
   if (/^(?:(?:i|we)\s+)?(?:split|shared?)(?:\s+(?:it|this|that|the\s+(?:bill|cost)))$|^split$/i.test(text)) return { action: 'split', people: [], ...isShare };
-  if ((m = text.match(/^(?:split|shared?)\s+(?:(?:this|it|that|the\s+(?:bill|costs?))\s+)?(?:(\d{1,2})\s*ways?\s*)?(?:with\s+(?!(?:every(?:one|body)|the\s+(?:household|family|others))$)(.+))?$/i)) && (m[1] || m[2])) {
+  if ((m = text.match(/^(?:split|shared?|divided?)\s+(?:(?:this|it|that|the\s+(?:bill|costs?))\s+)?(?:by|in|into)\s+(\d{1,2})(?:\s+(?:parts?|ways?|pieces|people|shares))?$/i)) && m[1] > 1) return { action: 'split', people: [], ways: Number(m[1]) };
+  if ((m = text.match(/^(?:split|shared?|divided?)\s+(?:(?:this|it|that|the\s+(?:bill|costs?))\s+)?(?:(\d{1,2})\s*ways?\s*)?(?:with\s+(?!(?:every(?:one|body)|the\s+(?:household|family|others))$)(.+))?$/i)) && (m[1] || m[2])) {
     const { people = [], shares, ways = m[1] } = m[2] ? readPeople(m[2], today) : {};
     const count = m[2]?.match(/^(\d{1,2})\s+(?:(?:other|of\s+my)\s+)?\p{L}+$/u); // "with 2 friends": their names are asked
     const isNames = !count && people.every(name => !/\d/.test(name));
@@ -290,6 +308,8 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
   if (FOR_TAX.test(text)) return { action: 'tax' };
   const claim = readClaim(text);
   if (claim) return { action: 'claim', ...claim };
+  const parts = readDivision(input, { custom, today });
+  if (parts) return parts;
   if ((m = text.match(PART_OF_IT) || text.match(MOVE_PART))) {
     const place = readPlace(m[2], custom);
     const { amount } = extractAmount(m[1]) || {};
@@ -348,7 +368,8 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
     if (money && !money.rest) return patch(amountPatch(money));
   }
   if ((m = text.match(/^(?:date|day)\s*(?:is|was|to|:)?\s+(.+)$/i))) {
-    const { date } = extractDate(m[1], today);
+    const { date, rest } = extractDate(m[1], today);
+    if (date && /\d/.test(rest)) return null; // "day care 450 yesterday" is an expense
     return date ? patch({ date }) : null;
   }
   if ((m = text.match(/^(?:payment|paid)\s*(?:method)?\s*(?:is|was|by|with|via|using|:)?\s+(.+)$/i))) {
@@ -387,7 +408,7 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
     const change = instead ? inPlaceOf(instead[2], instead[1], context) || parseCorrection(`it was ${instead[2]}`, context) : besideEachOther(what, context);
     if (change) return change;
     if (/^(?:a\s+)?refund(?:ed)?$/i.test(what)) return patch({ refund: false });
-    if (WORK.test(what)) return patch({ isBusiness: false });
+    if (isForWork(what)) return patch({ isBusiness: false });
     if (/^(?:income|money in)$/i.test(what)) return patch({ type: 'expense' });
     const fields = readFields(what, context) || {};
     const field = DENIED.find(([key]) => key in fields)?.[1];

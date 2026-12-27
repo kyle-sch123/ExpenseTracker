@@ -65,7 +65,7 @@ export function wordsToDigits(text) {
     if (value === null || VAGUE.test(before) || /\d\s*$/.test(before) || /^\s*\d/.test(after)) return run;
     const isBig = words.some(word => HUNDRED.test(word) || THOUSAND.test(word) || MILLION.test(word));
     // "Thousand Hills 300", "the Grand Hotel 900": there is no number in front of these.
-    const isName = isBig && !words.some(word => /^\d/.test(word) || UNITS.has(word) || TENS.has(word)) && (words.at(-1) === 'grand' ? words.length < 2 : !GOES_ON.test(after));
+    const isName = (isBig && /^\s+west\b/i.test(after) && words.at(-1) === 'grand') || isBig && !words.some(word => /^\d/.test(word) || UNITS.has(word) || TENS.has(word)) && (words.at(-1) === 'grand' ? words.length < 2 : !GOES_ON.test(after));
     if (MONEY.test(after) || (isBig && !isName) || (value <= 12 && PER_PIECE.test(after))) return `${value}`;
     // "Coffee forty five", "lunch fifteen": the only amount there is. "Dinner for two" has none.
     const isOnly = !/\d/.test(text) && value >= 10;

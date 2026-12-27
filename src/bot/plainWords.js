@@ -2,6 +2,7 @@
 // rest of the bot reads. Only what is clear from its shape. Other sentences go to Gemini (see handler.js).
 
 import { inOneWord } from '../config/merchants.js';
+import { spreadOut } from './headings.js';
 import { plainNumbers } from './plainNumbers.js';
 
 const MAX_LENGTH = 300;
@@ -78,7 +79,7 @@ const STORIES = [
   [`^(?=[^\\d,]*\\s${MISHAP}\\b)([^\\d,]{4,60}?)[\\s,]+(?:(?:and|so)\\s+)*(?:i|we)\\s+(?:had\\s+to\\s+pay|have\\s+paid|ended\\s+up\\s+paying|paid|spent)${FOR_IT}\\s+${N}\\s+(?:for|on)\\s+${THE}([^\\d,]{2,60})$`, m => (isIt(m[3]) ? `${m[1]} ${m[2]}` : `${m[3]} ${m[2]}${note(m[1])}`)],
   // "They charged me 60 for delivery", "the plumber charged 800"
   [`^(?!(?:i|we)\\s)(?:the\\s+(?=\\p{L}{4}))?(?:([\\p{L}][^\\d,]{1,30}?)\\s+)(?:(?:has|have|just|only)\\s+)*charged\\s+(?:(?:me|us)\\s+)?(?:an?\\s+extra\\s+)?${N}(?:\\s+(?:for|on)\\s+${THE}([^\\d,]{2,50}))?$`,
-    m => (/^(?:they|he|she|the\s+shop)$/iu.test(m[1]) ? m[3] && `${m[3]} ${m[2]}` : m[3] ? `${m[3]} ${m[2]} at ${m[1]}` : `${m[1]} ${m[2]}`)],
+    m => (/^(?:(?:my|our)\s+)?bank$/i.test(m[1]) ? `bank charges ${m[2]}${note(m[3])}` : /^(?:they|he|she|the\s+shop)$/iu.test(m[1]) ? m[3] && `${m[3]} ${m[2]}` : m[3] ? `${m[3]} ${m[2]} at ${m[1]}` : `${m[1]} ${m[2]}`)],
   [`^${I}(?:got|was|were|been|get)\\s+charged\\s+(?:an?\\s+extra\\s+)?${N}\\s+(?:for|by|at)\\s+${THE}([^\\d,]{2,50})$`, m => `${m[2]} ${m[1]}`],
   // "Took the kids to the zoo, 380 for everyone"
   [`^${I}took\\s+(?:the|my|our)\\s+[\\p{L}]+(?:\\s[\\p{L}]+)?\\s+to\\s+${THE}([^\\d,]{2,40}?)[\\s,]+(?:(?:and\\s+)?(?:it|that|which)\\s+(?:cost|was)${FOR_IT}\\s+|for\\s+)?${N}(?:\\s+for\\s+(?:every(?:one|body)|all\\s+of\\s+us|the\\s+(?:whole\\s+)?family|us|them|both))?$`, m => `${m[1]} ${m[2]}`],
@@ -100,6 +101,7 @@ const ASIDE = new RegExp(`^${I}(?:put|set|keep|kept|putting|setting)\\s+(?:(?:as
 const INVOICE_PAID = new RegExp(`^(?:(?:the|my|our|a)\\s+)?([\\p{L}][^\\d,]{1,30}?)\\s+(?:(?:has|have|just|finally)\\s+)*(?:paid|settled)\\s+(?:(?:me|us)\\s+)?(?:for\\s+)?(?:(?:the|their|my|our)\\s+)?invoice\\s+(?:(?:no|nr|number)\\.?\\s*|#\\s*)?([\\w/-]*\\d[\\w/-]*)[\\s,:;-]+(?:of\\s+|for\\s+)?${N}$`, 'iu');
 
 // "We split it 50/50", "halves with Sam"
+const IN_PARTS = /^(.*\p{L}.*\d.*?)[\s,]+(?:(?:we|i)\s+)?split(?:\s+(?:it|that|this))?\s+(?:in(?:to)?|by)\s+(?:(\d{1,2})|half|two)$/iu; // "dinner 640 split in half"
 const HALVES = new RegExp(`^(?:(?:i|we|let'?s)\\s+)?(?:(?:split|shared?|went|go|going|did|do)\\s+)?(?:(?:it|that|this|the\\s+(?:bill|cost))\\s+)?(?:half[\\s-]?(?:half|sies)|halves|fifty[\\s-]fifty|50\\s?[/-]\\s?50|dutch)(\\s+with\\s+[^\\d]+)?$`, 'iu');
 
 // ── Words for a thing ────────────────────────────────────────────────────────
@@ -142,15 +144,52 @@ function onScreen(text) {
   return command === 'summary' && /\bmy\b/iu.test(text) ? 'my summary' : command || null; // without the others at home
 }
 
-function inShort(text) {
+// "Dinner 640 split with Sam (birthday)" is a remark about the dinner, and "split with Sam (200)" says what Sam pays.
+// "Split with Sam and Kim 200 each" is Sam 200 and Kim 200.
+const A_SUM = '(?:r\\s?)?\\d[\\d.,]*(?:\\s\\d{3}(?!\\d))*';
+const EACH = '(?:each|a\\s?piece|pp|p\\/p|per\\s+(?:person|head))';
+const WITH_PEOPLE = new RegExp(`^((?:.*\\d.*?[\\s,]+)?(?:(?:and|we|i|let'?s|please)\\s+)*(?:split|shared?|halved)\\s+(?:(?:it|that|this|the\\s+(?:bill|costs?)|\\p{L}[^\\d,]*\\s${A_SUM})\\s+)?(?:with|between|among(?:st)?)\\s+)(\\p{L}.*)$`, 'iu');
+const SPLIT_WITH = /^(.*\d.*?)([\s,]+(?:(?:and|we|i)\s+)*(?:split|shared?|halved)\s.*)$/iu;
+const WHAT_THEY_PAY = new RegExp(`\\s*\\(\\s*(${A_SUM}(?:\\s*${EACH})?)\\s*\\)`, 'giu');
+const HAS_SUM = new RegExp(`^[^\\d]+\\s${A_SUM}`, 'iu');
+const REMARK = /\s*\(([^()]*\p{L}[^()]*)\)/gu;
+const SAME_FOR_EACH = [
+  new RegExp(`^([^\\d]+?)[\\s,]+(?:(?:at|for|(?:they\\s+)?(?:(?:must|will|each|both|all)\\s+)*(?:pay|owe)(?:\\s+me)?)\\s+)?(${A_SUM})\\s*${EACH}(?:\\s+([^\\d,]+))?(,\\s.*)?$`, 'iu'),
+  new RegExp(`^([^\\d]+?)[\\s,]+(?:they\\s+)?each(?:\\s+(?:pays?|owes?)(?:\\s+me)?)?\\s+(${A_SUM})(?:\\s+([^\\d,]+))?(,\\s.*)?$`, 'iu'),
+];
+const JUST_WITH = new RegExp(`^(?!.*\\b(?:split|shared?|halved)\\b)(.*\\p{L}.*\\s\\S*\\d\\S*)[\\s,]+(with\\s+\\p{L}[^\\d]*\\s${A_SUM}\\s*${EACH})$`, 'iu'); // "dinner 640 with Sam and Kim 200 each"
+const THEY_PAY = new RegExp(`^((?:.*\\d.*?[\\s,]+)?)(\\p{L}[^\\d,]*?\\s(?:and|&|en)\\s+[^\\d,\\s]+)\\s+(?:(?:will|must|should|both|each|still)\\s+)*pay\\s+(?:me\\s+)?(?:back\\s+)?(${A_SUM})\\s*${EACH}$`, 'iu');
+const listed = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]);
+function withPeople(typed) {
+  const [, before, owing, sum] = typed.match(THEY_PAY) || [];
+  if (owing) return `${before}${owing} owe me ${sum} each`;
+  const [, split, said] = typed.replace(JUST_WITH, '$1 split $2').match(WITH_PEOPLE) || [];
+  if (!said) return typed;
+  const people = said.replace(WHAT_THEY_PAY, ' $1').replace(/(\d),(?=\d{3}(?!\d))/g, '$1');
+  const [, names, each, rest, more = ''] = SAME_FOR_EACH.map(pattern => people.replace(REMARK, '').match(pattern)).find(Boolean) || [];
+  const all = names?.split(/\s*,\s*(?:(?:and|&|en)\s+)?|\s+(?:and|&|en)\s+/i).filter(name => name && !/^(?:me|myself|i|us)$/i.test(name)) || [];
+  const [, what, how] = split.match(SPLIT_WITH) || [null, '', split];
+  const remarks = what ? [...people.matchAll(REMARK)].map(([, remark]) => ` (${remark})`).join('') : '';
+  const byName = how.replace(/\b(?:between|among(?:st)?)\s+$/i, 'with '); // with an amount behind each name
+  if (all.length) return `${what}${rest ? ` ${rest}` : ''}${remarks}${byName}${listed(all.map(name => `${name} ${each}`))}${more}`;
+  if (byName !== how && !what && !/\d|(?<!\p{L})(?:me|myself|us|i)(?!\p{L})/iu.test(typed)) return `${byName}${people}`; // "split between Sam and Kim", about the expense before it
+  if (byName !== how && HAS_SUM.test(people)) return `${what}${remarks}${byName}${people.replace(REMARK, '').replace(/^(?:me|myself|us)(?:\s*,\s*|\s+(?:and|&|en)\s+)/i, '')}`;
+  return remarks || people !== said ? `${what}${remarks}${how}${what ? people.replace(REMARK, '') : people}` : typed;
+}
+
+function inShort(typed) {
+  const text = withPeople(typed);
   const halves = text.match(HALVES);
   if (halves) return `split it${halves[1] || ''}`;
+  const ways = text.match(IN_PARTS);
+  if (ways) return `${ways[1]} split ${ways[2] || 2} ways`;
   const limit = LIMITS.map(pattern => text.match(pattern)).find(Boolean);
   if (limit && IS_LIMIT.test(text)) return `budget ${limit[2]} ${limit[1]}`;
   const aside = text.match(ASIDE);
   if (aside) return `save ${aside[1] || aside[2]}${aside[3] ? ` for ${aside[3]}` : ''}`;
   const invoice = text.match(INVOICE_PAID);
   if (invoice) return `received ${invoice[3]} from ${invoice[1]} for invoice ${invoice[2]}`;
+  if (text !== typed) return text;
   if ((text.match(/\d[\d.,]*(?:\s\d{3}(?!\d))*/g) || []).length !== 1) return null; // more amounts are more than one thing
   for (const [pattern, say] of STORIES) {
     const m = text.match(pattern);
@@ -167,10 +206,10 @@ function inShort(text) {
  */
 export function inPlainWords(typed) {
   if (typed.length > MAX_LENGTH) return typed;
-  const text = plainNumbers(inOneWord(typed));
+  const text = plainNumbers(spreadOut(typed.split('\n').map(inOneWord).join('\n')));
   if (ONLY_HELLO.test(text)) return 'hi';
   if (ONLY_THANKS.test(text) || ONLY_PRAISE.test(text)) return 'thanks';
-  const things = THINGS.reduce((said, [words, thing]) => said.replace(words, thing), text).replace(/[^\S\n]{2,}/g, ' ').trim() || text;
+  const things = text.split('\n').map(line => THINGS.reduce((said, [words, thing]) => said.replace(words, thing), line).replace(/\s{2,}/g, ' ').trim()).join('\n').trim() || text;
   if (things.includes('\n')) return things;
   const asked = askedFor(things);
   return onScreen(asked) || inShort(asked.replace(/[.!]+$/, '')) || asked;

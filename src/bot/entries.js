@@ -5,7 +5,7 @@ import { nanoid } from 'nanoid';
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
-import { cut } from '../utils/text.js';
+import { cut, listOf } from '../utils/text.js';
 import { addDays, extractDate, formatDay, fromYmd, readDeadline, relativeDay, todayIn, toYmd } from '../utils/dates.js';
 import {
   EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryEmoji, categoryLabel, matchCategory,
@@ -13,19 +13,20 @@ import {
 import {
   categoryOfShop, createEntries, deleteBatch, deleteEntry, latestEntry, ownEntry, payInFull, resolveReview, updateEntry,
 } from '../services/expenses.js';
-import { askToDelete, askWhatToUndo, cancel, replyBack, replyRemoved, restorePatch, reverse } from './undo.js';
+import { askToDelete, askWhatToUndo, cancel, putTogether, replyBack, replyRemoved, restorePatch, reverse } from './undo.js';
 import { listAccounts, withCards } from '../services/accounts.js';
 import {
   asListed, claimEntry, dropShares, firstName, housemateCalled, housematesOf, lastClaimant, nameKey, shareEntry, sharesOf, splitEntry,
 } from '../services/debts.js';
 import { getHousehold, memberName } from '../services/household.js';
-import { divideEntry, joinParts, slipParts, suggestParts } from '../services/parts.js';
+import { divideEntry, slipParts, suggestParts } from '../services/parts.js';
 import { createRecurring, dueAfter, isOnce, listRecurring, rhythm, shiftDue } from '../services/recurring.js';
 import { applyRuleToPast, deleteRule } from '../services/rules.js';
 import { clearSession, getSession, setSession } from '../services/conversationState.js';
 import { findMerchant, merchantKey, normalizeMerchant } from '../config/merchants.js';
 import { inOwnMoney } from './amounts.js';
-import { isUndo, parseCorrection, parseNamedChange, readPlace, readPromises, shopName } from './corrections.js';
+import { isUndo, parseCorrection, parseNamedChange, readName, readPromises, shopName } from './corrections.js';
+import { readPlace } from './places.js';
 import { firstDueDate, extractAmount, parseQuickAdd } from './quickAdd.js';
 import { REVIEW_TEXT, accountLine, asSlip, batchCard, billNote, cardLines, dividedCard, entryAmount, entryButtons, entryCard, entryLine, owedText, strayNote } from './messages.js';
 
@@ -141,11 +142,13 @@ export async function saveEntries(ctx, entries, { source = 'text', share = null,
     // It is saved, whatever is wrong with the split.
     notes.unshift(await share(saved[0]).catch(err => { if (err instanceof UserError) return `⚠️ Not split. ${err.message}`; throw err; }));
   }
-  let card = saved.length === 1 ? entryCard(claimed.length ? { ...saved[0], paidBack: 0 } : saved[0], { user, today, custom }) : batchCard(saved, { user, today, custom });
+  const cardOf = entry => entryCard(claimed.length ? { ...entry, paidBack: 0 } : entry, { user, today, custom });
+  let card = saved.length === 1 ? cardOf(saved[0]) : batchCard(saved, { user, today, custom });
   if (single[0].parts && saved.length === 1) {
-    const { entry, parts } = await divideEntry(user, saved[0].id, single[0].parts, { today });
-    saved[0] = entry;
-    card = dividedCard(entry, parts, { custom, today });
+    const divided = await divideNew(ctx, saved[0], single[0].parts);
+    if (divided.entry) saved[0] = divided.entry;
+    card = divided.card || cardOf(saved[0]); // all of it can be under something else now
+    notes.push(divided.note);
   }
   notes.push(await accountNote(user, saved.flatMap(movesOf), saved.map(e => toYmd(e.date)).sort().at(-1)));
   if (saved.length === 1) notes.push(await surpriseNote(user, saved[0]));
@@ -455,9 +458,85 @@ async function divideAs(ctx, entry, said) {
   return Boolean(read);
 }
 
+/**
+ * "Groceries 200, pets 150": what goes elsewhere. The part that was under it already stays, and otherwise the first of them takes its place.
+ * @param {Object[]} list - from partsIn() in quickAdd.js. One of them can be what is left of it
+ * @returns {{ text: string, isOpen?: boolean } | { patch: Object|null, parts: Object[], note: string|false }} text: why it is not done. isOpen: they did not say how much goes where
+ */
+function partsOver(entry, list) {
+  const money = n => formatMoney(n, entry.currency);
+  const whole = Math.abs(entry.total);
+  const nameOf = p => (p.isBusiness ? 'work' : categoryLabel(p.category || entry.category));
+  const open = list.filter(p => !p.amount && !p.share);
+  if (open.length > 1) {
+    const each = round2(whole / list.length);
+    return { text: `➗ How much of the *${money(whole)}* goes to ${listOf(list.map(nameOf))}? Send the amounts in that order, like *${list.map(() => each).join(', ')}*.`, isOpen: true };
+  }
+  // "Half groceries, half pets" is all of it, whatever it rounds to.
+  const isAll = list.every(p => p.share) && Math.abs(list.reduce((n, p) => n + p.share, 0) - 1) < 0.001;
+  const rest = open[0] || (isAll ? list.at(-1) : null);
+  const amounts = list.map(p => (p === rest ? 0 : p.amount || round2(whole * p.share)));
+  let sum = round2(amounts.reduce((n, a) => n + a, 0));
+  if (sum > whole) return { text: `🤔 That comes to *${money(sum)}*, and *${entry.merchant}* was ${money(whole)}, so I did not divide it.` };
+  if (rest && sum === whole) return { text: `🤔 That is all of the *${money(whole)}* already, so nothing is left for ${nameOf(rest)}. I did not divide it.` };
+  if (rest) { amounts[list.indexOf(rest)] = round2(whole - sum); sum = whole; }
+
+  const staysHere = p => (p.category || entry.category) === entry.category && (p.isBusiness ?? entry.isBusiness) === entry.isBusiness;
+  const parts = list.map(({ name, share, ...p }, i) => ({ ...p, amount: amounts[i] })).filter(p => !staysHere(p));
+  if (!parts.length) return { text: `👍 All of *${entry.merchant}* is under ${categoryLabel(entry.category)} already.` };
+  // The entry itself becomes one of the parts, and one that names no category ("the rest is for work") keeps the slip's own.
+  const own = parts.findIndex(p => (p.category || entry.category) === entry.category);
+  const [{ amount, note, ...patch } = {}] = sum === whole && parts.length === list.length ? parts.splice(Math.max(own, 0), 1) : [];
+  return {
+    // What a part does not say is as it was on the slip, and not as the first part is now.
+    parts: amount ? parts.map(p => ({ ...p, category: p.category || entry.category, isBusiness: p.isBusiness ?? entry.isBusiness })) : parts,
+    patch: amount ? { ...patch, ...(note && !entry.note && { note }) } : null,
+    note: sum < whole && parts.length < list.length && `The other ${money(round2(whole - sum))} stays under ${categoryLabel(entry.category)}.`,
+  };
+}
+
+/** Divide all of a slip in one go. */
+async function divideOver(ctx, { id }, list) {
+  const { user, today } = ctx;
+  const entry = await ownEntry(user, id);
+  if (entry.slipId) {
+    const [main, ...others] = await slipParts(user, entry);
+    return ctx.ask(`➗ *${main.merchant}* is divided already. Shall I put it together again? Then you can divide it anew.\n${dividedCard(main, others, ctx)}`, [
+      { id: `join:${main.id}`, title: '↩️ Put together', isYes: true }, { id: 'never-mind', title: 'Leave it', isNo: true },
+    ]);
+  }
+  const { text, isOpen, patch, parts, note } = partsOver(entry, list);
+  if (isOpen) {
+    const places = list.map(({ name, category, isBusiness }) => ({ name, category, isBusiness }));
+    const sentId = await ctx.reply(text, [{ id: `say:divide it: ${evenly(places, Math.abs(entry.total))}`, title: '➗ The same for each' }]);
+    return Promise.all([setSession(user.phone, 'parts', { id, places }), ctx.remember([sentId], [entry])]);
+  }
+  if (text) return ctx.reply(text);
+  if (!parts.length) return applyPatch(ctx, id, patch);
+  const changed = patch && await updateEntry(user, id, patch, { today, learn: false });
+  // Putting it together again also joins the notes of the parts.
+  const before = { ...(changed && restorePatch(changed.before, changed.entry)), ...(parts.some(p => p.note) && { note: entry.note }) };
+  return divide(ctx, id, parts, { before: Object.keys(before).length ? before : null, note });
+}
+/** The same amount for each of them, in words: "groceries 175, the rest pets". */
+export const evenly = (places, whole) => places.map(({ name }, i) => (i < places.length - 1 ? `${name} ${round2(whole / places.length)}` : `the rest ${name}`)).join(', ');
+
+/** Divide a slip that was only just saved. */
+async function divideNew(ctx, entry, list) {
+  const { user, today } = ctx;
+  const { text, isOpen, patch, parts, note } = partsOver(entry, list);
+  if (isOpen) return { note: `➗ To divide it, send how much goes where, for example *divide it: ${evenly(list, Math.abs(entry.total))}*.` };
+  if (text) return { note: text };
+  const main = patch ? (await updateEntry(user, entry.id, patch, { today, learn: false })).entry : entry;
+  if (!parts.length) return { entry: main };
+  const divided = await divideEntry(user, entry.id, parts, { today });
+  return { entry: divided.entry, card: paragraphs(dividedCard(divided.entry, divided.parts, ctx), note) };
+}
+
 /** What the caption of a slip asked for: "split with Sam", "claim from Acme", "the doll was a gift". */
 async function followCaption(ctx, entry, { action, ...said }) {
   const { user, today } = ctx;
+  if (said.list) return divideNew(ctx, entry, said.list);
   if (action === 'split') return { note: said.people.length ? await splitAs(ctx, entry, said) : '🤝 Who do you split it with? Reply for example *split with Sam*.' };
   if (action === 'claim') {
     const person = said.person || await lastClaimant(user);
@@ -472,16 +551,19 @@ async function followCaption(ctx, entry, { action, ...said }) {
   return { entry: left, card: dividedCard(left, parts, ctx) };
 }
 
-/** Move parts of an entry to other categories and show what goes where. */
-async function divide(ctx, id, input, { share } = {}) {
+/**
+ * Move parts of an entry to other categories and show what goes where.
+ * @param {{ share?: number, before?: Object|null, note?: string|false }} [options] - before: what the entry itself was, when that changed too
+ */
+async function divide(ctx, id, input, { share, before = null, note } = {}) {
   const { entry, parts, alerts } = await divideEntry(ctx.user, id, input, { today: ctx.today });
   const ids = parts.map(p => p.id);
-  const undo = `join:${entry.id}:${ids.join(',')}`;
+  const undo = `join:${entry.id}:${ids.join(',')}${before ? `:${JSON.stringify(before)}` : ''}`;
   const [main, ...others] = await slipParts(ctx.user, entry); // also what went elsewhere before this
-  const sentId = await ctx.reply(paragraphs(dividedCard(main, others, ctx), alerts), [
+  const sentId = await ctx.reply(paragraphs(dividedCard(main, others, ctx), note, alerts), [
     { id: undo.length <= 256 ? undo : `join:${entry.id}`, title: '↩️ Undo' }, { id: `edit:${entry.id}`, title: '✏️ Edit' },
   ]);
-  await Promise.all([ctx.remember(sentId, [entry]), ctx.done('parts', { id: entry.id, about: entry.id, parts: ids, share, messageId: sentId })]);
+  await Promise.all([ctx.remember(sentId, [entry]), ctx.done('parts', { id: entry.id, about: entry.id, parts: ids, share, before, messageId: sentId })]);
 }
 
 // ── Finding the entry someone means ──────────────────────────────────────────
@@ -505,7 +587,7 @@ export function purchases(entries) {
 const lastNote = ctx => (ctx.last?.kind === 'asked' ? ctx.last.last : ctx.last);
 
 /** The entry that "it" is: the one that the last message changed, split or claimed, or else the newest one. */
-async function lastOne(ctx) {
+export async function lastOne(ctx) {
   const { about } = lastNote(ctx) || {};
   return (about && await prisma.receipt.findFirst({ where: { id: about, userId: ctx.user.id } })) || latestEntry(ctx.user);
 }
@@ -530,31 +612,36 @@ export async function justNow(ctx) {
   return entry?.type === 'expense' && (last?.about || Date.now() - entry.createdAt < (last ? 24 * 60 : 10) * 60_000) ? entry : null;
 }
 
+/** What they logged in the last days, the newest first. */
+const logged = ({ user, today }, days) => prisma.receipt.findMany({
+  where: { userId: user.id, date: { gte: fromYmd(addDays(today, -days)) } }, orderBy: [{ createdAt: 'desc' }, { date: 'desc' }], take: 500,
+});
+
 /**
  * The newest entry with a name, as readName() read it: called that, with those words in it, or in that category.
  * @param {{ days?: number, among?: Object[]|null }} [options] - days: how long ago it was at most; among: the ones to choose from
  * @returns {Promise<null | { entry: Object, by: 'name'|'words'|'category' }>}
  */
 export async function findNamed({ user, today, custom }, { name, date, amount }, { days = 366, among = null } = {}) {
-  const all = among || await prisma.receipt.findMany({
-    where: { userId: user.id, date: { gte: fromYmd(addDays(today, -days)) } }, orderBy: [{ createdAt: 'desc' }, { date: 'desc' }], take: 500,
-  });
+  const all = among || await logged({ user, today }, days);
   const onDay = date ? all.filter(e => toYmd(e.date) === date) : all;
   const ofAmount = amount ? onDay.filter(e => Math.abs(e.total) === amount) : [];
   if (!name) return amount || !onDay.length ? (ofAmount.length ? { entry: ofAmount[0], by: 'name' } : null) : { entry: onDay[0], by: 'name' };
 
   const key = merchantKey(name);
-  const words = normalizeMerchant(name).split(' ').map(bare).filter(Boolean);
+  const words = normalizeMerchant(name).split(' ').filter(word => !/^(?:and|en)$/.test(word)).map(bare).filter(Boolean);
+  const isSeveral = /,|\s(?:and|en|&|\+)\s/i.test(name); // "checkers and coffee" is not Checkers
   const category = matchCategory(name, custom, { exact: true });
   // "Lunch" can be what was paid at Nando's, but "sushi" is not the "Coffee" that is there.
   const isLabel = text => [category, categoryLabel(category)].some(label => normalizeMerchant(label) === normalizeMerchant(text));
   const saysWhat = e => !isLabel(e.merchant) && Boolean(matchCategory(e.merchant, custom, { exact: true }));
+  const hasWords = e => {
+    const about = new Set(normalizeMerchant(`${e.merchant} ${e.note || ''}`).split(' ').map(bare));
+    return words.length > 0 && words.every(word => about.has(word));
+  };
   const isAlike = {
-    name: e => merchantKey(e.merchant) === key || Boolean(e.note && merchantKey(e.note) === key),
-    words: e => {
-      const about = new Set(normalizeMerchant(`${e.merchant} ${e.note || ''}`).split(' ').map(bare));
-      return words.length > 0 && words.every(word => about.has(word)) || (key.length > 3 && ` ${merchantKey(e.merchant)}`.includes(` ${key}`)); // "wool"
-    },
+    name: e => (merchantKey(e.merchant) === key || Boolean(e.note && merchantKey(e.note) === key)) && (!isSeveral || hasWords(e)),
+    words: e => hasWords(e) || (!isSeveral && key.length > 3 && ` ${merchantKey(e.merchant)}`.includes(` ${key}`)), // "wool"
     category: e => Boolean(category) && e.category === category && (isLabel(name) || !saysWhat(e)),
   };
   // What they remember of the amount may be wrong, so the name decides when it does not fit.
@@ -565,6 +652,34 @@ export async function findNamed({ user, today, custom }, { name, date, amount },
     }
   }
   return null;
+}
+
+const JOINT = /\s*,\s*(?:(?:and|en)\s+)?|\s+(?:and|en|&|\+)\s+/gi;
+/**
+ * "Coffee 45, water and lights and lunch": what they logged under each of these names. The longest name that fits comes first.
+ * @returns {Promise<null|{ entries: Object[], missing: string[] }>} null when it is one name, or none of them is there
+ */
+export async function findEachNamed(ctx, said, { most = 9 } = {}) {
+  const joints = [...said.matchAll(JOINT)];
+  if (!joints.length || joints.length >= most) return null;
+  const [starts, ends] = [[0, ...joints.map(m => m.index + m[0].length)], [...joints.map(m => m.index), said.length]];
+  let left = await logged(ctx, 366);
+  const [entries, missing] = [[], []];
+  for (let from = 0; from < starts.length; from++) {
+    let [entry, to] = [null, ends.length];
+    while (!entry && to > from) {
+      const named = readName(said.slice(starts[from], ends[--to]), ctx.today);
+      const found = named && (named.name || named.amount) && await findNamed(ctx, named, { among: left });
+      // "Coffee and lunch" is a kind of thing as well, but here it has to be a name.
+      if (found && (to === from || found.by !== 'category')) entry = found.entry;
+    }
+    if (entry) {
+      left = left.filter(e => e.id !== entry.id);
+      entries.push(entry);
+      from = to;
+    } else missing.push(said.slice(starts[from], ends[from]).trim().replace(/^(?:the|my|that|this|last)\s+/i, ''));
+  }
+  return entries.length ? { entries, missing } : null;
 }
 
 /** When what they mean was logged by someone else at home: says so. Null when it was not. */
@@ -650,7 +765,7 @@ export async function tryCorrection(ctx, text) {
   }
   const entry = replied ? replied[0] : ctx.replyTo ? null : await entryFor(ctx, change);
   if (entry && change.was && !hasBeen(entry, change.was) && isCalled(change.was)) return false;
-  if (!entry && (change.onlyNow || change.was) && !ctx.replyTo) return false;
+  if (!entry && (change.onlyNow || change.was || /^typo\b/i.test(text)) && !ctx.replyTo) return false; // Typo is a shop too
   if (!entry && change.action !== 'unknown-category') {
     await ctx.reply(ctx.replyTo ? unknownMessage : 'There is no recent expense to change. Reply to one of my messages to pick an older one.');
     return true;
@@ -872,6 +987,10 @@ export async function applyChange(ctx, entry, change, text) {
       { id: `as:${entry.id}:for work`, title: '💼 For work', also: '(?:my |the )?(?:work|business|job)' }, { id: `as:${entry.id}:tax medical`, title: '🩺 Medical', also: 'health|doctor|medicine' },
       { id: `as:${entry.id}:tax donation`, title: '🎁 Donation', also: 'charity' },
     ], { typed: ['home office', 'retirement', 'travel'].map(kind => ({ id: `as:${entry.id}:tax ${kind}`, title: kind })) });
+    return true;
+  }
+  if (change.list) {
+    await divideOver(ctx, entry, change.list);
     return true;
   }
   if (change.action === 'divide') {
@@ -1205,9 +1324,9 @@ export async function handleEntryAction(ctx, id) {
         return true;
       }
       case 'join': {
-        const entry = await joinParts(user, a, b ? b.split(',') : null);
+        const before = id.slice(`join:${a}:${b}:`.length);
         await clearSession(user.phone);
-        await ctx.reply(`↩️ Together again.\n${entryLine(entry, user, ctx.today, ctx.custom)}`);
+        await ctx.reply(await putTogether(ctx, { id: a, parts: b ? b.split(',') : null, before: before && JSON.parse(before) }));
         return true;
       }
       case 'item': { // "milk was 38", about the milk on a list

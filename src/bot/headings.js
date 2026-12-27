@@ -1,0 +1,140 @@
+// One word at the top that goes for each thing below it: "goals: holiday 10000, car 50000", "they owe me / sam 200 / lerato 300".
+// The same again with that word in front of each, which is what the rest of the bot reads. A heading above plain expenses
+// ("cash:", "checkers yesterday") is read in quickAdd.js.
+
+import { matchCategory } from '../config/categories.js';
+
+const MOST = 20; // things below one heading
+const MAX_LENGTH = 1000;
+
+const MINE = '(?:(?:my|our|the|all|new|other|set|add|here\\s+are|these\\s+are)\\s+)*';
+const THESE = '(?:\\s+(?:these|those|the\\s+following|all\\s+of\\s+(?:these|those|them)))?';
+const MONTH = '(?:january|february|march|april|may|june|july|august|september|october|november|december)';
+const RHYTHM = '(monthly|weekly|yearly|annual|annually|every\\s+(?:month|week|year)|fixed|recurring)';
+const EVERY = { week: ' weekly', year: ' yearly', annu: ' yearly' };
+const everySo = word => EVERY[String(word || '').toLowerCase().replace(/^every\s+/, '').slice(0, 4)] || '';
+
+const SUM = '(?:(?:r|zar|us\\$|[$€£])\\s?)?\\d[\\d.,]*k?(?:\\s\\d{3}(?!\\d))*';
+const NAME_FIRST = new RegExp(`^(\\p{L}[^\\d]*?)[\\s:=-]+(${SUM}(?![\\p{L}\\d]).*)$`, 'iu');
+const SUM_FIRST = new RegExp(`^(${SUM})\\s+(?:(?:to|from|for)\\s+)?(\\p{L}[\\p{L}' -]*)$`, 'iu');
+/** "Sam 200 for tickets", "200 to Sam": ["Sam", "200 for tickets"] */
+function whoAndSum(item) {
+  const [, who, sum] = item.match(NAME_FIRST) || [];
+  if (who) return [who, sum];
+  const [, first, name] = item.match(SUM_FIRST) || [];
+  return name ? [name, first] : null;
+}
+const ofSomebody = say => item => { const read = whoAndSum(item); return read && say(...read); };
+const HAS_SUM = /\p{L}.*\d|\d.*\p{L}/u;
+const withSum = say => (item, m) => (HAS_SUM.test(item) ? say(item, m) : null);
+
+// "Rent 8500 on the 1st" comes back, and "rent 8500" may be paid already.
+const COMES_BACK = /\b\d{1,2}(?:st|nd|rd|th)\b|\b(?:monthly|weekly|yearly|every|each|annual(?:ly)?)\b/i;
+
+const ON_LINES = list => list.join('\n');
+const billsOf = list => (list.some(item => COMES_BACK.test(item)) ? list.map(item => `bill ${item}`).join('\n') : `bills: ${list.join('; ')}`);
+
+// [the heading, what it says of one thing below it, how the things are put together again (each on its own line, unless it says so)]
+const HEADINGS = [
+  [`${MINE}(?:savings?\\s+)?goals?`, withSum(item => `goal ${item}`)],
+  [`${MINE}(?:(?:monthly|new|${MONTH})\\s+)?budgets?(?:\\s+limits?)?(?:\\s+for\\s+(?:(?:the|this|next)\\s+month|${MONTH}(?:\\s+20\\d\\d)?))?`, withSum(item => item), list => `budget: ${list.join(', ')}`],
+  [`${MINE}${RHYTHM}(?:\\s+(?:bills?|payments?|expenses?|costs?|debit\\s+orders?|subscriptions?))?`, withSum((item, m) => `bill ${item}${COMES_BACK.test(item) ? '' : everySo(m[1])}`)],
+  [`${MINE}(?:debit\\s+orders?|subscriptions?)`, withSum(item => `bill ${item}`)],
+  [`${MINE}bills?`, withSum(item => item), billsOf],
+  [`${MINE}(?:income|earnings|money\\s+(?:in|received)|received|inkomste)`, withSum(item => `received ${item}`)],
+  [`${MINE}(?:refunds?|refunded|money\\s+back)`, withSum(item => `refund ${item}`)],
+  [`${MINE}(?:(work|business|private|personal)\\s+)?trips?`, (item, m) => (/\d\s?km\b/i.test(item) ? `${m[1] ? `${m[1]} ` : ''}trip ${item}` : null)],
+  ['(?:(?:they|these|people|friends|(?:the\\s+)?(?:people|ones)\\s+who|who)\\s+)?(?:(?:all|still|both)\\s+)*owes?\\s+(?:me|us)(?:\\s+money)?|owed\\s+to\\s+(?:me|us)', ofSomebody((who, sum) => `${who} owes me ${sum}`)],
+  ['(?:who\\s+)?(?:i|we)\\s+(?:still\\s+)?owe(?:\\s+(?:them|people|money(?:\\s+to)?))?', ofSomebody((who, sum) => `i owe ${who} ${sum}`)],
+  ['(?:(?:i|we)\\s+)?lent(?:\\s+(?:out|money(?:\\s+to)?))?', ofSomebody((who, sum) => `lent ${who} ${sum}`)],
+  ['(?:(?:i|we)\\s+)?(?:still\\s+)?(?:(?:must|have\\s+to|need\\s+to|to)\\s+(?:still\\s+)?pay|remind\\s+(?:me|us)(?:\\s+(?:to\\s+pay|about|of))?|reminders?|(?:payments?\\s+)?due|upcoming(?:\\s+payments?)?)', withSum(item => `must pay ${item}`), (list, isApart) => list.join(isApart ? '\n' : ', ')], // with commas the day at the end is for all of them
+  [`(?:please\\s+)?(?:delete|remove|scrap|erase)${THESE}`, item => item, list => `delete ${list.join(' and ')}`],
+].map(([words, say, together = ON_LINES]) => ({ heading: new RegExp(`^(?:${words})(?:\\s*(?::\\s*|\\n\\s*)|\\s+are\\s+)(?=\\S)`, 'iu'), say, together }));
+
+// Without anything in between: "goal holiday 10000, car 50000". Only when each of them has its own amount.
+const isBig = item => (item.match(/\d[\d.,\s]*k?/gi) || []).some(sum => /k$/i.test(sum) || Number(sum.replace(/[.,]\d{1,2}$|\D/g, '')) >= 1000);
+const isBought = item => /\b(?:taxi|uber|bolt|parking|toll)\b/i.test(item) || ['dining', 'groceries', 'gas', 'airtime'].includes(matchCategory(item.replace(/\s*(?:[r$€£]\s?)?\d[\d.,\s]*k?/gi, ' ').trim()));
+const INLINE = [
+  [/^(?:(?:new|set|add|my)\s+)*goals\s+(?=\p{L})/iu, item => `goal ${item}`],
+  // "Goal holiday 10000, coffee 45" is a goal and an expense.
+  [/^(?:(?:new|set|add|my)\s+)*goal\s+(?=\p{L})/iu, (item, i, _, isApart) => (i === 0 || isBig(item) || !(isApart || isBought(item)) ? `goal ${item}` : item)],
+  [/^(?:(?:new|set|add|my)\s+)*bills\s+(?=\p{L})/iu, item => item, billsOf],
+];
+// "Sam 200 and Lerato 300 owe me"
+const OWE_ME = /^(.*\d.*?)[\s,]+(?:(?:all|both|each|still)\s+)*owes?\s+(?:me|us)(?:\s+money)?$/isu;
+
+const CUT = /\s*\n\s*|\s*;\s*|,\s+|,(?=\p{L})|\s+(?:and|en|&)\s+/giu;
+const BULLET = /^\s*(?:[-*•]|\d{1,2}[.)])\s+/;
+
+/** The things in a list. "Water and lights 1200" is one of them: a part without a number goes with the next, or else with the one in front of it. */
+export function itemsOf(list) {
+  const pieces = [];
+  let from = 0;
+  let joint = '';
+  for (const m of [...list.matchAll(CUT), { 0: '', index: list.length }]) {
+    const text = list.slice(from, m.index).replace(BULLET, '').trim();
+    if (text) pieces.push({ text, joint });
+    joint = m[0];
+    from = m.index + m[0].length;
+  }
+  const items = [];
+  let open = ''; // still without a number
+  for (const [i, { text, joint: before }] of pieces.entries()) {
+    const isWord = !/\d/.test(text);
+    const next = pieces[i + 1];
+    const isBehind = isWord && !open && items.length > 0 && (!next || (/\p{L}|&/u.test(before) && !/\p{L}|&/u.test(next.joint)));
+    if (isBehind) items[items.length - 1] += `${before.includes('\n') ? ', ' : before}${text}`;
+    else if (isWord && next) open += `${open && before}${text}`;
+    else { items.push(`${open && `${open}${before}`}${text}`); open = ''; }
+  }
+  return items;
+}
+
+// "Goal holiday 10000 / budget groceries 3000": the second one says by itself what it is.
+const HAS_OWN = /^(?:(?:set|add|new|my)\s+)*(?:budgets?|bills?|lent|delete|remove|remind)\s+\p{L}.*\d/iu;
+
+/** @returns {string|null} the same, with what the heading says in front of each thing below it */
+function below(text) {
+  for (const { heading, say, together } of HEADINGS) {
+    const m = text.match(heading);
+    if (!m) continue;
+    const rest = text.slice(m[0].length);
+    // Names alone are only a list below "delete", and there each line or comma is one.
+    const items = /\d/.test(rest) ? itemsOf(rest) : rest.split(/\s*[\n;,]\s*/).map(item => item.replace(BULLET, '').trim()).filter(Boolean);
+    const said = items.length <= MOST ? items.map(item => (together === ON_LINES && HAS_OWN.test(item) ? item : say(item, m))) : [null];
+    return said.every(Boolean) ? together(said, rest.includes('\n')) : null;
+  }
+  return null;
+}
+
+// "Coffee / 45 / lunch / R120": each name with its amount below it, or above it.
+const ONLY_SUM = new RegExp(`^${SUM}(?:\\s?(?:rands?|bucks))?$`, 'i');
+function pairUp(text) {
+  const lines = text.split(/\n+/).map(line => line.trim()).filter(Boolean);
+  const isSum = lines.map(line => ONLY_SUM.test(line));
+  if (lines.length % 2 === 0 && lines.every((line, i) => isSum[i] === (i % 2 === 0) && (isSum[i] || !/\d/.test(line)))) return lines.flatMap((line, i) => (isSum[i] ? [] : [`${line} ${lines[i - 1]}`])).join('\n');
+  if (!isSum.includes(true) || !isSum.every((is, i) => !is || (i > 0 && !isSum[i - 1] && !/\d/.test(lines[i - 1])))) return text;
+  return lines.reduce((list, line, i) => (isSum[i] ? [...list.slice(0, -1), `${list.at(-1).replace(/\s*[:=-]$/, '')} ${line}`] : [...list, line]), []).join('\n');
+}
+
+/**
+ * @param {string} typed - on one line, or several
+ * @returns {string} the same text when no heading goes for each of them
+ */
+export function spreadOut(typed) {
+  if (typed.length > MAX_LENGTH || !/[\n:,]|\sand\s/i.test(typed)) return typed;
+  const text = pairUp(typed);
+  const spread = below(text);
+  if (spread) return spread;
+  for (const [head, say, together = ON_LINES] of INLINE) {
+    const items = head.test(text) ? itemsOf(text.replace(head, '')) : [];
+    const said = items.length > 1 && items.length <= MOST && items.every(item => HAS_SUM.test(item) && !head.test(item)) ? items.map((item, i) => (together === ON_LINES && HAS_OWN.test(item) ? item : say(item, i, items, text.includes('\n')))) : [null];
+    if (said.every(Boolean)) return together(said);
+  }
+  const [, list] = text.match(OWE_ME) || [];
+  const people = list ? itemsOf(list).map(whoAndSum) : [];
+  if (people.length > 1 && people.every(Boolean)) return people.map(([who, sum]) => `${who} owes me ${sum}`).join('\n');
+  const lines = text.split('\n');
+  if (lines.length > 1 && lines.every(line => /^(?:delete|remove)\s+(?!(?:all|both|last|my|the\s+last)\b)\S/i.test(line))) return `delete ${lines.map(line => line.replace(/^\S+\s+/, '')).join(' and ')}`;
+  return text;
+}

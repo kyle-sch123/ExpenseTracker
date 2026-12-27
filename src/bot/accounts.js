@@ -12,7 +12,7 @@ import {
 import { hasPaidBy } from '../services/expenses.js';
 import { isBillFor, listRecurring } from '../services/recurring.js';
 import { inOwnMoney, typed } from './amounts.js';
-import { readPlace } from './corrections.js';
+import { readPlace } from './places.js';
 import { accountNote, saveEntries } from './entries.js';
 import { accountLine, billNote, cardLines, clean, money } from './messages.js';
 import { extractAmount } from './quickAdd.js';

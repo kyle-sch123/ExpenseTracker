@@ -12,7 +12,9 @@ import { cut } from '../utils/text.js';
 import { findMerchant, inOneWord, normalizeMerchant } from '../config/merchants.js';
 import { categoryLabel, isIncomeCategory, matchCategory } from '../config/categories.js';
 import { spellOut } from './emoji.js';
+import { itemsOf } from './headings.js';
 import { takeNumbers } from './longNumbers.js';
+import { isCategoryName, nameOfPlace, readPlace } from './places.js';
 
 export const PAYMENT_METHODS = ['Cash', 'Card', 'Online', 'EFT'];
 
@@ -60,7 +62,10 @@ const AMOUNT = new RegExp(
   'giu'
 );
 // Numbers that describe something other than money: "2l milk", "10gb", "x2", "15%".
-const UNIT_AFTER = /^\s?(?:%|x\b|kg|kilos?\b|g\b|gr\b|grams?|mg|ml|l\b|lt\b|litres?|liters?|gb|mb|km|kms|cm|mm|m\b|min\b|mins|minutes?\b|hours?|hrs?|days?\b|weeks?\b|months?\b|years?\b|pack\b|packs\b|cases?\b|pcs|pieces?|pc|people|pax|st\b|nd\b|rd\b|th\b|am\b|pm\b|units\b|kwh|ppm\b|ways?\b|stars?\b|degrees\b|sleeps\b)/i;
+const UNIT_AFTER = /^\s?(?:%|x\b(?![\s-](?:ray|box)\b)|kg|kilos?\b|g\b(?![\s-]star\b)|gr\b|grams?|mg|ml|l\b(?!')|lt\b|litres?|liters?|gb|mb|km|kms|cm|mm|m\b(?!\s?(?:&|and|n)\s?m)|min\b|mins|minutes?\b|hours?|hrs?|days?\b|weeks?\b|months?\b|years?\b|pack\b|packs\b|cases?\b|pcs|pieces?|pc|people|pax\b|st\b|nd\b|rd\b|th\b|am\b|pm\b|units\b|kwh|ppm\b|ways?\b|stars?\b|degrees\b|sleeps\b)/i;
+// "450 case of beer", "450 day trip": one of them, for R 450. There is no other amount.
+const ONE_OF_THEM = /^\s(?:pack|case|piece|pc|day|month|year|week|hour|minute)\s+\p{L}/iu;
+const hasUnit = (token, after, all) => UNIT_AFTER.test(after) && !(all.length === 1 && token.value >= 100 && ONE_OF_THEM.test(after));
 
 // "3 nights 2400", "2 adults 1 kid 320", "airbnb 2400 3 nights": how many, next to what it cost.
 const COUNTED = '(?:nights?|days?|bottles?|cans?|tins?|loaves|cups?|glasses|plates?|slices?|pieces?|trays?|box(?:es)?|bags?|packs?|packets?|cases?|crates?|rooms?|tickets?|seats?|lines?|games?|rounds?|rides?|lessons?|sessions?|classes|adults?|kids?|child(?:ren)?|people|persons?|guests?|students?|pensioners?|large|medium|small)\\b';
@@ -83,7 +88,8 @@ const NAMED_NUMBERS = [
   /\b(?:card|account|acc|number)\s+ending\s+(?:(?:in|on|with)\s+)?\d{3,4}\b/gi,
   /\b\d\s+for\s+\d\b/gi, // "3 for 2"
   /\b\d{1,2}\s+to\s+\d{1,2}\b/gi, // "9 to 5"
-  /\b\d{1,5}[a-z]?\s+(?:\p{L}+\s+){1,2}(?:road|rd|street|str|st|avenue|ave|drive|dr|lane|close|crescent|way|straat|weg)\b/giu,
+  // "12 Long Street", and not "450 hard drive", "450 taxi one way" or "450 for street food"
+  /\b\d{1,5}[a-z]?\s+(?!(?:at|on|in|for|from|to|by|a|an|some)\s)(?:\p{L}+\s+){1,2}(?:road|rd|street|str|st|avenue|ave|(?<!\b(?:hard|flash|game|test|pen|thumb|usb|disk|charity|food)\s+)drive|dr|lane|close|crescent|(?<!\b(?:one|half|long|other|any|no)\s+)way|straat|weg)\b(?!\s+(?:food|trip|tax|market|parking|wear|toll|show)s?\b)/giu,
 ];
 // "bus 201 fare 18", "table 4 dinner 850": next to a real amount, the number after these is a label.
 const LABEL_BEFORE = /\b(?:room|flat|unit|stage|grade|size|level|platform|channel|block|erf|class|gate|table|hp|bus|route|job|invoice|quote|order|ref|reference|number|nr|model|version|day|week|episode|season|page|chapter|windows|iphone|galaxy|covid|playstation|stand|erf|plot|units|token)\s+(?:[a-z]\s+)?$/i;
@@ -92,7 +98,7 @@ const isLabel = (before, value) => LABEL_BEFORE.test(before) || (value < 100 && 
 
 // "dad ewallet me 300": the way it was sent is used as the word for sending it.
 const GAVE = '(?:sent|gave|paid|e-?wallet(?:ed)?|transferred|refunded|eft(?:\'?d|ed)?|payshap(?:ped)?|cash\\s?sen[dt]|deposited)';
-const INCOME_CUES = new RegExp(`^\\s*\\+|\\b(?:salary|salaris|got paid|been paid|was paid|get paid|received|receive|income|earned|earn|payslip|wages|bonus|13th cheque|commission|dividends?|cashback|sold|payout|paid out|winnings|won|tips|pay ?day)\\b|\\b${GAVE}\\s+(?:me|us)\\b|\\bgot\\s+(?:my|the|our)\\s+[\\p{L}\\s]{2,30}\\s+back\\b|\\bback from\\b|\\bfrom\\s+(?:a\\s+|my\\s+|the\\s+)?(?:customer|client)s?\\b|\\b(?:tenant|lodger|boarder)s?\\b|\\bgot\\s+(?:my|our|the)\\s+(?:\\p{L}+\\s+){0,3}(?:money|payout|pay|wages|share)\\b|\\bdeposit\\s+back\\b`, 'iu');
+const INCOME_CUES = new RegExp(`^\\s*\\+|\\b(?:salary|salaris|got paid|been paid|was paid|get paid|received|receive|income|earned|earn|payslip|wages|bonus|13th cheque|commission|dividends?|cashback|sold|payout|paid out|winnings|won|tips|pay ?day(?!\\s+loan))\\b|\\b${GAVE}\\s+(?:me|us)\\b|\\bgot\\s+(?:my|the|our)\\s+[\\p{L}\\s]{2,30}\\s+back\\b|\\bback from\\b|\\bfrom\\s+(?:a\\s+|my\\s+|the\\s+)?(?:customer|client)s?\\b|\\b(?:tenant|lodger|boarder)s?\\b|\\bgot\\s+(?:my|our|the)\\s+(?:\\p{L}+\\s+){0,3}(?:money|payout|pay|wages|share)\\b|\\bdeposit\\s+back\\b`, 'iu');
 // "domestic wages", "nanny's salary": what they pay somebody, and not what they earn.
 const WAGES_PAID = /\b(?:domestic|maid|housekeeper|cleaner|gardener|garden|nanny|au pair|staff|helper|worker|driver|employee)(?:\s+worker)?(?:'?s)?\s+(?:wages?|salary|pay|bonus)\b/i;
 // "got R500 from mom", "got 450 cash for the callout"
@@ -130,7 +136,7 @@ const NOT_SPENDING = [
   /^(?:turning|i'?m|i am|aged?)\s+\d/i,
   /\binterest(?:\s+rate)?\s+(?:is\s+|of\s+|at\s+)?\d{1,2}[.,]\d(?:\s?%|\s*$)/i, // "home loan interest 11.5" is a rate
   /^(?:i|we)(?:'ve\s+got|\s+(?:still\s+|only\s+)?have)\s+(?:r\s?)?\d[\d\s.,]*k?\s+left\b/i, // what they have, not what they spent
-  /^(?:room|flat|unit|stage|level|grade|size|day|week|windows|iphone|covid|channel|platform)\s+\d{1,3}\b(?!.*\d)|\bload\s?shedding\b|^stage\s+\d\b/i,
+  /^(?:(?:room|flat|unit|channel)\s+\d{1,3}|(?:stage|level|grade|size|day|week|windows|iphone|covid|platform)\s+\d{1,2})\b(?!.*\d)|\bload\s?shedding\b|^stage\s+\d\b/i,
   /\bmy (?:number|address|age|birthday) is\b|^i live\b/i,
   // Corrections of an earlier entry are read in corrections.js. What is left must not become a new expense.
   /^(?:no|nope|nee|not|sorry|oops|actually|i meant|meant|it was|that was|was|should be)\b|\bnot\s+r?\d|\binstead of\b|\bshould (?:be|have been)\b|\bmistake\b|\bwrong\b/i,
@@ -139,17 +145,20 @@ const NOT_SPENDING = [
   /^(?:(?:i|we|it|that|this|he|she|they|you)\s+)?(?:(?:(?:was|is|were|are|did|do|does|has|have|had|wo|ca|could|would|should)n'?t|cannot)\b|(?:(?:have|had|did|do|will|am|are)\s+)?(?:not|never)\b)|\b(?:was|is|were|are|did|does)n'?t\s+r?\s?[\d$€£]/i,
   /^(?:(?:no|nope|nee|ja|ag|sorry|oops|eish|askies|jammer)[\s,!.]+)+(?:it|that|dit)\s+(?:was|is)\b/i,
 ];
+// "Moving costs 4500", "legal costs 900": a name. "Coffee costs 45 there" is not.
+const COSTS_OF = '(?:moving|bank|legal|school|medical|funeral|burial|labour|travel|delivery|shipping|transport|transfer|running|admin|court|vet|installation|repair)';
 // Could be spending, could be something else: a second opinion first.
 const WORKED_OUT = new RegExp(`\\d\\s+(?:less|minus)\\s+r?\\s?\\d[\\d.,]*(?:\\s?%|\\s+${DISCOUNT}\\b)|\\btip\\s+(?:(?:of|was|is)\\s+)?\\d[\\d.,]*\\s?%|\\d\\s?%\\s*tip\\b`, 'gi'); // readMoney() works these out
 const UNSURE_CUES = [
   /\b(?:withdrew|withdrawal|withdraw|drew|took out|atm)\b(?!\s+(?:fees?|charges?)\b)/i, // moving money is not spending it
   /\b(?:job|quote|quotation)\b/i, // money in or money out?
-  /\b(?:less|minus|twice(?! an? (?:week|month|year)))\b|\bcosts\b|\bis always\b/i,
+  /\b(?:less|minus|twice(?! an? (?:week|month|year)))\b|\bis always\b/i,
+  new RegExp(`(?<!\\b${COSTS_OF}\\s+)\\bcosts\\b`, 'i'),
   // "Half of 900", "double what it was". "Half chicken 90" and "double burger 120" are just names.
   /\b(?:double|half)(?![- ]yearly)(?=\s*(?:$|[,.;]|r?\s?\d)|\s+(?:of|the|that|this|what|it|is|was|my|for|from|to|by|with|on)\b)/i,
   /\b(?:because|and then|after that|but)\b/i, // a story
   /\d\s?%/,
-  /=\s*(?:r\s?)?\d/i, // a sum that does not add up
+  /\d[^=]*=\s*(?:r\s?)?\d[\d.,]*(?![\d.,]|\s?(?:units?|kwh|l|lit\w*|kg|km)\b)/i, // a sum that does not add up, and not "coffee = 45"
 ];
 
 const FILLER = new Set([
@@ -273,7 +282,7 @@ export function readBillDay(input) {
 
 // "4800 in 10x", "24000 over 10 months", "900 in 4 payments over 6 weeks": a price that is paid in parts.
 const PLAIN_PARTS = '(?:(?:equal|monthly|weekly|easy|interest[- ]free)\\s+)*';
-const SPREAD = new RegExp(`\\s(?:(?:paid|paying|payable|spread|split)\\s+)?(?:in\\s+(\\d{1,2})\\s*(?:[x×](?![\\p{L}\\d])|${PLAIN_PARTS}(?:payments|instal+ments|parts|terms)\\b)|over\\s+(\\d{1,2})\\s*${PLAIN_PARTS}(months|weeks|payments|instal+ments|terms)\\b)(?:\\s+over\\s+(\\d{1,2})\\s+(months|weeks)\\b)?`, 'iu');
+const SPREAD = new RegExp(`\\s(?:(?:paid|paying|payable|spread|split)\\s+)?(?:in(?:to)?\\s+(\\d{1,2})\\s*(?:[x×](?![\\p{L}\\d])|${PLAIN_PARTS}(?:payments|instal+ments|parts|terms)\\b)|over\\s+(\\d{1,2})\\s*${PLAIN_PARTS}(months|weeks|payments|instal+ments|terms)\\b)(?:\\s+over\\s+(\\d{1,2})\\s+(months|weeks)\\b)?`, 'iu');
 // "6000 on lay-by 6 months", "6 months on terms": bought now, paid off month by month.
 const TERMS = "(?:(?:(?:on|op)\\s+)?(?:a\\s+)?(?:lay[- ]?b(?:ye?|uy)|b[êe]rekoop)|on\\s+(?:terms|account|credit))";
 // "laybye school shoes 600 3 months", "couch 9000 on account, 24 months": the same, with other words in between.
@@ -434,7 +443,7 @@ export function amountsIn(typed, today) {
   let text = typed;
   for (let day = findDate(text, today); day.date && day.found; day = findDate(text, today)) text = text.replace(day.found, found => ','.padEnd(found.length));
   const masked = NAMED_NUMBERS.reduce((s, named) => s.replace(named, m => m.replace(/\d/g, '_')), text);
-  const all = scanNumbers(masked).filter(t => t.marked || !(UNIT_AFTER.test(text.slice(t.end)) || COUNTED_AFTER.test(text.slice(t.end)) || isLabel(text.slice(0, t.index), t.value)));
+  const all = scanNumbers(masked).filter((t, _, found) => t.marked || !(hasUnit(t, text.slice(t.end), found) || COUNTED_AFTER.test(text.slice(t.end)) || isLabel(text.slice(0, t.index), t.value)));
   const tokens = all.filter(t => !isCount(t) || all.every(isCount));
   return tokens.map((t, i) => {
     const [before, behind] = [text.slice(tokens[i - 1]?.end ?? 0, t.index).split(/[,;.:](?:\s|$)/).pop(), text.slice(t.end, tokens[i + 1]?.index).split(/[,;.:](?:\s|$)/)[0]];
@@ -445,7 +454,7 @@ export function amountsIn(typed, today) {
 
 /** Best money amount in the text: a currency mark wins, otherwise the largest. */
 export function extractAmount(text) {
-  const found = scanNumbers(text).filter(f => f.marked || !UNIT_AFTER.test(text.slice(f.end)));
+  const found = scanNumbers(text).filter((f, _, all) => f.marked || !hasUnit(f, text.slice(f.end), all));
   if (!found.length) return null;
   const best = found.find(f => f.marked) || found.reduce((a, b) => (b.value > a.value ? b : a));
   return {
@@ -540,7 +549,7 @@ export function readMoney(input) {
   const loose = /\beach\b/i.test(text) && !tokens.some(t => t.product);
 
   // Units ("2l milk", "x 3") and what follows "at": a time, a price per litre, or part of a place name.
-  tokens = tokens.filter(t => t.marked || t.product || !(UNIT_AFTER.test(after(t)) || /(?:^|\s)[x×]\s*$/i.test(before(t))));
+  tokens = tokens.filter((t, _, all) => t.marked || t.product || !(hasUnit(t, after(t), all) || /(?:^|\s)[x×]\s*$/i.test(before(t))));
   tokens = tokens.filter(t => {
     if (t.marked || t.product || !/\bat\s+$/i.test(before(t))) return true;
     if (!/^\s+\p{L}/u.test(after(t)) || /^\s+(?:for|on|with|and)\b/i.test(after(t))) cuts.push([before(t).search(/\bat\s+$/i), t.end]);
@@ -618,11 +627,33 @@ const PAYMENT_PATTERNS = PAYMENT_WORDS.flatMap(([method, ...words]) => words.map
   };
 }));
 
+// A "sim card", a "new tap" and an "airport transfer" are what was bought, and not how it was paid.
+const NOT_HOW = new RegExp(`\\b(?:${[
+  "(?:sim|memory|micro\\s?sd|sd|id|birthday|b-?day|christmas|xmas|kersfees|verjaars?dag|greetings?|wedding|anniversary|thank\\s?you|get\\s?well|sympathy|invitation|valentine'?s?|(?:mother|father)'?s?\\s+day)\\s+(?:card|kaart)",
+  '(?:post|business|graphics?|video|sound|network|wi-?fi|library|myciti|gautrain|student|access|membership|loyalty|score|report|pokemon|playing|trading)\\s+card',
+  '(?:new|kitchen|bathroom|basin|sink|garden|shower|bath|water|mixer|outside|leaking|broken|(?:fix(?:ed|ing)?|repair(?:ed|ing)?|replaced?)(?:\\s+(?:the|a|my))?)\\s+tap',
+  'tap\\s+(?:washers?|repairs?|fixed|replaced|water|fittings?|dance|dancing|shoes)',
+  '(?:airport|shuttle|hotel|property|vehicle|car|ownership|title)\\s+transfer', 'transfer\\s+(?:fees?|costs?|duty|duties)',
+  "(?:schengen|us|usa|uk|american|british|chinese|china|indian?|tourist|student|work|transit|thai(?:land)?|vietnam(?:ese)?|turkish|turkey|australian?|canadian?|canada|europe(?:an)?|japan(?:ese)?|travel|visitor'?s?|holiday)\\s+visa",
+  'visa\\s+(?:for|to|application|appointment|fees?|costs?|run|extension|renewal)',
+  '(?:plug|power|data|licen[cs]e|demerit|light|network)\\s+points',
+  '(?:xbox|psn|playstation|steam|phone|airtime|printing|print|photocopy|itunes|nintendo|roblox)\\s+credit', 'credit\\s+(?:check|report|score|life|protection|insurance)',
+  'petty\\s+cash', 'cash\\s+(?:box|register|loan)',
+].join('|')})\\b`, 'gi');
+// "450 steam voucher" was bought. "Steam 450 voucher" was paid with one.
+const BOUGHT_VOUCHER = /^\W*(?:(?:i|we|paid|bought|spent|got)\s+)*(?:r\s?)?\d[\d.,]*\s+(?:(?:on|for)\s+)?(?:an?\s+)?(?!(?:with|by|using|via|cash|card|paid)\b)\p{L}[^\d]*?\s+voucher\s*$/iu;
+/** The same text, in which those words hang together. */
+const together = text => (BOUGHT_VOUCHER.test(text) ? text.replace(/\s+(?=voucher\s*$)/i, '\ue020') : text).replace(NOT_HOW, name => name.replace(/\s+/g, '\ue020'));
+const apart = ({ method, rest }) => ({ method, rest: rest.replace(/\ue020/g, ' ') });
+
 /** Payment words only count at the edges or after a cue, so "birthday card 45" is safe. */
-export function extractPayment(text) {
-  if (/\b(?:credit card|loan|card) (?:payment|repayment|bill|debt|instal?ment)\b/i.test(text)) {
-    return { method: null, rest: text };
-  }
+export const extractPayment = text => apart(paymentIn(together(text)));
+
+// "450 credit card payment" goes to the card.
+const OWED_ON_CARD = /\b(?:credit card|loan|card) (?:payment|repayment|bill|debt|instal?ment)\b/i;
+
+function paymentIn(text) {
+  if (OWED_ON_CARD.test(text)) return { method: null, rest: text };
   for (const { method, anywhere } of PAYMENT_PATTERNS) {
     for (const pattern of anywhere) {
       const m = text.match(pattern);
@@ -635,12 +666,15 @@ export function extractPayment(text) {
 }
 
 /** "coffee 45 card at Vida": the method straight after the amount. */
-function paymentAfterAmount(text) {
-  for (const { method, afterAmount } of PAYMENT_PATTERNS) {
-    const m = text.match(afterAmount);
-    if (m) return { method, rest: squeeze(`${text.slice(0, m.index + m[1].length)}${text.slice(m.index + m[0].length)}`) };
+function paymentAfterAmount(typed) {
+  const text = together(typed);
+  if (!OWED_ON_CARD.test(text)) {
+    for (const { method, afterAmount } of PAYMENT_PATTERNS) {
+      const m = text.match(afterAmount);
+      if (m) return apart({ method, rest: squeeze(`${text.slice(0, m.index + m[1].length)}${text.slice(m.index + m[0].length)}`) });
+    }
   }
-  return { method: null, rest: text };
+  return { method: null, rest: typed };
 }
 
 /** How it was paid, and the text without those words: "lunch 90 by card", "200 cash for sam". */
@@ -1018,8 +1052,8 @@ function parseSegment(input, context) {
 
   const wordsLeft = squeeze(text).split(' ').length;
   let payment = takePayment(squeeze(text));
-  // "bill credit card 2000": then it is what the bill is called.
-  if (asBill && !readMoney(payment.rest)?.rest) payment = { method: null, rest: squeeze(text) };
+  // "bill credit card 2000", "gift card 450", "store account 900": then it is what they paid for.
+  if ((asBill || ['Voucher', 'Store account'].includes(payment.method)) && !readMoney(payment.rest)?.rest) payment = { method: null, rest: squeeze(text) };
   // If removing the payment words also lost the amount, keep the original text.
   const money = readMoney(payment.rest) || readMoney(squeeze(text));
   if (!money) return null;
@@ -1151,12 +1185,13 @@ const TAIL = /\s+(?:on\s+(?:the|my)\s+way\s+(?:home|back|to\s+work)|(?:for\s+)?t
 // "The other day", "a few days ago": not today, and which day is still to be said.
 const SOME_DAY = /(?<=^|[\s,])(?:the\s+other\s+(?:day|night|week)|(?:(?:a\s+)?few|some|several|(?:a\s+)?couple\s+of)\s+(?:days|weeks)\s+(?:ago|back)|a\s+while\s+(?:ago|back)|some\s?time\s+(?:ago|back)|recently|earlier\s+(?:on\s+)?(?:this|in\s+the)\s+week)(?=$|[\s,])/i;
 
+const IS_COSTS = new RegExp(`\\b${COSTS_OF}\\s+costs$`, 'i');
 /** Drop filler words from both ends, keep the ones in the middle. */
 function cleanName(text) {
   const words = squeeze(text.replace(ASIDE, ' ')).replace(INTERJECTION, '').replace(/^((?:i|we)\s+)?(?:just\s+)?(?:re)?pa(?:id|y)\s+off\s+/i, '')
     .replace(HOW, '').replace(TAIL, '').split(' ').filter(Boolean);
   while (words.length && FILLER.has(words[0].toLowerCase())) words.shift();
-  while (words.length && FILLER.has(words[words.length - 1].toLowerCase())) words.pop();
+  while (words.length && FILLER.has(words[words.length - 1].toLowerCase()) && !IS_COSTS.test(words.join(' '))) words.pop();
   return cut(words.join(' ').replace(/^[^\p{L}\d\ue000-\ue009]+|[^\p{L}\d)!'+\ue000-\ue009]+$/gu, ''), 80);
 }
 
@@ -1233,23 +1268,83 @@ function splitSegments(typed, { today, custom }) {
 
 // "checkers 850 of which 200 gifts", "makro 1200, 300 of it was for work"
 // "checkers 450 including airtime 100": also a part of the 450, and nothing on top of it.
-const OF_WHICH = /^(.*?\d.*?)[\s,;.]+(?:of\s+which\s+(.+)|((?:r\s?)?\d[\d.,]*\s+of\s+(?:it|that|this|which)\s+.+)|incl(?:uding|udes|\.)?\s+(.*\d.*))$/iu;
+const OF_WHICH = /^(.*?\d.*?)[\s,;.]+(?:of\s+which\s+(.+)|((?:r\s?)?\d[\d.,]*\s+of\s+(?:it|that|this|which)\s+.+|half(?:\s+of\s+(?:it|that|this|which))?\s+(?:was|is|were|are)\s+.+)|incl(?:uding|udes|\.)?\s+(.*\d.*))$/iu;
+// "checkers 350, divide it: groceries 200, pets 150", "checkers 350 split into groceries 200 and pets 150"
+const DIVIDED_INTO = /^(.*?\d.*?)[\s,;.]+(?:(?:and|then|please|i|we|it\s+was)\s+)*(?:(?:split|divid\w+|break|broken)(?:\s+(?:it|this|that))?(?:\s+(?:up|down))?(?:\s+(?:into|in|as|over|between))?(?:\s*:)?\s+(?=\S)|(?=(?:half|\d{1,3}\s?%)\s.*\s(?:half|rest|\d{1,3}\s?%)\s))(.+)$/iu;
 
-/** One expense of which parts belong elsewhere, or null. `parts` are for services/parts.js. */
+// "The rest is pets", "pets the rest", "half groceries, half pets"
+const REST = '(?:the\\s+)?(?:rest|remainder|remaining|others?)(?:\\s+of\\s+(?:it|that|this))?';
+const THE_REST = new RegExp(`^${REST}(?=\\s|$)|\\s(?:(?:is|gets?)\\s+)?(?:for\\s+)?${REST}$`, 'i');
+const SHARE = /^(?:(half)|(\d{1,3})\s?%)(?:\s+of\s+(?:it|that|this))?(?=\s)|\s(?:(half)|(\d{1,3})\s?%)$/i;
+const OWN_USE = /^(?:private|mine|me|myself|us|ours)$/i;
+const NOT_FOR_WORK = /^(?:personal|home|family)$/i; // next to a part for work, and otherwise categories
+
+/**
+ * The parts of a slip and where they belong: "groceries 200, pets 150", "200 for work and the rest private".
+ * @param {string} list
+ * @param {{ custom: Object[], isLoose?: boolean }} options - isLoose: a name with the word of a category in it will do
+ * @returns {Array<{ name: string, amount?: number, share?: number, category?: string, isBusiness?: boolean, isStrange?: boolean, note?: string }>}
+ *   without an amount and a share it is what is left; isStrange: the name is no category
+ */
+export function partsIn(list, { custom, isLoose = false }) {
+  const read = said => {
+    const share = said.match(SHARE);
+    const money = share ? null : extractAmount(said);
+    const words = (share ? said.replace(SHARE, ' ') : money ? money.rest : said).trim().replace(/^(?:rand|of(?:\s+(?:it|that|this|which))?)\s+/i, '').replace(THE_REST, ' ');
+    const name = nameOfPlace(words);
+    const loosely = isLoose && matchCategory(name, custom); // "water and lights"
+    const place = OWN_USE.test(name) ? { isBusiness: false } : readPlace(name, custom) || (loosely ? { category: loosely } : null);
+    return {
+      name, ...(money && { amount: money.amount }), ...(share && { share: share[1] || share[3] ? 0.5 : Number(share[2] || share[4]) / 100 }),
+      ...(place && !isIncomeCategory(place.category) ? place : { isStrange: true }),
+      ...(place?.category && !isCategoryName(name, custom) && { note: titleCase(name) }),
+    };
+  };
+  const parts = itemsOf(list.replace(/(?<=[^\s,;:])\s+(?=half\b|\d{1,3}\s?%|(?:the\s+)?rest\b)(?<!\b(?:and|the|is|gets?|for)\s+)/gi, ', ')).flatMap(item => {
+    // "Groceries, pets 150" are two, and "water and lights 200" is one.
+    const pieces = item.split(/\s*[,;]\s*|\s+(?:and|en|&)\s+/i).filter(Boolean).map(read);
+    return pieces.length > 1 && pieces.every(p => !p.isStrange) && new Set(pieces.map(p => p.category || p.isBusiness)).size === pieces.length ? pieces : [read(item)];
+  });
+  const isForWork = parts.some(p => p.isBusiness);
+  return parts.map(({ category, note, ...p }) => (isForWork && NOT_FOR_WORK.test(p.name) ? { ...p, isBusiness: false } : { ...p, ...(category && { category }), ...(note && { note }) }));
+}
+/** Whether we know of every part how much it is: at most one of them is what is left. */
+export const areClear = parts => parts.length > 0 && parts.every(p => !p.isStrange) && parts.filter(p => !p.amount && !p.share).length <= (parts.length > 1 ? 1 : 0);
+
+/**
+ * Whether one message has an expense and how it is divided: "checkers 350, divide it: groceries 200, pets 150".
+ * With people in the place of categories it gives what to read instead: "dinner 640 split with sam 200 and kim 150".
+ */
+export function saysDivision(text, context) {
+  const m = text.match(DIVIDED_INTO);
+  if (!m) return null;
+  if (divided(text, context)) return true;
+  const all = partsIn(m[2], context);
+  const people = all.filter(p => !OWN_USE.test(p.name));
+  if (!people.length || !people.every(p => p.isStrange && /^\p{L}[\p{L}'-]*$/u.test(p.name) && !findMerchant(p.name, { isName: true }))) return null;
+  if (people.length > 1 && all.every(p => p.isStrange && p.amount)) return `${m[1]} split with ${people.map(p => `${p.name} ${p.amount}`).join(' and ')}`;
+  return people.length === 1 && all.length === 2 && all.every(p => p.share === 0.5) ? `${m[1]} split with ${people[0].name}` : null; // "half sam, half me"
+}
+
+/** One expense of which parts belong elsewhere, or null. `parts` are from partsIn(). */
 function divided(line, context) {
-  const m = line.match(OF_WHICH);
+  const which = line.match(OF_WHICH);
+  const m = which || line.match(DIVIDED_INTO);
   const head = m && parseSegment(m[1], context);
   if (!head?.merchant || head.type !== 'expense' || head.recurring) return null;
-  const parts = (m[2] || m[3] || m[4]).split(/\s*[,;]\s+|\s+(?:and|&|en)\s+/i).map(said => {
-    const money = extractAmount(said);
-    const name = (money?.rest || '').replace(/^(?:of\s+(?:it|that|this|which)\s+)?(?:(?:was|is|were|are|goes|went)\s+)?(?:(?:for|to|on|a|an|the|my)\s+)*/i, '');
-    if (/^(?:work|business)$/i.test(name)) return { amount: money.amount, isBusiness: true };
-    const category = money && matchCategory(name, context.custom, { exact: true });
-    return category && !isIncomeCategory(category) ? { amount: money.amount, category } : null;
-  });
-  const sum = round2(parts.reduce((n, p) => n + (p?.amount || 0), 0));
-  const elsewhere = parts.some(p => p?.isBusiness || (p && p.category !== head.category));
-  if (parts.every(Boolean) && sum < head.amount) return elsewhere ? { ...head, parts, unsure: undefined } : { ...head, note: head.note || cut(m[2] || m[3] || m[4], 80) };
+  if (!which) {
+    // "... yesterday", "... on card": about all of it. How it is divided is worked out once it is saved.
+    const day = extractDate(m[2], context.today);
+    const { method, rest } = extractPayment(day.rest || m[2]);
+    const parts = partsIn(rest, context);
+    if (!parts.every(p => !p.isStrange) || !(areClear(parts) || parts.length > 1)) return null;
+    return { ...head, date: head.date || day.date, paymentMethod: head.paymentMethod || method, parts, unsure: undefined };
+  }
+  const parts = partsIn(m[2] || m[3] || m[4], context);
+  if (areClear(parts) && round2(parts.reduce((n, p) => n + (p.amount || 0), 0)) <= head.amount) {
+    const isElsewhere = parts.some(p => p.isBusiness || (p.category && p.category !== head.category));
+    return isElsewhere ? { ...head, parts, unsure: undefined } : { ...head, note: head.note || cut(m[2] || m[3] || m[4], 80) };
+  }
   // "of which 100 was for mom" is no category. It stays one expense, with what they said about it.
   const amounts = (m[2] || m[3] || '').match(/\d[\d.,]*/g) || [];
   return amounts.length === 1 && extractAmount(amounts[0])?.amount < head.amount && !head.unsure ? { ...head, note: head.note || cut(m[2] ? `of which ${m[2]}` : m[3], 80) } : null;
@@ -1307,13 +1402,22 @@ const TOTAL_BEHIND = /^(?:so\s+|that'?s\s+|is\s+)?(\S+)\s+(?:in\s+total|total|al
 // "bread 20, milk 35, total 55 at spar": the shop is where the list was bought, and no part of the total.
 const SHOP_BEHIND_TOTAL = /([,;]\s*total\s+\S+)(\s+(?:at|@)\s+[^\d,;]+)$/i;
 
-/** A list under the name of a shop is one visit: one entry, with the lines as its items. */
-function oneVisit(shop, entries, total, custom) {
-  const known = findMerchant(shop, { isName: true });
+/**
+ * A list under the name of a shop is one visit: one entry, with the lines as its items.
+ * @param {{ basket?: string|null, isPlace?: boolean }} options - basket: the category of a list under "groceries" or "lunch", which is one
+ *   purchase too; isPlace: "Mike's butchery" is a shop, also when we never heard of it
+ */
+function oneVisit(shop, entries, { total, custom, basket = null, isPlace = false }) {
+  const known = basket ? null : findMerchant(shop, { isName: true });
   const sum = round2(entries.reduce((n, e) => n + e.amount, 0));
+  const isTip = e => e.merchant === 'Tip' && !e.category;
+  const tip = round2(entries.reduce((n, e) => n + (isTip(e) ? e.amount : e.tip || 0), 0));
   const [first] = entries;
+  const from = entries.find(e => e.accountId !== undefined);
   const clear = entries.every(e => e.type === 'expense' && e.merchant && !e.recurring && !e.unsure);
-  const unsure = !known || !clear || (total !== null && Math.abs(total - sum) > 0.005);
+  // "checkers 350: groceries 200, pets 150": not what was bought, but where it belongs.
+  const isDivided = clear && !basket && new Set(entries.map(e => e.category)).size > 1 && entries.every(e => isCategoryName(e.merchant, custom));
+  const unsure = !(known || basket || isPlace) || !clear || (total !== null && Math.abs(total - sum) > 0.005);
   return {
     type: 'expense',
     tags: [...new Set(entries.flatMap(e => e.tags))],
@@ -1322,14 +1426,198 @@ function oneVisit(shop, entries, total, custom) {
     ...(entries.some(e => e.isPrivate) && { isPrivate: true }),
     date: first.date,
     paymentMethod: entries.find(e => e.paymentMethod)?.paymentMethod || null,
+    ...(from && { accountId: from.accountId }),
     amount: total ?? sum,
     currency: first.currency,
-    merchant: known?.name || titleCase(cleanName(shop)) || null,
-    category: known?.category || matchCategory(shop, custom) || (new Set(entries.map(e => e.category)).size === 1 ? first.category : null),
-    categoryIsExplicit: false,
-    items: entries.filter(e => e.merchant).map(e => ({ name: e.merchant, total: e.amount })),
+    merchant: known?.name || titleCase(cleanName(shop) || shop) || null,
+    category: basket || known?.category || matchCategory(shop, custom) || (new Set(entries.map(e => e.category)).size === 1 ? first.category : null),
+    categoryIsExplicit: Boolean(basket),
+    ...(tip && { tip }),
+    ...(isDivided ? { parts: entries.map(e => ({ name: e.merchant, amount: e.amount, category: e.category })) }
+      : { items: entries.filter(e => e.merchant && !isTip(e)).map(e => ({ name: e.merchant, total: round2(e.amount - (e.tip || 0)) })) }),
     ...(unsure && { unsure }),
   };
+}
+
+// ── Lists with a heading ─────────────────────────────────────────────────────
+
+// "Expenses for the weekend", "please add these", "all cash": these words say nothing about what is below.
+const AROUND_A_HEADING = new Set([
+  'here', 'are', 'these', 'those', 'following', 'purchases', 'payments', 'transactions', 'transaction', 'items', 'item', 'things', 'thing', 'stuff', 'list', 'all', 'both', 'everything',
+  'save', 'track', 'daily', 'money', 'out', 'slips', 'slip', 'receipts', 'uitgawes', 'now', 'personal', 'ps', 'nb', 'fyi', 'btw', 'update', 'day', 'day\'s', 'so', 'far', 'account',
+]);
+// What stands below these was not spent, or is for a command to read.
+const NOT_SPENT_YET = /\b(?:(?:to|must|need|want|will|gonna|going\s+to|should)\s+(?:still\s+)?(?:buy|get|do|pay)|(?:shopping|grocery|wish|price|to-?do)\s?lists?|quot(?:e|es|ation|ations)|prices?|estimates?|budget|if|not|except|instead)\b/i;
+const NO_HEADING = /\b(?:owe[sd]?|skuld|lent|lend|loan(?:ed)?|borrow(?:ed)?|budgets?|goals?|bills?|debts?|salary|salaris|wages|income|earn(?:ed|ings)?|received|refund(?:s|ed)?|trips|delete|remove|undo|split|shared?|half|divid\w+|break|balances?|left|transfer\w*|moved?|saved|savings?|claims?|remind\w*|due|must|to\s+(?:pay|buy|get|do)|need\w*|want\w*|plan(?:s|ned|ning)?|if|quot\w+|prices?|estimates?|(?:shopping|wish)\s?list|options?|compare|instead|not|except|km)\b/i;
+// One purchase, however many lines it has.
+const BASKET = /^(?:(?:monthly|weekly|big|small|quick|family|sunday|work|office|business|team)\s+)?(?:groceries|grocery|(?:grocery|food)\s+shop(?:ping)?|(?<=(?:monthly|weekly|big|small|quick)\s+)shop(?:ping)?|veg(?:gies|etables)?|fruit(?:\s+(?:and|&)\s+veg(?:gies|etables)?)?|kruideniersware|inkopies|breakfast|brunch|lunch|dinner|supper|takeaways?|take-?out|ontbyt|middagete|aandete)$/i;
+const PLACE_NAME = /\b(?:shop|store|market|mark|butchery|butcher'?s?|slaghuis|bakery|pharmacy|chemist|apteek|restaurant|cafe|café|canteen|cafeteria|garage|salon|barber\w*|nursery|kiosk|spaza|bar|pub|grill|deli|supermarket|superette|hardware|boutique|pizzeria|roastery|mall|stall|bistro|diner|tavern|shebeen|winkel)$/i;
+// What was bought for it can be anything, so this is said with each of them.
+const PURPOSE = /\b(?:weekend|naweek|holidays?|vakansie|vacation|trip|getaway|road\s?trip|party|partytjie|wedding|troue|birthday|b-?day|verjaar\w*|anniversary|funeral|begrafnis|christmas|xmas|x-mas|kersfees|easter|paasfees|new\s+year'?s?|valentine'?s?|baby\s+shower|kitchen\s+tea|picnic|camping|festival|concert|event|function|conference|date\s+night|night\s+out|braai|house\s?warming|graduation|renovations?|month[\s-]?end|family|familie|mom|mum|dad|gran(?:ny|dpa|dma)?|ouma|oupa|wife|husband|sister|brother|parents|kids?|children|kinders|baby|school|house|car|garden|office)\b/i;
+// "Gifts: perfume 500, book 200" are gifts, and "wedding: shoes 700, petrol 600" are what they are.
+const HEADING_WINS = /\b(?:gifts?|presents?|geskenke|donations?|school|skool|education|varsity|university|cr[eè]che|pets?|dogs?|cats?|entertainment|petrol|diesel|fuel)\b/i;
+// "Bread 20, petrol 600" was not one visit for groceries.
+const NOT_FROM_A_SHELF = new Set(['gas', 'transport', 'utilities', 'airtime', 'entertainment', 'travel', 'insurance', 'subscriptions', 'fees', 'education', 'savings']);
+const isMeal = name => /breakfast|brunch|lunch|dinner|supper|take-?(?:aways?|out)|ontbyt|ete$/i.test(name);
+
+/**
+ * What a line without an amount says about everything below it: "checkers yesterday", "cash", "expenses for the weekend".
+ * @returns {null | { name: string, date: string|null, source: Object, currency: string|null, tags: string[], isBusiness: boolean, isPrivate: boolean }}
+ *   name: what is left of it, "" when that is nothing; source: how it was paid, or from which account
+ */
+function readHeading(line, { today, custom, accounts }) {
+  const tags = [];
+  const untagged = line.replace(/(?<!\S)#([\p{L}\d][\p{L}\d_-]*)/gu, (_, tag) => { tags.push(tag.toLowerCase()); return ' '; });
+  const { isPrivate, rest: open } = takePrivate(untagged.replace(/[()[\]*_~]/g, ' ').replace(/[\s:,.–—-]+$/, ''));
+  if (NOT_SPENT_YET.test(open)) return null;
+  const { date, rest: undated } = extractDate(open, today);
+  const { rest: unpaid, unkept, ...source } = takeSource(` ${undated} `, accounts);
+  const plain = squeeze(unpaid);
+  // "Cash" by itself is a way of paying too, so there is a word in front of it to look at.
+  const paid = [plain, `x ${plain}`].map(words => (source.accountId || source.paymentMethod ? {} : extractPayment(words))).find(p => p.method);
+  const unmarked = (paid?.rest ?? plain).replace(/^x(?=\s|$)/, '').trim();
+  const words = cleanName(unmarked).split(' ').filter(Boolean);
+  const isAround = word => word && (AROUND_A_HEADING.has(word.toLowerCase()) || FILLER.has(word.toLowerCase()));
+  while (isAround(words[0])) words.shift();
+  while (isAround(words.at(-1))) words.pop();
+  const said = words.join(' ').replace(/[^\p{L}\d)]+$/u, '');
+  const isWork = /^(?:work|business|office|company)$/i.test(said);
+  const currency = CURRENCY_WORDS[said.toLowerCase()] || null; // "euros / coffee 5"
+  const name = isWork || currency || (paid && said.toLowerCase().match(BANK_NAME)?.[0] === said.toLowerCase()) ? '' : said; // "fnb card"
+  const isOwn = name && custom.some(c => c.name.replace(/-/g, ' ') === name.toLowerCase());
+  if (/\d/.test(name) || words.length > 5 || (!isOwn && NO_HEADING.test(name)) || isSentence(name)) return null;
+  return {
+    name, purpose: unmarked.match(/^(?:(?:stuff|things|expenses?|spent)\s+)?(for\s.+)$/i)?.[1] || null, date, currency, tags,
+    source: { ...source, ...(paid && { paymentMethod: paid.method }), ...(unkept && { unkept }) },
+    isBusiness: isWork || tags.some(t => t === 'business' || t === 'work'), isPrivate: Boolean(isPrivate),
+  };
+}
+const NOTHING = { name: '', purpose: null, date: null, source: {}, currency: null, tags: [], isBusiness: false, isPrivate: false };
+const isPaid = source => source.accountId !== undefined || Boolean(source.paymentMethod);
+
+/** What kind of heading a name is: 'none' without a name, one visit to a 'shop' or a 'place', 'rides', a 'basket', a 'topic' of separate purchases, or 'unknown'. */
+function headingKind({ name, purpose }, { custom }, isMarked) {
+  if (!name) return 'none';
+  const known = findMerchant(name, { isName: true });
+  if (known) return known.category === 'transport' ? 'rides' : 'shop';
+  if (BASKET.test(name)) return 'basket';
+  if (PLACE_NAME.test(name) && !purpose) return 'place';
+  return isCategoryName(name, custom) || purpose || isMarked || PURPOSE.test(name) ? 'topic' : 'unknown';
+}
+
+/** Two headings under each other: "monday", and then "checkers". */
+const both = (one, two) => (one && !two.isOdd ? {
+  name: two.name || one.name, purpose: two.name ? two.purpose : one.purpose, date: two.date || one.date, source: isPaid(two.source) ? two.source : one.source,
+  currency: two.currency || one.currency, tags: [...one.tags, ...two.tags], isBusiness: one.isBusiness || two.isBusiness, isPrivate: one.isPrivate || two.isPrivate,
+} : two);
+
+/** "Cash: coffee 45, lunch 120", "school stuff - shoes 399, bag 250": a heading on the line of its list. Null when the words belong to the first thing. */
+function headingInFront(line, context) {
+  const m = line.match(/^([^:]{2,60}?)\s*:\s*(\S.*)$/) || line.match(/^([^\d]{2,60}?)\s+[-–—]+\s+(\p{L}.*)$/u);
+  const amounts = m ? scanNumbers(m[2]) : [];
+  if (!amounts.length || /\p{L}\s*:\s/u.test(m[2])) return null; // "petrol: 600, lunch: 85"
+  const heading = readHeading(m[1], context) || (NOT_SPENT_YET.test(m[1]) ? { ...NOTHING, name: m[1], isOdd: true } : null);
+  const isList = amounts.length > 1 && /^\p{L}/u.test(m[2]);
+  return heading && (isList || (!heading.name && line[m[1].length] !== ' ')) ? { heading, rest: m[2] } : null;
+}
+
+/**
+ * The parts of a message, each with the heading above it: "monday / coffee 45 / tuesday / petrol 600".
+ * @param {string[]} lines - an empty one keeps what is above it apart from what is below
+ * @returns {null | Array<{ heading: Object|null, kind: string, lines: string[], total: number|null }>}
+ */
+function sectionsOf(lines, context) {
+  const { custom } = context;
+  const isItem = line => Boolean(line) && Boolean(extractAmount(line));
+  const isSpaced = !lines.some((line, i) => isItem(line) && isItem(lines[i + 1])); // an empty line between each of them says nothing
+  const start = (heading = null, kind = 'none') => ({ heading, kind, lines: [], total: null });
+  const sections = [start()];
+  const onItsDay = ({ heading }) => (heading?.date ? { ...NOTHING, date: heading.date } : null); // a day goes on until there is another one
+  const open = (heading, kind) => {
+    const last = sections.at(-1);
+    const above = last.lines.length ? onItsDay(last) : last.heading;
+    if (!last.lines.length) sections.pop();
+    sections.push({ ...start(both(above, heading), heading.name || !above?.name ? kind : last.kind), ...(!last.lines.length && { total: last.total }) });
+  };
+  /** Whether a shop sells what is on these lines, as far as we know. */
+  const fits = (name, below) => {
+    const { category } = findMerchant(name, { isName: true }) || {};
+    return below.every(line => { const own = matchCategory(extractAmount(line)?.rest || '', custom); return !own || own === (category || 'groceries'); });
+  };
+
+  for (const [i, line] of lines.entries()) {
+    const section = sections.at(-1);
+    const rest = lines.slice(i + 1).filter(Boolean);
+    if (!line) {
+      // "Checkers / milk 35 / bread 20 / / petrol 600": the petrol was not bought there.
+      if (!isSpaced && section.lines.length && ['shop', 'place', 'basket'].includes(section.kind) && isItem(rest[0]) && !fits(section.heading.name, [rest[0]])) sections.push(start(onItsDay(section)));
+      continue;
+    }
+    const sum = extractAmount(line.match(TOTAL_LINE)?.[1] || '');
+    if (sum && !sum.rest) {
+      if (section.total !== null) return null;
+      section.total = sum.amount;
+      if (section.lines.length && rest.length) sections.push(start(onItsDay(section)));
+      continue;
+    }
+    const front = headingInFront(line, context);
+    if (front) {
+      open(front.heading, front.heading.isOdd ? 'unknown' : headingKind(front.heading, context, true));
+      sections.at(-1).lines.push(front.rest);
+      // A shop with its list on one line: what is below is something else.
+      if (front.heading.name && rest.length) sections.push(start(onItsDay(sections.at(-1))));
+      continue;
+    }
+    // "Petrol 600 / at engen / lunch 85": it goes on below the line that it is about.
+    if (section.lines.length && lines[i - 1] && !isItem(line) && /^(?:at|with|from|for|by|@)\s+[^:]+$/i.test(line) && (rest.length || section.lines.length === 1)) {
+      section.lines.push(`${section.lines.pop()} ${line}`);
+      continue;
+    }
+
+    const isTop = !lines.slice(0, i).some(Boolean);
+    const read = /\p{L}/u.test(line) || !/\d/.test(line) || !extractDate(line, context.today).rest ? readHeading(line, context) : null;
+    const isOdd = !read && isTop && !/\d/.test(line) && line.split(/\s+/).length <= 5;
+    const heading = isOdd ? { ...NOTHING, name: line.replace(/[\s:,-]+$/, ''), isOdd } : read;
+    if (!heading) { section.lines.push(line); continue; }
+    const kind = isOdd ? 'unknown' : headingKind(heading, context, /:\s*$/.test(line));
+    if (rest.length) {
+      // In the middle of a list "bread" is a price that was forgotten, and no heading.
+      if (kind === 'unknown' && section.lines.length) return null;
+      open(heading, kind);
+      continue;
+    }
+    // "Coffee 45 / lunch 120 / cash": it can stand below them too.
+    const { lines: above, heading: other } = section;
+    const isTwice = (heading.date && other?.date) || (isPaid(heading.source) && isPaid(other?.source || {})) || (heading.name && other?.name);
+    if (isTwice || !above.length) return null;
+    if (heading.name && above.length === 1 && kind === 'shop') above[0] += ` at ${heading.name}`;
+    else if (heading.name && (!['shop', 'place'].includes(kind) || (!/^(?:at|from|@)\s/i.test(line) && !fits(heading.name, above)))) return null;
+    else if (heading.name) section.kind = kind;
+    section.heading = both(other, section.kind === kind ? heading : { ...heading, name: '' });
+  }
+  return sections.every(s => s.lines.length) ? sections : null;
+}
+
+/** What the heading says goes for each of them, unless they say something else themselves. */
+function underHeading(entries, { name, purpose, source, currency, tags, isBusiness, isPrivate }, kind, custom) {
+  const known = kind === 'rides' ? findMerchant(name, { isName: true }) : null;
+  const category = kind === 'topic' || kind === 'basket' ? matchCategory(name, custom) : null;
+  const saysNothing = isCategoryName(name, custom);
+  for (const e of entries) {
+    if (!e.recurring && !e.paymentMethod && e.accountId === undefined) Object.assign(e, source);
+    if (currency) e.currency ??= currency;
+    if (tags.length) e.tags = [...new Set([...e.tags, ...tags])];
+    if (isBusiness) e.isBusiness = true;
+    if (isPrivate) e.isPrivate = true;
+    if (e.type !== 'expense') continue;
+    // "Uber: work 85, home 90": two rides
+    if (known) { Object.assign(e, { note: e.note || e.merchant?.toLowerCase() || null, merchant: known.name, category: known.category, categoryIsExplicit: false }); continue; }
+    if (kind !== 'topic' && kind !== 'basket') continue;
+    if (category && !isIncomeCategory(category) && (!e.category || HEADING_WINS.test(name))) Object.assign(e, { category, categoryIsExplicit: true });
+    else if (!e.category) e.category = matchCategory(`${name} ${e.merchant || ''}`, custom); // "car: licence 900"
+    if (!saysNothing || e.category !== category) e.note = [e.note, purpose || titleCase(name)].filter(Boolean).join(', ');
+  }
+  return entries;
 }
 
 /**
@@ -1357,8 +1645,10 @@ export function parseQuickAdd(text, options) {
   return (spelled && readTyped(spelled, options)) || read;
 }
 
+const EXPENSES_ARE = /^((?:(?:my|our|the|all|today'?s|yesterday'?s)\s+)*(?:expenses?|spending|purchases?|costs|transactions?)(?:\s+(?:(?:for|of|from)\s+)?(?:today|yesterday))?)\s+(?:are|were|is|was)\s+(?=\p{L}[^\d\n]*\d.*\D\d)/iu;
 function readTyped(text, { today, custom = [], accounts = [], asBill = false, once = false }) {
-  const typed = setNumbersAside(tidyMessage(wordsToDigits(String(text || ''))));
+  // "What I spent today:" is a heading, and no question. "My expenses are coffee 45 and lunch 120" has one as well.
+  const typed = setNumbersAside(tidyMessage(wordsToDigits(String(text || ''))).replace(EXPENSES_ARE, '$1: ').replace(/^(?:(?:here(?:'s| is)|this is)\s+)?what\s+(?=(?:i|we)\s+(?:have\s+)?(?:spent|bought|paid)\b[^\n?]{0,40}(?::|\n))/i, ''));
   const toPay = !asBill && MUST_PAY.test(typed);
   const input = toPay ? typed.replace(MUST_PAY, 'pay ') : typed;
   if (!input || looksLikeQuestion(input)) return null;
@@ -1366,63 +1656,46 @@ function readTyped(text, { today, custom = [], accounts = [], asBill = false, on
   const told = asBill ? input : takeClaim(input)?.rest.trim() || input;
   if (!asBill && NOT_SPENDING.some(cue => cue.test(told))) return null;
 
-  let lines = input.split(/\n+/).map(l => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim()).filter(Boolean);
+  let lines = input.split('\n').map(l => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim());
   if (lines.some(l => l.length > 600)) return null;
   // "keep these private" on a line of its own is about all of them.
-  const isAside = l => !takePrivate(l).rest;
-  let allPrivate = PRIVATE_FROM_HERE.test(input) || lines.some(isAside);
+  const isAside = l => l && !takePrivate(l).rest;
+  const allPrivate = PRIVATE_FROM_HERE.test(input) || lines.some(isAside);
   if (allPrivate) lines = lines.map(l => l.replace(PRIVATE_FROM_HERE, '')).filter(l => !isAside(l));
 
-  // A first line (or prefix) that is only a date applies to everything below.
-  let sharedDate = null;
-  const prefix = lines[0]?.match(/^([^:]{3,30}):\s*(.*)$/);
-  if (prefix) {
-    const { date, rest } = extractDate(prefix[1], today);
-    if (date && !rest.trim()) {
-      sharedDate = date;
-      if (prefix[2]) lines[0] = prefix[2];
-      else lines.shift();
-    }
-  } else if (lines.length > 1) {
-    const { date, rest } = extractDate(lines[0], today);
-    if (date && !rest.trim()) { sharedDate = date; lines.shift(); }
-  }
+  const context = { today, custom, accounts, asBill, once, toPay, allPrivate };
+  const sections = asBill ? [{ heading: null, kind: 'none', lines: lines.filter(Boolean), total: null }] : sectionsOf(lines, context);
+  const read = sections?.map(section => readSection(section, context, sections.length === 1));
+  return read?.every(entries => entries?.length) ? read.flat() : null;
+}
 
-  // "Checkers / milk 35 / bread 20 / total 55": a shop on top, a total at the bottom.
-  let total = null;
-  let shop = null;
-  const closing = lines.length > 1 ? lines[lines.length - 1].match(TOTAL_LINE) : null;
-  const sum = closing && extractAmount(closing[1]);
-  if (sum && !sum.rest) { total = sum.amount; lines.pop(); }
-  if (lines.length > 1 && !/\d/.test(lines[0]) && lines[0].split(/\s+/).length <= 5) {
-    const top = takePrivate(lines.shift());
-    allPrivate ||= top.isPrivate;
-    shop = top.rest.replace(/[\s:,-]+$/, '');
-  }
+/** The purchases in one part of a message. Null when one of its lines is something else. */
+function readSection({ heading, kind, lines: below, total: said }, { allPrivate, ...context }, isOnly) {
+  const { today, custom, accounts, asBill } = context;
+  let [lines, total, shop] = [below, said, ['shop', 'place', 'unknown'].includes(kind) ? heading.name : null];
+  const finish = (entries, as = kind) => dated(heading ? underHeading(entries, heading, as, custom) : entries, heading?.date, today);
 
-  // "spar: bread 20, milk 35", "at spar: …": the shop in front of a list.
-  // "Spar 103: bread 20, milk 35, eggs 48" says the total with it.
-  const front = !shop && lines.length === 1 && !asBill ? lines[0].match(/^(?:at\s+)?([^:\d]{2,30}?)(?:\s+(r?\s?\d[\d.,]*))?:\s*(\S.*[,;].*)$/i) : null;
+  // "Spar 103: bread 20, milk 35, eggs 48": the shop in front of its list, with the total.
+  const front = !heading?.name && lines.length === 1 && !asBill ? lines[0].match(/^(?:at\s+)?([^:\d]{2,30}?)\s+(r?\s?\d[\d.,]*):\s*(\S.*[,;].*)$/i) : null;
+  const sum = front && extractAmount(front[2])?.amount;
   if (front && findMerchant(front[1], { isName: true })) {
-    [, shop, , lines[0]] = front;
-    total ??= front[2] ? extractAmount(front[2])?.amount ?? null : null;
-  }
-  // "Lunch 205: burger 120, coke 85" is one lunch, when it adds up.
-  const plate = front?.[2] && !shop && round2(scanNumbers(front[3]).reduce((n, t) => n + t.value, 0)) === extractAmount(front[2])?.amount
-    ? parseSegment(`${front[1]} ${front[2]}`, { today, custom, accounts, asBill, once, toPay }) : null;
-  if (plate && !plate.recurring) {
-    const items = splitSegments(front[3], { today, custom }).map(s => parseSegment(s, { today, custom, accounts }));
+    [shop, lines] = [front[1], [front[3]]];
+    total ??= sum ?? null;
+  } else if (front && round2(scanNumbers(front[3]).reduce((n, t) => n + t.value, 0)) === sum) {
+    // "Lunch 205: burger 120, coke 85" is one lunch, when it adds up.
+    const plate = parseSegment(`${front[1]} ${front[2]}`, context);
+    const items = plate && !plate.recurring ? splitSegments(front[3], context).map(s => parseSegment(s, { today, custom, accounts })) : [];
     if (items.length > 1 && items.every(e => e?.merchant && !e.recurring && !e.isOdd)) {
-      const said = key => items.find(e => e[key])?.[key];
-      return dated([{
-        ...plate, date: plate.date || said('date'), paymentMethod: plate.paymentMethod || said('paymentMethod') || null, items: items.map(e => ({ name: e.merchant, total: e.amount })), ...(allPrivate && { isPrivate: true }),
-      }], sharedDate, today);
+      const found = key => items.find(e => e[key])?.[key];
+      return finish([{
+        ...plate, date: plate.date || found('date'), paymentMethod: plate.paymentMethod || found('paymentMethod') || null, items: items.map(e => ({ name: e.merchant, total: e.amount })), ...(allPrivate && { isPrivate: true }),
+      }]);
     }
   }
 
   const bare = lines.map(l => l.replace(PRIVATE_UP_TO_HERE, ''));
   const whole = lines.length === 1 && !asBill ? divided(bare[0], { today, custom, accounts }) : null;
-  if (whole) return dated([{ ...whole, ...((allPrivate || bare[0] !== lines[0]) && { isPrivate: true }) }], sharedDate, today);
+  if (whole) return finish([{ ...whole, ...((allPrivate || bare[0] !== lines[0]) && { isPrivate: true }) }]);
 
   const entries = [];
   for (const [i, line] of bare.entries()) {
@@ -1434,7 +1707,7 @@ function readTyped(text, { today, custom = [], accounts = [], asBill = false, on
     const lineTotal = lineSum && !lineSum.rest ? lineSum.amount : null;
     const segments = splitSegments(lineTotal === null ? line : listed.slice(0, comma), { today, custom });
     const parsed = segments.flatMap(s => {
-      const days = severalDays(s).map(day => parseSegment(day, { today, custom, accounts, asBill, once, toPay }));
+      const days = severalDays(s).map(day => parseSegment(day, context));
       // Two bills with one name would be one bill, so each is called after its day.
       if (days.length > 1) for (const p of days) if (p?.recurring?.weekday) p.note ??= titleCase(p.recurring.weekday);
       return days;
@@ -1442,9 +1715,9 @@ function readTyped(text, { today, custom = [], accounts = [], asBill = false, on
     if (parsed.some(p => !p)) return null;
     if (allPrivate || line !== lines[i]) for (const p of parsed) p.isPrivate = true;
     // One date at the end of a list belongs to the whole list.
-    const dated = parsed.filter(p => p.date);
-    if (parsed.length > 1 && dated.length === 1 && (parsed[0].date || parsed[parsed.length - 1].date)) {
-      for (const p of parsed) p.date ??= dated[0].date;
+    const withDay = parsed.filter(p => p.date);
+    if (parsed.length > 1 && withDay.length === 1 && (parsed[0].date || parsed[parsed.length - 1].date)) {
+      for (const p of parsed) p.date ??= withDay[0].date;
     }
     const folded = foldTips(parsed);
     if (lineTotal !== null && shop && bare.length === 1) total = lineTotal;
@@ -1455,17 +1728,39 @@ function readTyped(text, { today, custom = [], accounts = [], asBill = false, on
   payDeposit(entries);
   // "bread 20, milk 35, discount 10": money off the rest of the list.
   for (const [i, e] of entries.entries()) if (i && e.type === 'expense' && e.amount > 0 && /^(?:discount|off|korting)$/i.test(e.merchant || '')) Object.assign(e, { amount: -e.amount, category: entries[i - 1].category });
-  dated(entries, sharedDate, today);
-  // "spar 103, bread 20, milk 35, eggs 48": the shop with the sum of what follows is one visit, and not twice the money.
+
+  const basket = basketOf(heading, kind, entries, custom);
+  if (basket) return finish([oneVisit(heading.name, dated(entries, heading.date, today), { total, custom, basket })], 'none');
+  // "Durban / hotel 900 / food 300": no shop sells both.
+  const isTopic = kind === 'unknown' && !heading.isOdd && new Set(entries.map(e => e.category)).size > 1 && entries.every(e => e.category && !e.unsure) && entries.some(e => NOT_FROM_A_SHELF.has(e.category) || ['health', 'home'].includes(e.category));
+  if (shop && !isTopic) return finish([oneVisit(shop, dated(entries, heading?.date, today), { total, custom, isPlace: kind === 'place' })], 'none');
+  // "spar 103, bread 20, milk 35, eggs 48": the shop with the sum of what follows is one visit, and not twice the money. "Lunch 205 / burger 120 / coke 85" too.
   const [first, ...items] = entries;
-  const known = first.note || first.type !== 'expense' ? null : findMerchant(first.merchant, { isName: true });
-  // Only what such a shop sells: "checkers 100, lunch 60, taxi 40" are three expenses.
-  if (!shop && bare.length === 1 && items.length > 1 && known && items.every(e => e.merchant && (!e.category || e.category === known.category) && !findMerchant(e.merchant, { isName: true }))
-    && Math.abs(first.amount - round2(items.reduce((n, e) => n + e.amount, 0))) < 0.005) return [oneVisit(first.merchant, items, first.amount, custom)];
-  if (shop) return [oneVisit(shop, entries, total, custom)];
+  const isShop = e => Boolean(findMerchant(e.merchant, { isName: true }));
+  const isWhole = !heading?.name && isOnly && items.length > 1 && first.type === 'expense' && !first.note && !first.recurring && (isShop(first) || BASKET.test(first.merchant || ''))
+    // Only what such a shop sells, or what the categories are called: "checkers 100, lunch 60, taxi 40" are three expenses.
+    && items.every(e => e.type === 'expense' && e.merchant && !e.recurring && !isShop(e))
+    && (items.every(e => !e.category || e.category === first.category) || (isShop(first) && items.every(e => isCategoryName(e.merchant, custom))))
+    && Math.abs(first.amount - round2(items.reduce((n, e) => n + e.amount, 0))) < 0.005;
+  if (isWhole) {
+    const visit = oneVisit(first.merchant, dated(items, first.date || heading?.date, today), { total: first.amount, custom, basket: isShop(first) ? null : first.category });
+    const own = Object.fromEntries(['paymentMethod', 'accountId', 'isPrivate', 'isBusiness', 'claimFrom'].filter(key => first[key] ?? false).map(key => [key, first[key]]));
+    return finish([{ ...visit, ...own, tags: [...new Set([...first.tags, ...visit.tags])] }], 'none');
+  }
   // Without a shop the total line is only a check on the lines above it.
   if (total !== null && Math.abs(total - round2(entries.reduce((n, e) => n + e.amount, 0))) > 0.005) for (const e of entries) e.unsure = true;
-  return entries;
+  return finish(entries, kind === 'basket' || isTopic ? 'topic' : kind);
+}
+
+/** The category of a list that is one purchase: "groceries / bread 20 / milk 35", "lunch: burger 120, coke 85". Null when its lines are separate ones. */
+function basketOf(heading, kind, entries, custom) {
+  if (entries.length < 2 || entries.some(e => e.type !== 'expense' || e.recurring || findMerchant(e.merchant, { isName: true }))) return null;
+  const isGroceries = entries.every(e => e.category === 'groceries');
+  if (kind === 'topic') return isGroceries && /^shopping$/i.test(heading.name) ? 'groceries' : null;
+  if (kind !== 'basket') return null;
+  const isFood = isMeal(heading.name);
+  const fits = isFood ? e => !e.category || ['dining', 'groceries', 'other'].includes(e.category) : e => !NOT_FROM_A_SHELF.has(e.category);
+  return entries.every(fits) ? matchCategory(heading.name, custom) || (isFood ? 'dining' : 'groceries') : null;
 }
 
 /** First due date for a recurring entry, or null when nothing was said about it. */

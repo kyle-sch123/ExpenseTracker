@@ -230,7 +230,7 @@ const HELP_TOPICS = [
 *it was 50*, *category fuel*, *paid cash*, *that was yesterday*
 *wrong amount*, *it was not groceries*: and I ask what it should be
 *#holiday* adds a tag, *for work* marks it as business
-*200 of that was gifts*: part of it in another category
+*200 of that was gifts*, or *divide it: groceries 200, pets 150*: each part in its own category
 *uber is always transport*: and I remember it
 
 For an older expense, reply to my message about it, or say its name: *change coffee to 50*, *the spar one was yesterday*.`],

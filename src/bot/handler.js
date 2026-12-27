@@ -32,7 +32,7 @@ import { answerQuestionAtHome, askAboutPerson, askWhoGotIt } from './people.js';
 import { sumsIn } from './plainNumbers.js';
 import { inPlainWords } from './plainWords.js';
 import { severalThings } from './several.js';
-import { amountsIn, findAmount, isSentence, looksLikeQuestion, looksPrivate, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
+import { amountsIn, findAmount, isSentence, looksLikeQuestion, looksPrivate, parseQuickAdd, paymentMethod, saysDivision, takePrivate } from './quickAdd.js';
 import { isPhrase, isWhatTheySaid, needsYes } from './theirWords.js';
 
 // Longer than any amount, so without one there is nothing to save.
@@ -139,11 +139,13 @@ async function followRules(ctx, input, how = {}) {
   if (/\d.*\b(?:off|cheaper|discount|voucher|coupon)\b/i.test(text) && !ctx.replyTo && await tryDiscount(ctx, text)) return null;
   const same = await tryAllOfThem(ctx, text);
   if (same) return same === true ? null : followRules(ctx, same, how);
+  const division = saysDivision(text, ctx);
+  if (typeof division === 'string') return followRules(ctx, division, how); // people in the place of categories
   if (await severalThings(ctx, text, { source })) return null;
   // Someone who replies to a message, or says "undo", means an earlier expense.
   const followed = ctx.replyTo ? await tryFollowUp(ctx, text) : null;
   if (followed === true) return null;
-  if (!followed && (ctx.replyTo || isAboutLast(text)) && await tryCorrection(ctx, text)) return null;
+  if (!followed && (ctx.replyTo || isAboutLast(text, ctx)) && await tryCorrection(ctx, text)) return null;
   if (!followed && (await tryReturned(ctx, text) || await runCommand(ctx, text))) return null;
   // These two can say what to read in its place.
   const instead = followed || (followed === null && await tryFollowUp(ctx, text)) || await tryCorrection(ctx, text) || await changeByName(ctx, text);
@@ -221,7 +223,7 @@ function whichOfThem(ctx, text, entries) {
   const isUsed = amount => entries.some(e => Math.abs(e.amount) === amount);
   // An amount that is not in the text was worked out from what is: "450 less 50".
   const isClear = amounts.length < 2 || amounts.length > 4 || amounts.every(a => isUsed(a.amount)) || entries.some(e => e.type === 'income' || !found.some(a => a.amount === Math.abs(e.amount)));
-  return isClear ? null : amounts.map(a => ({ ...a, name: a.name.length > 30 || isSentence(a.name) ? '' : a.name }));
+  return isClear ? null : amounts.map(a => ({ ...a, name: a.name.length > 30 || isSentence(a.name) ? '' : a.name.replace(/\s+/g, ' ') }));
 }
 
 /** Null when someone used up their AI calls for the day. */

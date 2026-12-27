@@ -81,11 +81,11 @@ test('numbers next to the amount: which one it was, how many, and the price of o
     ['coffee 35 x3', '✅ *Coffee*: *R 105.00*', '📝 35 x 3'],
     ['3 muffins 35 each', '✅ *3 Muffins*: *R 105.00*', '📝 3 x 35'],
     ['tyres 4 at 800', '✅ *Tyres*: *R 3,200.00*', '📝 4 x 800'],
-    ['electricity 65 units R200', '✅ *Electricity 65 Units*: *R 200.00*'],
+    ['electricity 65 units R200', '✅ *Electricity*: *R 200.00*', '📝 65 units'],
     ['steam 9.99$', '✅ *Steam*: *$9.99'],
     ['home loan interest 11.5', "I didn't get that"],
   );
-  assert.deepEqual((await entries()).map(e => e[0]), ['3 Muffins', 'Coffee', 'Electricity 65 Units', 'Hotel', 'Lobola', 'Petrol 95', 'Shoes Size 7', 'Steam', 'Tyres']);
+  assert.deepEqual((await entries()).map(e => e[0]), ['3 Muffins', 'Coffee', 'Electricity', 'Hotel', 'Lobola', 'Petrol 95', 'Shoes Size 7', 'Steam', 'Tyres']);
 });
 
 test('a week ago is when it was paid, and not how often', async () => {

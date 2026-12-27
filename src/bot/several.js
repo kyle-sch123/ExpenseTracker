@@ -15,9 +15,11 @@ import { answerQuestion, parseQuestion } from '../services/questions.js';
 import { findRecurring } from '../services/recurring.js';
 import { owedAtHome } from '../services/repayments.js';
 import { inOwnMoney, typed } from './amounts.js';
+import { whenDue } from './bills.js';
 import { readClauses } from './clauses.js';
 import { runCommand } from './commands.js';
-import { claimFor, saveEntries, shareNote } from './entries.js';
+import { readName } from './corrections.js';
+import { claimFor, findNamed, saveEntries, shareNote } from './entries.js';
 import { changeByName } from './named.js';
 import { inSentence } from './names.js';
 import { parseQuickAdd, readMoney } from './quickAdd.js';
@@ -28,7 +30,8 @@ const MAX_ID = 256; // characters behind a button
 const CHANGES = /^(?:change|edit|fix|correct|update|set)\s/i;
 
 /** What only the database knows about a name. Each is looked up once. */
-function lookUp({ user }) {
+function lookUp(ctx) {
+  const { user } = ctx;
   const once = find => {
     const found = new Map();
     return name => {
@@ -42,6 +45,12 @@ function lookUp({ user }) {
     isPerson: once(name => isKnown(user, name)),
     isOpen: once(async name => (await openWithAny(user, name)).length > 0 || (await atHome('')).some(p => isCalled(p.person, name))),
     isBill: once(name => findRecurring(user, name).then(Boolean, err => { if (err.bills) return true; throw err; })),
+    // "Delete lunch, coffee 45": the coffee is there already, so it has to go too.
+    isLogged: once(async text => {
+      const named = readName(text, ctx.today);
+      const { entry, by } = (named?.name && named.amount && await findNamed(ctx, named, { days: 3 })) || {};
+      return Boolean(entry) && by !== 'category' && Math.abs(entry.total) === named.amount;
+    }),
     // "200 car" is about the goal "New car", and "200 carpet" is not.
     isGoal: once(async name => {
       const [goal, words] = [await findGoal(user, name), ` ${normalizeMerchant(name)} `];
@@ -164,8 +173,18 @@ function balancesApart(accounts, parts) {
 /** What can be typed in the place of a button that does not fit any more: "I owe it back: send *i owe Sam 50*". */
 const asWords = buttons => buttons.filter(b => b.id.startsWith('cmd:')).map(b => `_${b.title.replace(/^[^\p{L}\d]+/u, '')}: send *${b.id.slice(4)}*_`).join('\n');
 
+/** "When must the rent be paid?" and "when must the plumber be paid?" have one answer. */
+function askTogether(parts) {
+  const [first, ...others] = parts.filter(p => p.question?.step === 'bill' && p.question.data.asks === 'day');
+  if (!others.length) return;
+  first.texts = [whenDue([first, ...others].map(p => p.question.data.name))];
+  first.question.data.others = others.map(p => p.question.data.text);
+  for (const part of others) Object.assign(part, { texts: [], question: null });
+}
+
 /** One question can be open at a time. The others have to wait, or are answered with a whole sentence. */
 function oneQuestion(parts) {
+  askTogether(parts);
   const [first, ...more] = [...parts.filter(p => p.question), ...parts.filter(p => p.asks && !p.question)];
   for (const part of more) {
     if (part.note) part.texts.push(asWords(part.buttons || []));

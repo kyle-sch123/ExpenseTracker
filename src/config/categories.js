@@ -36,7 +36,7 @@ export const EXPENSE_CATEGORIES = [
     commute, public transport, itekisi, tekisi, school transport, car licence, car license, vehicle licence, vehicle license, licence renewal, license renewal,
     drivers licence, drivers license, driving lesson, mechanic, car repair, car battery, car parts, car payment, car instalment, car installment, vehicle finance,
     car finance, car loan, panel beater, wheel alignment, windscreen, brakes, brake pads, oil change, engine oil, motor oil, brake fluid, wipers, wiper blades, exhaust, clutch, puncture, license disc, panelbeater, panel beating, =service, =aa, roadworthy, number plates, towing, tow truck, motorbike, bicycle, bike,
-    scooter, bus ticket, train ticket, taxi ticket`) },
+    scooter, bus ticket, train ticket, taxi ticket, shuttle`) },
   { key: 'shopping',      label: 'Shopping',       emoji: '🛍️', color: '#c084fc', words: list(`
     clothes, clothing, shoes, sneakers, shirt, jeans, dress, jacket, electronics, phone, laptop, headphones, book, books, toy, toys, lay-by, layby, laybye, lay bye, gadget,
     camera, charger, cable, earphones, earbuds, speaker, tv, television, computer, monitor, keyboard, printer, handbag, backpack, skirt, pants, trousers, shorts, socks,
@@ -84,7 +84,7 @@ export const EXPENSE_CATEGORIES = [
   { key: 'travel',        label: 'Travel',         emoji: '✈️', color: '#0ea5e9', words: list(`
     flight, flights, hotel, airbnb, holiday, vacation, accommodation, visa, passport, car hire, car rental, luggage, guesthouse, lodge, bed and breakfast, plane ticket,
     air ticket, flight ticket, airport transfer, travel agent, tour, safari, camping, campsite, resort, backpackers, hostel, timeshare, cruise, forex, guest house, bnb, b&b, suitcase, suitcases,
-    =airport, conference, game drive, weekend away, shuttle to airport, =booking, road trip, weekend trip, ~trip`) },
+    =airport, conference, game drive, weekend away, =booking, road trip, weekend trip, ~trip`) },
   { key: 'personal',      label: 'Personal care',  emoji: '💇', color: '#f9a8d4', words: list(`
     haircut, hair, barber, salon, nails, spa, massage, cosmetics, makeup, beauty, personal care, grooming, laundry, laundromat, dry cleaning, drycleaning, tailor,
     alterations, perfume, cologne, waxing, tattoo, piercing, facial, manicure, pedicure, braids, wig, weave, lashes, hairdresser, haarkapper, eyelashes, eyebrows, hair dye, relaxer, threading,
@@ -188,7 +188,10 @@ export function matchCategory(text, custom = [], { exact = false, income = false
   // Their own category wins ("kids party"), unless a longer name has that word in it ("cat food" is not "food").
   const mine = inside.find(c => own.includes(c));
   const best = mine && !` ${inside[0].w} `.includes(` ${mine.w} `) ? mine : inside[0];
-  return best?.key || misspelt(haystack);
+  if (best) return best.key;
+  // "Tablet for the kids" is a tablet, also for the words that only count by themselves.
+  const what = singular(haystack.replace(/ (?:for|vir) .*$/, ''));
+  return EXPENSE.bySingular.get(what)?.[0].key || misspelt(haystack);
 }
 
 const LONG_WORDS = EXPENSE.words.filter(c => /^[a-z]{6,}$/.test(c.w));

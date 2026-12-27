@@ -18,7 +18,7 @@ Made for South Africa (rand, SARS tax years, VAT, local shops and banks). Runs o
 | **Save** for something | `goal holiday 10000 by december` · `save 500 holiday` |
 | **Share** with your household, or split a bill | `create household` · `gift 350 private` · `dinner 600 split with Sam` |
 | **Get it back** from an employer, a client or the medical aid | `flight 2450, claim from Acme` · `claims` |
-| **Divide** one slip over several categories | `200 of that was gifts` |
+| **Divide** one slip over several categories | `200 of that was gifts` or `divide it: groceries 200, pets 150` |
 | **Do your taxes**: business costs, VAT, travel logbook | `for work` · `trip 45km to client` · `tax` |
 | **Take it with you**: Excel, CSV, PDF, all your slips | `export` · `report last month` |
 | **Bring in** a bank statement (CSV or PDF) | send the file |

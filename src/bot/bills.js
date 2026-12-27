@@ -5,7 +5,7 @@ import { categoryEmoji } from '../config/categories.js';
 import { merchantKey } from '../config/merchants.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import { MONTHS, addDays, addMonths, diffDays, extractDate, formatDay, nearestMonthDay, relativeDay, toYmd, weekStart } from '../utils/dates.js';
-import { cut } from '../utils/text.js';
+import { cut, listOf } from '../utils/text.js';
 import { setSession } from '../services/conversationState.js';
 import {
   dueBetween, findRecurring, isOnce, listRecurring, monthlyCost, rhythm, skipRecurring, toPay, updateRecurring,
@@ -433,6 +433,8 @@ async function autoBill(ctx, name) {
 /** Whether a text only says when: "friday", "every month on the 1st". */
 export const isWhen = (text, today) => !extractDate(text, today, { future: true }).rest || extractFrequency(text)?.rest === '' || Boolean(readBillDay(text));
 
+export const whenDue = names => `When must ${listOf(names.map(name => `*${name}*`))} be paid? For example *friday*, *3 january* or *every month on the 1st*.`;
+
 /**
  * "Rent 8000 on the 1st", "the plumber 850 on friday". Asks for what is missing.
  * @param {{ once?: boolean }} [options] - once: a day without a rhythm means a single payment
@@ -452,6 +454,7 @@ export async function newBill(ctx, text, { once = false } = {}) {
 
   // "Remind me to pay rent tomorrow" must not turn the monthly rent into a single payment.
   const name = billName(named);
+  if (/^(?:card|cash|eft|online|debit\s+order)$/i.test(name)) return false; // "subscription 450 card" has no name yet
   const known = (once || !entry || entry.recurring.remaining === 1) && await knownBill(user, named);
   if (known) {
     const { note, buttons } = knownNote(ctx, known, entry?.amount);
@@ -460,13 +463,13 @@ export async function newBill(ctx, text, { once = false } = {}) {
   }
 
   const ask = async (asks, question) => {
-    await setSession(user.phone, 'bill', { text: said, once, asks });
+    await setSession(user.phone, 'bill', { text: said, once, asks, name });
     await ctx.reply(question);
     return true;
   };
   if (!entry) return ask('amount', `How much is *${name}*? A guess is fine: when you pay, you tell me what it really was.`);
   const { isGuess, date, day } = entry.recurring;
-  if (once && isGuess && !date && !day) return ask('day', `When must *${name}* be paid? For example *friday*, *3 january* or *every month on the 1st*.`);
+  if (once && isGuess && !date && !day) return ask('day', whenDue([name]));
 
   const { bill, note, buttons } = await saveBill(ctx, entry);
   await ctx.done('bills', { bills: [{ id: bill.id, before: bill.earlier }] });
@@ -477,6 +480,21 @@ export async function newBill(ctx, text, { once = false } = {}) {
 async function addBill(ctx, text) {
   if (/^(?:(?:this|that|it)\s+)?to\b/i.test(text)) return false; // "bill this to Acme" is a claim
   return (await newBill(ctx, text)) || ctx.reply('Tell me the name, the amount and when. For example: *bill netflix 199 monthly on the 5th*');
+}
+
+/** "Bills: rent 8500; netflix 199": paid just now, or what they pay every month? */
+export async function paidOrMonthly(ctx, said) {
+  const list = said.split(/\s*;\s*/);
+  const isOne = list.length === 1;
+  const question = `🤔 Did you pay ${isOne ? 'this, or does it' : 'these, or do they'} come back every month?\n${list.map(one => `• ${one.replace(/^./, c => c.toUpperCase())}`).join('\n')}`;
+  const buttons = [
+    { id: `log:${list.join('\n')}`, title: `✅ I paid ${isOne ? 'it' : 'them'}`, also: '(?:i )?(?:already )?paid(?: (?:them|it|all|these))?(?: (?:all|already|today))?' },
+    { id: `say:${list.map(one => `bill ${one}`).join('\n')}`, title: '🔁 Every month', also: '(?:they )?(?:come back )?(?:every|each|per|a) month|monthly|recurring|(?:they )?come back' },
+  ];
+  // Behind a button there is not much room.
+  const isLong = buttons.some(b => b.id.length > 250);
+  await (isLong ? ctx.refuse(`${question}\n\nSend the list again with *paid:* or *monthly:* above it.`) : ctx.refuse(question, buttons));
+  return true;
 }
 
 // ── Reminders ────────────────────────────────────────────────────────────────
@@ -500,6 +518,7 @@ async function askedToRemind(ctx, text) {
 // ── The list ─────────────────────────────────────────────────────────────────
 
 export const BILL_COMMANDS = [
+  [/^bills:\s+(.*\d.*)$/i, (ctx, m) => paidOrMonthly(ctx, m[1])],
   [/^(?:what(?:'?s|\s+is|\s+are)?|which(?:\s+\p{L}+){0,2}|how\s+much)\b[^\d?]{0,30}?\b(?:com(?:es?|ing)|go(?:es|ing)?)\s+(?:off|out)(?:\s+(?:of\s+)?my\s+(?:account|bank))?(?:\s+(.+?))?\??$/iu, (ctx, m) => comingOff(ctx, m[1])],
   [/^(?:how\s+much|what)\s+(?:are|is|do)\s+(?:all\s+)?(?:my|our|the)\s+(debit\s+orders?|debietorders?|subscriptions?|subs|bills|recurring\s+payments)(?:\s+(?:cost(?:ing)?|come\s+to|add\s+up\s+to|in\s+total|altogether|together|me|us|a\s+month|per\s+month|monthly|each\s+month|every\s+month))*\??$/i, (ctx, m) => costPerMonth(ctx, m[1])],
   [/^(?:total|sum)\s+(?:of\s+)?(?:all\s+)?(?:my\s+|our\s+)?(debit\s+orders?|subscriptions?|subs|bills)(?:\s+(?:a|per)\s+month)?\??$/i, (ctx, m) => costPerMonth(ctx, m[1])],

@@ -20,7 +20,7 @@ import { deleteRule, learnRule } from '../services/rules.js';
 import { deleteTrip } from '../services/trips.js';
 import { updateUser } from '../services/userService.js';
 import { saysUndo } from './corrections.js';
-import { accountLine, cardLines, dividedCard, entryButtons, entryCard, entryLine, owedText, plural } from './messages.js';
+import { accountLine, asSlip, cardLines, dividedCard, entryButtons, entryCard, entryLine, owedText, plural } from './messages.js';
 
 const SHOWN = 10; // of what comes back at once
 
@@ -127,6 +127,17 @@ const isGone = err => err instanceof UserError && err.code === 'NOT_FOUND';
  * @property {Object[]} [buttons]
  */
 
+/**
+ * One entry again of a slip that was divided.
+ * @param {{ id: string, parts: string[]|null, before?: Object|null }} note - parts: only these; before: what the entry itself was
+ */
+export async function putTogether(ctx, { id, parts, before }) {
+  const { user, today, custom } = ctx;
+  const joined = await joinParts(user, id, parts);
+  const entry = before ? (await updateEntry(user, id, before, { learn: false, today })).entry : joined;
+  return `↩️ Together again.\n${entryLine(entry, user, today, custom)}`;
+}
+
 // How to reverse each kind of action. Gives a Result, or only its text; nothing when it is gone already.
 const REVERSE = {
   entries: (ctx, { batchId, bills }) => removeTogether(ctx, { batchId, bills }),
@@ -158,9 +169,7 @@ const REVERSE = {
     }
     return (await dropShares(ctx.user, id, { isClaim: true })).length ? '↩️ No longer claimed. It counts as your own spending again.' : null;
   },
-  async parts(ctx, { id, parts }) {
-    return `↩️ Together again.\n${entryLine(await joinParts(ctx.user, id, parts), ctx.user, ctx.today, ctx.custom)}`;
-  },
+  parts: putTogether,
   async balance(ctx, { id, before }) {
     if (!before) return `↩️ Removed the account ${(await deleteAccount(ctx.user, id)).name}.`;
     return `↩️ Back as it was.\n${accountLine(await restoreBalance(ctx.user, before), ctx.user.currency)}`;
@@ -290,17 +299,31 @@ export async function askWhatToUndo(ctx) {
   return askToDelete(ctx, entry, 'Remove');
 }
 
+export const MOST_TO_REMOVE = 9; // as many as fit in a button
+
+/** Shows what goes before anything is removed. */
+export async function askToRemove(ctx, entries, more = '') {
+  const { user, today, custom } = ctx;
+  const shown = entries.slice(-MOST_TO_REMOVE);
+  await ctx.ask(`Remove these ${shown.length}?\n${shown.map(e => entryLine(asSlip(e), user, today, custom)).join('\n')}${more}`, [
+    { id: `these:${shown.map(e => e.id).join(',')}`, title: shown.length === 2 ? '🗑️ Remove both' : `🗑️ Remove all ${shown.length}`, also: '(?:delete|remove|undo|scrap)(?: (?:them|both|all|everything|these|those))?(?: of them)?', isYes: true },
+    { id: `ed:${shown.at(-1).id}:delete`, title: 'Only the last one', also: '(?:only )?the last(?: one)?' },
+    { id: 'never-mind', title: 'Keep them', also: 'keep(?: (?:them|it|all|everything))?.*', isNo: true },
+  ]);
+  return true;
+}
+
 /** Names and amounts are easily mixed up, so this shows which one it is first. */
-export async function askToDelete(ctx, entry, word = 'Delete') {
+export async function askToDelete(ctx, entry, word = 'Delete', more = '') {
   const { user, today, custom } = ctx;
   const parts = entry.slipId ? await slipParts(user, entry) : [];
   const lines = (parts.length ? parts : [entry]).map(e => entryLine(e, user, today, custom)).join('\n');
   const yes = { also: `(?:delete|remove|scrap|drop${word === 'Remove' ? '|undo' : ''})(?: (?:it|that|this|all))?(?: (?:one|of it))?|all(?: of it)?`, isYes: true };
   const instead = { id: `edit:${entry.id}`, title: '✏️ Edit instead' };
-  if (parts.length < 2) return ctx.ask(`${word} this one?\n${lines}`, [{ id: `ed:${entry.id}:delete`, title: `🗑️ ${word}`, ...yes }, instead]);
+  if (parts.length < 2) return ctx.ask(`${word} this one?\n${lines}${more}`, [{ id: `ed:${entry.id}:delete`, title: `🗑️ ${word}`, ...yes }, instead]);
   // A slip that was divided: all of it, or only what was taken out of it.
   const part = parts.find(p => p.id === entry.id && p !== parts[0]) || parts[1];
-  return ctx.ask(`${word} all of this slip?\n${lines}`, [
+  return ctx.ask(`${word} all of this slip?\n${lines}${more}`, [
     { id: `these:${entry.slipId}`, title: `🗑️ ${word} all of it`, ...yes },
     { id: `ed:${part.id}:delete`, title: cut(`Only ${categoryEmoji(part.category, custom)} ${formatMoney(part.total, part.currency, { decimals: 0 })}`, 20) }, instead,
   ]);

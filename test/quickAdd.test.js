@@ -293,7 +293,7 @@ const PHRASES = [
   ['checkers 850 of which 200 gifts', { amount: 850, category: 'groceries', parts: [{ amount: 200, category: 'gifts' }] }],
   ['checkers 900, 200 of that was gifts and 100 for the dogs', { amount: 900, parts: [{ amount: 200, category: 'gifts' }, { amount: 100, category: 'pets' }] }],
   ['makro 1200, 300 of it was for work', { amount: 1200, isBusiness: false, parts: [{ amount: 300, isBusiness: true }] }],
-  ['checkers 200 of which 200 gifts', { parts: undefined }],
+  ['checkers 200 of which 200 gifts', { amount: 200, parts: [{ amount: 200, category: 'gifts' }] }],
 
   // Discounts
   ['pizza 189 less 20 discount', { amount: 169, merchant: 'Pizza', unsure: undefined }],
@@ -613,7 +613,9 @@ for (const [message, expected] of PHRASES) {
     assert.equal(entries.length, want.length, `entries: ${JSON.stringify(entries)}`);
     want.forEach((fields, i) => {
       for (const [key, value] of Object.entries(fields)) {
-        assert.deepEqual(entries[i][key], value, `${key} in ${JSON.stringify(entries[i])}`);
+        // The parts of a slip have a name too, and a note when the category does not say it.
+        const found = key === 'parts' ? entries[i].parts?.map(({ name, note, ...part }) => part) : entries[i][key];
+        assert.deepEqual(found, value, `${key} in ${JSON.stringify(entries[i])}`);
       }
     });
   });

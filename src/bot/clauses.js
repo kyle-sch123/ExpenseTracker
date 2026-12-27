@@ -6,9 +6,9 @@ import { matchCategory } from '../config/categories.js';
 import { findMerchant } from '../config/merchants.js';
 import { extractDate, findDate } from '../utils/dates.js';
 import { round2 } from '../utils/money.js';
-import { isUndo } from './corrections.js';
+import { isUndo, readDivision } from './corrections.js';
 import { FULL_NAME, I, PAID, PERSON, SUM, THEY, canBeName, people } from './names.js';
-import { extractAmount, isAside, looksLikeQuestion, parseQuickAdd, paymentMethod, readMoney, takeSource, tidyMessage } from './quickAdd.js';
+import { extractAmount, isAside, looksLikeQuestion, parseQuickAdd, paymentMethod, readMoney, saysDivision, takeSource, tidyMessage } from './quickAdd.js';
 
 const MOST_WORDS = 200; // characters in one part, as in a command
 
@@ -119,6 +119,7 @@ const GOES_ON = [
   [/^((?:i|we)(?:\s+have|'ve\s+got|\s+have\s+got)\s+)\S*\d/i, text => SUM_FIRST.test(text) && /\s(?:(?:in|on)\s+\S|cash\b)/i.test(text)],
   [/^((?:i\s+)?(?:re)?paid\s+(?:off\s+)?)\S*\d/i, text => SUM_FIRST.test(text) && /\s(?:on|off|to|into)\s+(?:my\s+|the\s+)?(?:\S+\s+)?(?:card|loan|bond|account)$/i.test(text)],
   [/^((?:change|edit|fix|correct|update|set)\s+)\D+\s+to\s+\S/i, text => /^\D+\s+to\s+\S/i.test(text)],
+  [/^((?:(?:i\s+)?(?:just\s+)?(?:cancell?ed|stopped)|cancel|stop|delete|remove)\s+)(?!(?:all|it|that)\b)\p{L}/iu, (text, _ctx, look) => look.isBill(text)],
   [/^((?:(?:i|we)\s+)?(?:still\s+)?(?:must|have\s+to|need\s+to|should)\s+(?:still\s+)?pay\s+|(?:please\s+)?remind\s+me\s+to\s+pay\s+)\D*\d/i, (text, { today }) => /^(?:the|my|our)\s+\D+\d/i.test(text) || (/\d/.test(text) && extractDate(text, today, { future: true }).date > today)],
 ];
 
@@ -232,17 +233,19 @@ const NAMES_AND_SUM = only(`${NAMES}\\s+(\\S*\\d.*)`);
 const SUM_AND_NAME = only(`${SUM}\\s+(?:back\\s+)?(?:to|from|vir|aan|van)\\s+${PERSON}${TAIL}`);
 const IS_SUM = only(SUM);
 const ONLY_SUM = only(`(?:another\\s+)?${SUM}(?:\\s+(.+))?`);
-const SPLIT_IN_SUMS = /\b(?:split|shared?|halved)\b.*\s(?:with|between)\s+\D+\s\S*\d\S*$/i;
+// "Dinner 640 split with Sam 200, Kim 150": every one of them with what they pay.
+const SPLIT_WITH = /\b(?:split|shared?|halved)\b.*?\s(?:with|between)\s+(\D.*)$/i;
+const isInSums = text => { const who = text.match(SPLIT_WITH)?.[1]; return Boolean(who) && cutUp(who).every(({ text: one }) => /^\D+\s\S*\d\S*$/.test(one)); };
 const THEM = /\b(?:he|she|they|him|her|them|hy|sy|hom|haar)\b/i;
 
 /** "Lerato 300" after "lent Sam 200" is "lent Lerato 300". Null when a part does not go on with what came before it. */
 async function goesOn(text, before, ctx, look) {
   for (const [head, isMore] of GOES_ON) {
-    const first = before.text.match(head)?.[1];
+    const first = !head.test(text) && before.text.match(head)?.[1];
     if (first && await isMore(text, ctx, look, before)) return `${first}${text}`;
   }
   const { about } = before;
-  if (!about) return null;
+  if (!about || aboutSomebody(text)) return null; // "lent lerato 300" needs no help
   const { who, sum, say, theyOwe, isDebt } = about;
   const more = text.match(STILL_OWES)?.[1];
   if (more) return theyOwe ? `${who} still owes me ${more}` : `i still owe ${who} ${more}`;
@@ -317,6 +320,35 @@ function sharedDay(text, today) {
   return { pieces };
 }
 
+/** "Budget groceries 3000 / petrol 1500": two budgets. With "coffee 45" below it that is an expense. */
+function isLimit(line, { custom }) {
+  const { amount, rest } = extractAmount(line) || {};
+  return amount >= 100 && Boolean(matchCategory(rest, custom, { exact: true }));
+}
+
+/**
+ * "Goal holiday 10000 / goal car 50000 / coffee 45": what reads a whole line has one of its own.
+ * And "monday / coffee 45 / lent sam 200 / tuesday / petrol 600": each day is about what is below it.
+ */
+async function lineByLine(said, ctx, look) {
+  const lines = said.split(/\s*\n\s*/).filter(Boolean);
+  if (/^(?:set\s+)?(?:my\s+)?budgets?\b/i.test(lines[0]) && lines.slice(1).every(line => isLimit(line, ctx))) return null;
+  const isOwn = line => IS_ONE.test(line) && /\s\S*\d/.test(line);
+  const days = lines.filter(line => isDay(line, ctx.today));
+  if (lines.length < 2 || !(lines.some(isOwn) || (days.length > 1 && isDay(lines[0], ctx.today)))) return null;
+  const clauses = [];
+  let day = '';
+  for (const line of lines) {
+    if (isDay(line, ctx.today)) { day = line; continue; }
+    const text = day && !extractDate(line, ctx.today).date ? `${line} ${day}` : line;
+    if (isOwn(line)) { clauses.push({ kind: 'said', text }); continue; }
+    if (IS_ONE.test(line)) return null; // "budget for food" with a list below it
+    const read = await readClauses(text, ctx, look) || [await readPart(text, ctx, look)].flatMap(one => one.parts || [one]);
+    clauses.push(...read);
+  }
+  return clauses.length > 1 && clauses.every(c => c.kind) && clauses.some(c => c.kind !== 'plain') ? clauses : null;
+}
+
 /** Reads piece after piece, each with what came before it. */
 class Reader {
   clauses = [];
@@ -361,12 +393,15 @@ class Reader {
 /**
  * The things a message says. Null when that is only one, or a plain list of expenses: others read those.
  * @param {{ today: string, custom: Object[], accounts: Object[] }} ctx
- * @param {{ isPerson, isOpen, isBill, isGoal }} look - each takes a name: somebody they know, somebody with something open, a bill, a goal
+ * @param {{ isPerson, isOpen, isBill, isGoal, isLogged }} look - each takes a name: somebody they know, somebody with something open, a bill, a goal, an expense of the last days
  * @returns {Promise<Clause[]|null>}
  */
 export async function readClauses(input, ctx, look) {
   const said = tidyMessage(input);
-  if (!HAS_CUE.test(said) || IS_ONE.test(said) || FROM_BANK.test(said)) return null;
+  if (FROM_BANK.test(said) || readDivision(said, ctx) || saysDivision(said, ctx)) return null;
+  const apart = said.includes('\n') ? await lineByLine(said, ctx, look) : null;
+  if (apart) return apart;
+  if (!HAS_CUE.test(said) || IS_ONE.test(said)) return null;
   const text = splitBehind(said);
   const { today } = ctx;
   const { day, pieces } = sharedDay(text, today);
@@ -405,13 +440,13 @@ export async function readClauses(input, ctx, look) {
     }
     if (before && isBehind(piece.text, ctx)) { await reader.join(piece); continue; }
     // "Dinner 640 split with Sam 200 and Lerato 150": what each of them pays.
-    if (before && piece.by <= COMMA && SPLIT_IN_SUMS.test(before.text) && await isSomebody(piece.text.match(NAME_AND_SUM)?.[1], ctx, look)) { await reader.join(piece); continue; }
+    if (before && piece.by <= COMMA && isInSums(before.text) && await isSomebody(piece.text.match(NAME_AND_SUM)?.[1], ctx, look)) { await reader.join(piece); continue; }
 
     const read = await readPart((before && await goesOn(piece.text, before, ctx, look)) || piece.text, ctx, look);
     // "Paid Sam and Lerato 200 each", "delete coffee and lunch 85": the name goes with what comes next.
     const name = next && (next.text.match(NAME_AND_SUM)?.[1] || (IS_NAME.test(next.text) && next.text));
     const isListed = next && next.by <= COMMA && ((read.isAll && await isSomebody(name, ctx, look))
-      || (next.by === AND && /^(?:delete|remove)\s/i.test(piece.text)));
+      || (/^(?:delete|remove)\s/i.test(piece.text) && (next.by === AND ? !(await look.isBill(piece.text.replace(/^\S+\s+/, '')) && await look.isBill(next.text)) : await look.isLogged(next.text))));
     if (before?.isTheirs && read.kind === 'plain' && piece.by <= COMMA) await reader.join(piece);
     else if ((read.kind || read.parts) && !isListed) reader.add(read, piece);
     else if (before && (!next || piece.by <= next.by)) await reader.join(piece);
@@ -423,7 +458,7 @@ export async function readClauses(input, ctx, look) {
   if (clauses.some(c => !c.kind)) return null;
   // "Must pay the plumber 850 and the gardener 300 on friday": both on friday.
   const plans = clauses.filter(c => PLANS.test(c.text));
-  const due = plans.length > 1 && findDate(plans.at(-1).text, today, { future: true }).found;
+  const due = plans.length > 1 && !plans.some(c => c.by === LINE) && findDate(plans.at(-1).text, today, { future: true }).found; // on lines of their own each has its own
   const dated = [...(due ? plans.map(c => [c, due]) : []), ...(day ? clauses.filter(c => ['said', 'plain', 'shares', 'each'].includes(c.kind)).map(c => [c, day]) : [])];
   for (const [clause, when] of dated) {
     if (extractDate(clause.text, today, { future: true }).date) continue;

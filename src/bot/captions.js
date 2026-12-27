@@ -1,9 +1,10 @@
 // Reads the words that come with a photo of a slip: "for work", "lunch with a client, split with Sam", "with 50 tip".
 
 import { matchCategory } from '../config/categories.js';
-import { parseCorrection, readPlace } from './corrections.js';
+import { parseCorrection, readDivision } from './corrections.js';
 import { parseFollowUp } from './followUpWords.js';
 import { EVERYONE } from './names.js';
+import { readPlace } from './places.js';
 import { parseQuickAdd, takePrivate } from './quickAdd.js';
 
 const BETWEEN = /\s*[,;]\s*|\.\s+|\s+[–-]\s+|\s+(?:and|&|plus)\s+(?=(?:split|shared|claim|half|tip|for\s+(?:work|business))\b|\d\S*\s+tip\b)/gi;
@@ -82,7 +83,8 @@ export function readCaption(caption, context) {
   const { isPrivate, rest } = takePrivate((caption || '').replace(/\s+/g, ' ').trim());
   const tags = rest.match(/(?<![\p{L}\d])#[\p{L}\d_-]+/gu) || [];
   const said = tags.reduce((text, tag) => text.replace(tag, ''), rest).replace(/\s+/g, ' ').replace(/^[\s,;.]+|[\s,;.]+$/g, '');
-  const parts = said ? readAll(said, context) : [];
+  const division = readDivision(said, context); // "divide it: groceries 200, pets 150" is one thing
+  const parts = division?.list ? [{ ask: division }] : said ? readAll(said, context) : [];
   const first = key => parts.find(p => p[key])?.[key];
   const note = parts.map(p => p.note).filter(Boolean).join(', ');
   return {

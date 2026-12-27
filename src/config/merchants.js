@@ -154,7 +154,7 @@ const LIST = [
   ['Wiesenhof', 'dining'],
   ['Fego Caffe', 'dining', 'fego'],
   ['Fournos', 'dining'],
-  ['Milky Lane', 'dining'],
+  ['Milky Lane', 'dining', 'milkylane'],
   ["Marcel's", 'dining', 'marcels'],
   ['Wakaberry', 'dining'],
   ['Sausage Saloon', 'dining'],
@@ -252,7 +252,7 @@ const LIST = [
   ['BUCO', 'home'],
   ['@home', 'home', 'at home store'],
   ['Coricraft', 'home'],
-  ['Sheet Street', 'home'],
+  ['Sheet Street', 'home', 'sheetstreet'],
   ['Volpes', 'home'],
   ['OK Furniture', 'home'],
   ['Russells', 'home'],
@@ -395,7 +395,7 @@ const LIST = [
   ['Discovery Life', 'insurance'],
   ['Auto & General', 'insurance', 'auto and general'],
   ['Dial Direct', 'insurance'],
-  ['1st for Women', 'insurance', 'first for women'],
+  ['1st for Women', 'insurance', 'first for women', 'firstforwomen'],
   ['1Life', 'insurance', '1 life'],
   ['Clientèle', 'insurance', 'clientele'],
   ['Assupol', 'insurance'],
@@ -415,8 +415,8 @@ const LIST = [
   ['SANParks', 'travel'],
   ['Protea Hotel', 'travel'],
   ['City Lodge', 'travel'],
-  ['Tsogo Sun', 'travel'],
-  ['Southern Sun', 'travel'],
+  ['Tsogo Sun', 'travel', 'tsogosun'],
+  ['Southern Sun', 'travel', 'southernsun'],
   ['Sun International', 'travel'],
   ['Garden Court', 'travel'],
   ['Kruger National Park', 'travel', 'kruger park', 'kruger'],
@@ -486,7 +486,7 @@ const LIST = [
   ['Doctors Without Borders', 'gifts', 'msf'],
   ['Mukuru', 'gifts'],
   ['Mama Money', 'gifts'],
-  ['Hello Paisa', 'gifts'],
+  ['Hello Paisa', 'gifts', 'hellopaisa'],
   ['EasyEquities', 'savings', 'easy equities'],
   ['Satrix', 'savings'],
   ['Allan Gray', 'savings'],
@@ -532,12 +532,17 @@ export function normalizeMerchant(text) {
     .trim();
 }
 
-// "Studio 88 450" is not R 88 450, "cash crusaders" does not say how it was paid, and "tops at spar" is not the Spar.
+// "Studio 88 450" is not R 88 450, "cash crusaders" does not say how it was paid, "tops at spar" is not the Spar, and nobody called Pick n pays.
 const ONE_WORD = [
   [/\b(studio)[\s-]+(88)\b/gi, '$1$2'], [/\b(perfect)\s+(10)\b/gi, '$1$2'], [/\b(microsoft|office)\s+(365)\b/gi, '$1$2'],
   [/\b(prepaid|news|andiccio)\s+(24)\b/gi, '$1$2'], [/\b(1)\s+(life)\b/gi, '$1$2'], [/\b(10x)\s+(investments)\b/gi, '$1$2'],
   [/\b(cash)\s+(crusaders|converters|build)\b/gi, '$1$2'], [/\b(tops)\s+(?:at|@)\s+spar\b/gi, '$1'],
-  [/\bhi[\s-]?(fi\s+corp(?:oration)?)\b/gi, 'hi$1'], [/\bhi[\s-]q\b/gi, 'hiq'],
+  [/\bhi[\s-]?(fi\s+corp(?:oration)?)\b/gi, 'hi$1'], [/\bhi[\s-]q\b/gi, 'hiq'], [/\b(pick)[\s-]*(?:['’]?n['’]?|and|&|en)[\s-]*(pay)\b/gi, '$1n$2'],
+  [/\b(save|shop)\s+(rite)\b/gi, '$1$2'], [/\b(pay)\s+(just)\s+(now)\b/gi, '$1$2$3'], [/\b(hello)\s+(paisa)\b/gi, '$1$2'], [/\bat\s+(home)\s+store\b/gi, '@$1'],
+  // "450 Milky Lane" is no address, "450 grand west" not R 450,000, and the Southern Sun no Sunday.
+  [/\b(milky)\s+(lane)\b/gi, '$1$2'], [/\b(sheet)\s+(street)\b/gi, '$1$2'], [/\b(in)\s+(drive)\b/gi, '$1$2'], [/\b(mi)\s+(way)\b/gi, '$1$2'], [/\b(grand)\s+(west)\b/gi, '$1$2'],
+  [/\b(tsogo|southern)\s+(sun)\b/gi, '$1$2'], [/\b(?:1st|first)\s+(for)\s+(women)\b/gi, 'first$1$2'], [/\b(cotton)\s+(on)\b/gi, '$1$2'],
+  [/\b(roll)\s+(on)(?=\s+(?:deodorant|r?\s?\d)|\s*[:=,]|\s*$)/gim, '$1-$2'],
 ];
 
 /** Names of shops that hold a number, or a word that means something else, in one word: that is how they are found again. */

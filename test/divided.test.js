@@ -89,3 +89,82 @@ test('to delete it, all of it is meant, or one part', async () => {
 test('the edit menu is about all of it', async () => {
   await talk(...PETROL, ['[✏️ Edit]', '*Petrol*: R 650.00'], ['[Amount]', '*Petrol*: R 650.00'], ['700', 'R 700.00 divided', 'Fuel: *R 650.00*'], ['[✏️ Edit]'], ['[Delete]', 'all of this slip?']);
 });
+
+test('a whole slip is divided in one message, in many words', async () => {
+  const words = [
+    'divide it: groceries 200, pets 150', 'divide it: 200 groceries, 150 pets', 'divide\ngroceries 200\npets 150', 'divide it:\n- groceries 200\n- pets 150', 'split into groceries 200 and pets 150',
+    'it was groceries 200 and pets 150', 'divide it: groceries, pets 150', 'divide it 200 groceries and the rest pets', 'divide it: pets 150, the rest groceries', 'divide it: groceries 200, dog food 150',
+  ];
+  for (const text of words) {
+    await app.reset();
+    user = await app.user();
+    await talk(['checkers 350'], [text, '*Checkers*, R 350.00 divided', 'Groceries: *R 200.00*', 'Pets: *R 150.00*'], ['undo', 'Together again', '*Checkers*: R 350.00']);
+    assert.deepEqual(await parts(), { groceries: 350 }, `undo ${text}`);
+    assert.equal((await get('/receipts?limit=5')).entries[0].note, null, `the note after undo of ${text}`);
+  }
+});
+
+test('shares, percentages and what is for work', async () => {
+  const said = {
+    'half work, half private': { 'groceries work': 175, groceries: 175 },
+    'it was half groceries and half pets': { groceries: 175, pets: 175 },
+    '60% groceries, 40% pets': { groceries: 210, pets: 140 },
+    'divide it: work 200, personal 150': { 'groceries work': 200, groceries: 150 },
+    'divide it: pets 150, the rest is for work': { 'groceries work': 200, pets: 150 },
+    'it was 200 groceries, 100 gifts and 50 for work': { groceries: 200, gifts: 100, 'groceries work': 50 },
+    'divide it: pets 200, gifts 150': { pets: 200, gifts: 150 },
+    'divide it: groceries 200, dog food 100': { groceries: 250, pets: 100 },
+  };
+  for (const [text, expected] of Object.entries(said)) {
+    await app.reset();
+    user = await app.user();
+    await talk(['checkers 350'], [text, 'R 350.00 divided']);
+    assert.deepEqual(await parts(), expected, text);
+    await talk(['undo', 'Together again']);
+    assert.deepEqual(await parts(), { groceries: 350 }, `undo ${text}`);
+  }
+});
+
+test('without amounts it asks for them, and the last one may be left out', async () => {
+  for (const [answer, expected] of [['200 and 150', [200, 150]], ['200', [200, 150]], ['pets 150 and the rest groceries', [200, 150]], ['the same', [175, 175]], ['[The same for each]', [175, 175]]]) {
+    await app.reset();
+    user = await app.user();
+    await talk(['checkers 350'], ['divide it over groceries and pets', 'How much of the *R 350.00* goes to Groceries and Pets?'], [answer, 'R 350.00 divided']);
+    assert.deepEqual(await parts(), { groceries: expected[0], pets: expected[1] }, answer);
+  }
+  await talk(['undo'], ['divide it: groceries, pets, gifts', 'How much of the'], ['100, 100', 'Gifts & giving: *R 150.00*']);
+});
+
+test('all of it can be something else', async () => {
+  const [card] = await talk(['checkers 200 of which 200 gifts', '*Checkers*: *R 200.00*', 'Gifts & giving']);
+  assert.doesNotMatch(card.text, /Groceries|divided/);
+  assert.deepEqual(await parts(), { gifts: 200 });
+});
+
+test('nothing is divided when the parts are too much, unknown, or there is nothing to divide', async () => {
+  await talk(['divide it: groceries 200, pets 150', 'There is no recent expense']);
+  await talk(['checkers 350'], ['divide it: groceries 200, pets 250', 'That comes to *R 450.00*'], ['divide it: pets 350, the rest groceries', 'nothing is left for Groceries'], ['divide it: groceries 200, kids 150', 'category called "kids"']);
+  await talk(['divide it', '*divide it: groceries 200, pets 150* puts each part in its own category'], ['divide it: groceries 350', 'is under Groceries already']);
+  assert.deepEqual(await parts(), { groceries: 350 });
+  await talk(['divide it: pets 150', 'divided'], ['divide it: gifts 50, groceries 300', 'is divided already'], ['[Put together]', 'Together again'], ['divide it: gifts 50, groceries 300', 'Gifts & giving: *R 50.00*']);
+  assert.deepEqual(await parts(), { groceries: 300, gifts: 50 });
+});
+
+test('people instead of categories pay a part of it each, and "split" above a list is about people', async () => {
+  await talk(['dinner 640'], ['divide it: sam 200, kim 150', 'Sam owes you *R 200.00* and Kim *R 150.00*']);
+  assert.deepEqual(await owed(), [['Kim', 150], ['Sam', 200]]);
+  await talk(['split\ntaxi 80', '*Taxi*: *R 80.00*', 'Who do you split it with?']);
+});
+
+test('an expense and what it was, in one message', async () => {
+  const words = [
+    'checkers 350 (groceries 200, pets 150)', 'checkers 350: groceries 200, pets 150', 'checkers 350, 200 groceries and 150 pets', 'checkers 350 of which 150 was pets',
+    'checkers 350, divide it: groceries 200, pets 150', 'checkers 350 split into groceries 200 and pets 150', 'checkers 350\ngroceries 200\npets 150', 'checkers\ngroceries 200\npets 150',
+  ];
+  for (const text of words) {
+    await app.reset();
+    user = await app.user();
+    await talk([text, '*Checkers*, R 350.00 divided', 'Groceries: *R 200.00*', 'Pets: *R 150.00*'], ['undo', 'Removed 2 entries, R 350.00 in total']);
+    assert.deepEqual(await parts(), {}, `undo ${text}`);
+  }
+});

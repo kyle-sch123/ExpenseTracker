@@ -4,8 +4,7 @@ import prisma from '../db.js';
 import { deleteTogether } from '../services/expenses.js';
 import { parseCorrection, withoutSorry } from './corrections.js';
 import { askWhichOf, canBeAll, changeAll, purchases, savedTogether } from './entries.js';
-import { asSlip, entryLine } from './messages.js';
-import { askToDelete, isReversible, replyRemoved, undoLast } from './undo.js';
+import { MOST_TO_REMOVE, askToDelete, askToRemove, isReversible, replyRemoved, undoLast } from './undo.js';
 
 const OF_THEM = '(?:\\s+of\\s+(?:them|those|these|it))?';
 const COUNTED = `(?:(?<both>both)${OF_THEM}|(?:the\\s+|my\\s+)?(?:last|latest|previous)\\s+(?<last>[2-9]|two|three|four|five|six)(?:\\s+(?:expenses|entries|ones|items|things|messages|slips))?)`;
@@ -40,7 +39,6 @@ export function readAboutAll(input) {
 }
 
 const ABOUT_ENTRIES = new Set(['entries', 'change', 'split', 'claim', 'parts']);
-const MOST = 9; // as many as fit in a button
 
 /** The newest purchases, the oldest of them first. */
 async function lastOnes({ user }, count, hours = 24) {
@@ -50,21 +48,10 @@ async function lastOnes({ user }, count, hours = 24) {
   return purchases(recent).slice(0, count).reverse();
 }
 
-/** Shows what goes before anything is removed. */
-async function askToRemove(ctx, entries, more = '') {
-  const { user, today, custom } = ctx;
-  const shown = entries.slice(-MOST);
-  await ctx.ask(`Remove these ${shown.length}?\n${shown.map(e => entryLine(asSlip(e), user, today, custom)).join('\n')}${more}`, [
-    { id: `these:${shown.map(e => e.id).join(',')}`, title: shown.length === 2 ? '🗑️ Remove both' : `🗑️ Remove all ${shown.length}`, also: '(?:delete|remove|undo|scrap)(?: (?:them|both|all|everything|these|those))?(?: of them)?', isYes: true },
-    { id: `ed:${shown.at(-1).id}:delete`, title: 'Only the last one', also: '(?:only )?the last(?: one)?' },
-    { id: 'never-mind', title: 'Keep them', also: 'keep(?: (?:them|it|all|everything))?.*', isNo: true },
-  ]);
-}
-
 /** "Delete all", "undo everything": what they logged in the last hour, or everything there is? */
 async function askWhich(ctx) {
   const all = '_To erase everything I know, send *delete my data*._';
-  const entries = await lastOnes(ctx, MOST, 1);
+  const entries = await lastOnes(ctx, MOST_TO_REMOVE, 1);
   if (entries.length > 1) return askToRemove(ctx, entries, `\n\n${all}`);
   if (entries.length) return askToDelete(ctx, entries[0], 'Remove');
   return ctx.refuse(`Which ones? Send *delete last 3*, or the name of one, like *delete coffee*.\n${all}`);

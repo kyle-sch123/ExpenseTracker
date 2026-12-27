@@ -203,10 +203,10 @@ const FUTURE_RULES = [
 
 // Days that people call by their name: [name, month, day].
 const HOLIDAYS = [
-  [/^christmas\s+eve$/, 12, 24], [/^(?:christmas|xmas|kersfees)(?:\s+day)?$/, 12, 25], [/^boxing\s+day$/, 12, 26],
+  [/^(?:(?:christmas|xmas)\s+eve|kersaand)$/, 12, 24], [/^(?:(?:christmas|xmas|kersfees)(?:\s+day)?|kersdag)$/, 12, 25], [/^boxing\s+day$/, 12, 26],
   [/^(?:new\s+year'?s?\s+eve|old\s+year'?s\s+eve)$/, 12, 31], [/^new\s+year'?s?(?:\s+day)?$/, 1, 1],
 ];
-const HOLIDAY_WORDS = "(?:christmas|xmas|kersfees)(?:\\s+(?:eve|day))?|boxing\\s+day|(?:new|old)\\s+year'?s?(?:\\s+(?:eve|day))?";
+const HOLIDAY_WORDS = "kersaand|kersdag|(?:christmas|xmas|kersfees)(?:\\s+(?:eve|day))?|boxing\\s+day|(?:new|old)\\s+year'?s?(?:\\s+(?:eve|day))?";
 // "Christmas gifts 900" is a name. Only "on christmas", or the day at the very end, says when.
 const HOLIDAY = new RegExp(`\\bon\\s+(${HOLIDAY_WORDS})\\b|\\b(${HOLIDAY_WORDS})\\s*$`, 'i');
 const HOLIDAY_IS_RECENT_DAYS = 60;
@@ -254,7 +254,7 @@ const DATE_RULES = [
   [/\blast month\b/i, (_m, today) => addMonths(today, -1)],
   [HOLIDAY, (m, today, future) => holiday(m[1] || m[2], today, future)],
   // From thursday on "this weekend" is the one that is coming.
-  [/\b(?:(?:on|over)\s+)?(last|this|the)\s+weekend\b/i, (m, today) => {
+  [/\b(?:(?:on|over)\s+)?(?:the\s+(?=past))?(last|this|the|past)\s+weekend\b/i, (m, today) => {
     const day = (fromYmd(today).getUTCDay() + 1) % 7; // since saturday
     if (/last/i.test(m[1])) return addDays(today, -day - (day < 2 ? 7 : 0));
     return day < 2 ? today : day < 5 ? addDays(today, -day) : null;
@@ -266,6 +266,10 @@ const DATE_RULES = [
   [/\b(\d{1,2})(?:st|nd|rd|th)\s*$/i, (m, today, future) => nearestMonthDay(Number(m[1]), today, future)],
 ];
 
+// "Sat 20 Dec", "Friday, the 18th" and "20/12 (sat)": the name of the day goes with its date.
+const DAY_IN_FRONT = new RegExp(`(?<=^|[\\s,(])(?:(?:on|op)\\s+)?(?:${WEEKDAY_WORDS}|${WHOLE_WEEKDAYS})\\.?,?\\s+$`, 'i');
+const DAY_BEHIND = new RegExp(`^,?\\s*(?:\\((?:${WEEKDAY_WORDS}|${WHOLE_WEEKDAYS})\\)|(?:${WHOLE_WEEKDAYS})(?=$|[\\s,]))`, 'i');
+
 /**
  * Like extractDate(), and also says where the date stood: `index` and the words
  * themselves in `found`.
@@ -276,9 +280,14 @@ export function findDate(text, today, { future = false } = {}) {
     if (!m) continue;
     const date = build(m, today, future);
     if (!date) continue;
-    const after = text.slice(m.index + m[0].length).replace(/^['’]s\b/i, ''); // "yesterday's lunch"
-    const rest = `${text.slice(0, m.index)} ${after}`.replace(/\s{2,}/g, ' ').trim();
-    return { date, rest, index: m.index, found: m[0] };
+    let [index, end] = [m.index, m.index + m[0].length];
+    if (/\d/.test(m[0]) && !/\b(?:ago|in)\b/i.test(m[0])) {
+      index = text.slice(0, index).match(DAY_IN_FRONT)?.index ?? index;
+      end += text.slice(end).match(DAY_BEHIND)?.[0].length || 0;
+    }
+    const after = text.slice(end).replace(/^['’]s\b/i, ''); // "yesterday's lunch"
+    const rest = `${text.slice(0, index)} ${after}`.replace(/\s{2,}/g, ' ').trim();
+    return { date, rest, index, found: text.slice(index, end) };
   }
   return { date: null, rest: text, index: -1, found: '' };
 }

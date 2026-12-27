@@ -24,16 +24,16 @@ import { redo } from './bringBack.js';
 import { PAID_CARD, answerCard } from './cards.js';
 import { IS_NO, IS_YES, chosenButton } from './answers.js';
 import { answerTripPurpose, isRoute, leaveNow, ownBudget, runCommand } from './commands.js';
-import { isUndo, parseCorrection, parseNamedChange, saysUndo } from './corrections.js';
+import { isUndo, parseCorrection, parseNamedChange, readDivision, saysUndo } from './corrections.js';
 import { spellOut } from './emoji.js';
-import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, shareNote, splitAs } from './entries.js';
+import { answerEdit, answerSlip, applyChange, askWhatFor, claimFor, dueNote, evenly, handleEntryAction, saveEntries, shareNote, splitAs } from './entries.js';
 import { followUpOn, sameWithPerson } from './followUps.js';
 import { changeByName } from './named.js';
 import { plural } from './messages.js';
 import { canBeName } from './names.js';
 import { answerLender, gotBack, notGotBack, paidByOther, shareSaid } from './people.js';
 import { replyRemoved, reverse, undoLast } from './undo.js';
-import { extractAmount, findAmount, looksLikeQuestion, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
+import { amountsIn, extractAmount, findAmount, looksLikeQuestion, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
 
 // These always mean the command, even while the bot is waiting for an answer.
 const LEAVES_FLOW = /^(?:\/?(?:help|menu|hi|hello|summary|recent|bills?|budgets?|goals?|dashboard|settings|export|review|categories|household|undo|left|owed|debts|claims|accounts|balance|trips|today))$/i;
@@ -41,7 +41,7 @@ const LEAVES_FLOW = /^(?:\/?(?:help|menu|hi|hello|summary|recent|bills?|budgets?
 const IS_COMMAND = /^(?:(?:please\s+)?remind\s+(?:me|us)|don'?t\s+forget|reminders?|(?:show|export|search|delete)\s+\S|(?:bill|budget|balance|goal)\s+\S.*\d)/i;
 // While a question is open these only close it. ("stop" by itself otherwise stops the summaries.)
 const CLOSES = /^(?:cancel|no|nope|no thanks|never ?mind|nothing|stop|skip|forget it|i (?:don'?t|do not) know|dunno|idk|no idea|not sure|nee|los dit|los maar|ek weet nie)[.!]*$/i;
-const CLOSED = { default: '👍 OK, nothing saved.', asked: '👍 OK, I left it as it is.', import: null, wipe: '👍 Nothing was erased.', edit: '👍 OK, I left it as it is.', slip: '👍 OK, I left it as it is.', split: '👍 OK, not split.', claim: '👍 OK, no claim.', lender: '👍 OK, I left it.', sum: '👍 OK, I left it.', which: '👍 OK, I left it as it is.', 'bill-day': '👍 OK, the date stays as it is.', bill: '👍 OK, I left it.', card: '👍 OK, I left it.' };
+const CLOSED = { default: '👍 OK, nothing saved.', asked: '👍 OK, I left it as it is.', import: null, wipe: '👍 Nothing was erased.', edit: '👍 OK, I left it as it is.', parts: '👍 OK, I left it as it is.', slip: '👍 OK, I left it as it is.', split: '👍 OK, not split.', claim: '👍 OK, no claim.', lender: '👍 OK, I left it.', sum: '👍 OK, I left it.', which: '👍 OK, I left it as it is.', 'bill-day': '👍 OK, the date stays as it is.', bill: '👍 OK, I left it.', card: '👍 OK, I left it.' };
 
 /** "60", "R60" or "it was 60": an amount and nothing else. */
 function onlyAmount(ctx, text) {
@@ -67,6 +67,8 @@ const NOT_FOR_MONEY = '👍 No problem, I left it. I can only remind you of thin
 
 const IS_THAT_ONE = /^(?:yes|ja|y|(?:(?:yes|ja)[\s,]+)?(?:please\s+)?(?:change|correct|fix|update|edit)(?:\s+(?:it|that|this))?|(?:that|the\s+same)(?:\s+one)?)[.!]*$/i;
 const IS_ANOTHER = /^(?:(?:it'?s\s+)?(?:an?\s+)?(?:another|new|second|different|other)(?:\s+one)?|(?:add|save|log)(?:\s+(?:it|that|this|both|another))?(?:\s+(?:one|too|as\s+well))?|both)[.!]*$/i;
+
+const EVENLY = /^(?:(?:just\s+)?(?:(?:the\s+)?same|equal(?:ly)?|even(?:ly)?|half(?:\s+(?:and\s+)?half)?|50\s?[/-]\s?50)(?:\s+(?:(?:for|to)\s+)?(?:each|both|all|them))*)[.!]*$/i;
 
 // ── Answers ──────────────────────────────────────────────────────────────────
 
@@ -168,13 +170,31 @@ const STEPS = {
     return true;
   },
 
+  /** How much of a slip goes to each category: "200 and 150", "groceries 200, the rest pets", "the same". */
+  async parts(ctx, { id, places }, text) {
+    if (looksLikeQuestion(text)) return false;
+    const entry = await ownEntry(ctx.user, id);
+    const amounts = amountsIn(text, ctx.today);
+    const areOnlyAmounts = amounts.length > 0 && amounts.every(a => !a.name) && [places.length, places.length - 1].includes(amounts.length);
+    const said = EVENLY.test(text) ? evenly(places, Math.abs(entry.total))
+      : areOnlyAmounts ? places.map(({ name }, i) => (amounts[i] ? `${name} ${amounts[i].amount}` : `the rest ${name}`)).join(', ') : text;
+    const change = readDivision(`divide it: ${said}`, ctx);
+    const isOneOfThem = p => places.some(place => place.category === p.category && place.isBusiness === p.isBusiness);
+    if (!change?.list?.every(isOneOfThem)) return false; // "coffee 45" is a new expense
+    return applyChange(ctx, entry, change, text);
+  },
+
   'bill-day': async (ctx, { id }, text) => moveBill(ctx, await ownRecurring(ctx.user, id), text),
 
   /** What a new bill costs, or when it is due. "8000 every month" answers both. */
-  async bill(ctx, { text: about, once, asks }, text) {
+  async bill(ctx, { text: about, once, asks, others }, text) {
     if (looksLikeQuestion(text)) return false;
     if (asks === 'amount' && NO_PAYMENT.test(text)) { await ctx.reply(NOT_FOR_MONEY); return true; }
-    if (asks === 'day') return isWhen(text, ctx.today) ? newBill(ctx, `${about} ${/^\d+$/.test(text) ? `on the ${text}th` : text}`, { once }) : false;
+    if (asks === 'day') {
+      if (!isWhen(text, ctx.today)) return false;
+      const when = /^\d+$/.test(text) ? `on the ${text}th` : text;
+      return others ? [about, ...others].map(one => `must pay ${one} ${when}`).join('\n') : newBill(ctx, `${about} ${when}`, { once });
+    }
     const money = onlyAmount(ctx, text) || extractAmount(text);
     if (!money || (money.rest && !isWhen(money.rest, ctx.today))) return false;
     return newBill(ctx, `${money.currency || ''} ${money.amount} ${about} ${money.rest || ''}`.trim(), { once });

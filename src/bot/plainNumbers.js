@@ -28,6 +28,9 @@ const WHEN = `(?:on\\s+)?(?:(?:last|this)\\s+)?(?:yesterday|today|(?:mon|tues?|w
 const IS_WHEN = new RegExp(`(?:^|\\s)${WHEN}$`, 'iu');
 const PAID_FOR_LONG = '(?:payments?|re-?payments?|instal+ments?|loan|finance|lease|contract|rent|policy|insurance|subscription|membership|bond|levy)';
 
+const isProduct = (sum, count, one) => valueOf(sum) === round2(Number(count) * valueOf(one));
+const SUM_BEFORE = new RegExp(`(${N})\\s+(?:for\\s+)?$`, 'iu');
+
 const rule = (pattern, say) => [new RegExp(pattern, 'giu'), say];
 const RULES = [
   // "Coffee 45,lunch 120" and "petrol 600.paid cash", without a space
@@ -42,13 +45,20 @@ const RULES = [
   // "Internet 900, half for work", "cell phone 600 50% work"
   rule(`^(\\D*\\p{L}\\D*)(${N})[\\s,]+(?:(?:and\\s+|of\\s+which\\s+)?(half|\\d{1,2}\\s?%)\\s+(?:of\\s+(?:it|that|which)\\s+)?(?:(?:is|was)\\s+)?(?:for\\s+)?(?:my\\s+)?(work|business)|for\\s+(?:my\\s+)?(work|business)[\\s,]+(half|\\d{1,2}\\s?%)(?:\\s+of\\s+it)?)$`,
     (found, what, sum, part, use, use2, part2) => `${what}${sum}, ${round2(valueOf(sum) * (parseFloat(part || part2) || 50) / 100)} of it was for ${use || use2}`),
+  // "Total 685: petrol 600, lunch 85"
+  rule(`^(?:the\\s+)?total\\s+(?:(?:was|is|of|for)\\s+)?(${N})\\s*(?:[:=,–-])\\s*(\\p{L}.*\\d.*)$`, '$2, total $1'),
   // "Taxi 30. How much did I spend today"
   rule('^(.*\\d[\\s,;.]+)((?:and\\s+)?how\\s+much\\s+(?:did|have|has)\\s+(?:i|we)\\s[^?]*)$', '$1$2?'),
   // "Tithe 2500 (10%)"
   rule('(\\d)\\s?\\((\\d{1,3}(?:[.,]\\d+)?)\\s?%\\)', '$1 ($2 percent)'),
   // "You bought R50 electricity. Token 1234 5678… Units 21.5"
   rule("^you(?:'ve|\\s+have)?\\s+bought\\s+", 'bought '),
-  rule('(\\d.*?)[\\s,;.]+units?\\s*:?\\s*(\\d+(?:[.,]\\d+)?)(?:\\s*kwh)?(?=\\s*(?:$|[.,;]))', '$1 ($2 units)'),
+  rule('(\\d.*?)[\\s,;.]+(?:units?\\s*:|(?<!\\d\\s+)units?)\\s*(\\d+(?:[.,]\\d+)?)(?:\\s*kwh)?(?=\\s*(?:$|[.,;]))', '$1 ($2 units)'),
+  // "Electricity 65 units 200" and "electricity R200 units 65": one unit costs more than a rand
+  rule(`(?<![\\d.,])(${N})\\s+units?\\s+(${N})(?=\\s*(?:$|[.,;]))`, (found, one, other) => {
+    const [sum, units] = markOf(one) || (!markOf(other) && valueOf(one) > valueOf(other)) ? [one, other] : [other, one];
+    return `${sum} (${units} units)`;
+  }),
   // "Groceries 850 incl vat 110.87"
   rule(`(\\d)[\\s,]+((?:(?:incl\\w*\\.?|with)\\s+)?(?:vat|btw)\\s+(?:(?:of|is|was)\\s+)?${N})(?=\\s|$)`, '$1 ($2)'),
 
@@ -62,8 +72,17 @@ const RULES = [
   rule(`(\\d),?${AT}${PRICE}${PER_LITRE}`, '$1 ($2/l)'),
   rule(`(\\d),?${AT}${PRICE}${PER_KILO}`, '$1 ($2/kg)'),
 
+  // "200 for 2 tickets at 100 each", "tickets 200 for 2 at 100 each", "2 tickets at 100 each = 200": the amount, and how they got there
+  rule(`^(${N})\\s+for\\s+(\\d{1,2})\\s+(\\p{L}[\\p{L} -]*?)[\\s,]+(?:at\\s+|@\\s*)?(${N})\\s*${EACH}$`, (found, sum, count, things, one) => (isProduct(sum, count, one) ? `paid ${sum} for ${count} ${things} at ${one} each` : found)),
+  rule(`^(\\p{L}[\\p{L} -]*?)\\s+(${N})\\s+for\\s+(\\d{1,2})[\\s,]+(?:at\\s+|@\\s*)?(${N})\\s*${EACH}$`, (found, things, sum, count, one) => (isProduct(sum, count, one) ? `${things} ${sum} (${count} x ${one})` : found)),
+  rule(`^(\\d{1,2})\\s+(\\p{L}[\\p{L} -]*?)[\\s,]+(?:at\\s+|@\\s*)?(${N})\\s*${EACH}[\\s,=]+(?:(?:so|that'?s|is|total|in\\s+total)\\s+)*(${N})$`, (found, count, things, one, sum) => (isProduct(sum, count, one) ? `${count} ${things} at ${one} each` : found)),
+  // "Lent Sam 200 (for petrol)"
+  rule(`^((?:(?:i|we)\\s+)?(?:lent|borrowed|gave|owe)\\s.*${N}|\\p{L}.*\\sowes?\\s.*${N})\\s*\\((?:for\\s+)?([^()\\d]{2,60})\\)$`, (found, said, what) => `${said}${IS_WHEN.test(what) ? '' : ' for'} ${what}`),
+
   // "Lunch 85 each for 4", "tyres 800 each x4", "airbnb 800 pn 3 nights", "lunch 4 people 85 each", "taxi 18 twice", "taxi 18 each way"
-  rule(`(?<=\\p{L}[\\s,]+)(?:for\\s+)?(\\d{1,2})\\s+${THEM}[\\s,]+(?:at\\s+|@\\s*)?(${N})\\s*${EACH}${STOP}`, '$1 x $2'),
+  rule(`(?<=\\p{L}[\\s,]+)(?:for\\s+)?(\\d{1,2})\\s+${THEM}[\\s,]+(?:at\\s+|@\\s*)?(${N})\\s*${EACH}${STOP}`, (found, count, sum, at, line) => (
+    // "Sam owes me 200 for 2 tickets at 100 each" says it already.
+    valueOf(line.slice(0, at).match(SUM_BEFORE)?.[1]) === round2(Number(count) * valueOf(sum)) ? found : `${count} x ${sum}`)),
   rule(`(${N})\\s*${EACH}[\\s,]+(?:(?:for|x|times)\\s*)?(\\d{1,2})(?:\\s*x)?(?:\\s+${THEM})?${STOP}`, '$2 x $1'),
   rule(`(${N})\\s+(?:twice|each\\s+way)${STOP}`, '2 x $1'),
   rule(`(${N})\\s+(\\d{1,2})\\s+times${STOP}`, '$2 x $1'),

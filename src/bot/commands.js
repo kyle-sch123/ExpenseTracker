@@ -27,25 +27,27 @@ import {
   createHousehold, getHousehold, joinHousehold, memberName,
 } from '../services/household.js';
 import { leaveHome } from '../services/leaving.js';
-import { listRecurring } from '../services/recurring.js';
+import { findRecurring, listRecurring } from '../services/recurring.js';
 import { applyRuleToPast, deleteRule, learnRule, listRules } from '../services/rules.js';
 import { taxYearOverview } from '../services/tax.js';
 import { addTrip, currentTaxYear, lastTripTo, logbook, recordOdometer } from '../services/trips.js';
 import { resetToken, updateUser } from '../services/userService.js';
 import { answerQuestion, findCategories } from '../services/questions.js';
 import { inOwnMoney, typed } from './amounts.js';
-import { goalDeadline, nameOfPlace, readName } from './corrections.js';
+import { goalDeadline, readName } from './corrections.js';
 import { extractAmount, takePrivate } from './quickAdd.js';
 import { ACCOUNT_COMMANDS, moved, showAccounts } from './accounts.js';
-import { BILL_COMMANDS, stopBill } from './bills.js';
+import { BILL_COMMANDS, paidOrMonthly, stopBill } from './bills.js';
 import { BACK_COMMANDS } from './bringBack.js';
 import { CARD_COMMANDS } from './cards.js';
-import { findNamed, notTheirsNote, showReview } from './entries.js';
+import { findEachNamed, findNamed, notTheirsNote, showReview } from './entries.js';
 import { HELP, HELP_MENU, HELP_TOPIC_MENU, accountLine, clean, entryLine, helpAbout, helpIn, money, plural } from './messages.js';
+import { HABIT_COMMANDS } from './habits.js';
 import { EVERYONE, FULL_NAME, PARTNER } from './names.js';
 import { PEOPLE_COMMANDS } from './people.js';
+import { nameOfPlace } from './places.js';
 import { SHARE_OF_LAST_COMMANDS, SHARING_COMMANDS } from './sharing.js';
-import { askToDelete, replyRemoved } from './undo.js';
+import { askToDelete, askToRemove, replyRemoved } from './undo.js';
 
 const bar = percent => '▓'.repeat(Math.min(10, Math.max(0, Math.round(percent / 10)))) + '░'.repeat(10 - Math.min(10, Math.max(0, Math.round(percent / 10))));
 
@@ -232,7 +234,7 @@ async function showInsights(ctx) {
 
 const TOTAL_WORDS = /^(?:total|overall|everything|all|month|monthly|per month|spending|total spending|whole month|)$/i;
 
-const budgetWords = text => clean(text).replace(/^(?:(?:for|of|to|on|is|at|now|the|my|our|=)(?:\s+|$))+|\s+(?:to|of|at|is|now|=)$/gi, '');
+const budgetWords = text => clean(text).replace(/^(?:(?:for|of|to|on|is|at|now|the|my|our|=)(?:\s+|$))+|\s+(?:to|of|at|is|now|=|budget)$/gi, '');
 
 /** The category a budget is for. An array when the word stands for several, such as "food". */
 function budgetCategory(ctx, text) {
@@ -267,11 +269,28 @@ const PER_MONTH = [
   [/\b(?:a|per|every|each)\s+year\b|\/\s?year\b|\byearly\b/i, 1 / 12, 'a year'],
 ];
 
-/** "Groceries 3000, petrol 1500": each part with its category and amount. Null when it is not a list of those. */
+/** "Groceries 3,000, petrol 1500": each part with its category and amount. Null when it is not a list of those. */
 function budgetList(ctx, input) {
-  const parts = input.split(/\s*[,;\n]\s*|\s+(?:and|&)\s+|(?<=\d\S{0,6})\s+(?=\p{L})/u).map(part => extractAmount(part));
-  if (parts.length < 2 || !parts.every(part => part && typeof budgetCategory(ctx, part.rest) === 'string')) return null;
-  return parts.map(part => ({ category: budgetCategory(ctx, part.rest), amount: part }));
+  const parts = input.split(/\s*(?:[;\n]|,(?!\d{3}(?!\d)))\s*|\s+(?:and|&)\s+|(?<=\d\S{0,6})\s+(?=\p{L})/u).map(part => extractAmount(part));
+  if (parts.length < 2 || !parts.every(part => part?.rest)) return null;
+  const list = parts.map(part => ({ category: budgetCategory(ctx, part.rest), amount: part }));
+  return list.some(one => typeof one.category === 'string') ? list : null;
+}
+
+/** Of a list with one that we can't place nothing is set: then it can be sent again as it is. */
+function refuseBudgets(ctx, odd) {
+  const why = odd.map(({ category, amount }) => {
+    const name = nameOfPlace(budgetWords(amount.rest)).toLowerCase();
+    return category ? `*${name}* can be ${category.map(key => `*${budgetName(key)}*`).join(' or ')}.` : `There is no category called *${name}*. To make one, send *add category ${name}*.`;
+  });
+  return ctx.refuse(`🤔 I set none of these yet:\n${why.map(line => `• ${line}`).join('\n')}\nPlease send the list again after that.`);
+}
+
+/** "I want to spend less on takeaways": that takes a number. */
+async function spendLess(ctx, what) {
+  const key = matchCategory(what, ctx.custom);
+  const name = key ? categoryLabel(key) : clean(what);
+  return ctx.refuse(`🎯 Good plan! Send what you want to spend on it at most in a month, for example *budget ${key ? name.toLowerCase() : 'eating out'} 1000*, and I warn you in time.\n_What do I spend on ${name.toLowerCase()}_ shows how much it is now.`);
 }
 
 async function budget(ctx, text) {
@@ -285,6 +304,8 @@ async function budget(ctx, text) {
   const named = month && extractPeriod(month[0], ctx.today);
   if (named?.kind === 'month' && !clean(named.rest)) input = input.slice(0, month.index);
   const several = budgetList(ctx, input);
+  const odd = (several || []).filter(one => typeof one.category !== 'string');
+  if (odd.length) return refuseBudgets(ctx, odd);
   const amount = several ? null : extractAmount(input);
   if (!several && !amount && /\s0(?:[.,]0+)?$/.test(input)) return ctx.refuse(`A budget has to be more than zero. To take it away, send *remove budget ${clean(input.replace(/\s0(?:[.,]0+)?$/, ''))}*.`);
   const category = several ? null : budgetCategory(ctx, amount ? amount.rest : input);
@@ -367,7 +388,9 @@ async function dropBudget(ctx, text) {
 async function deleteByName(ctx, said) {
   const named = readName(said, ctx.today);
   if (!named || !(named.name || named.amount || named.date)) return false;
-  const { entry } = await findNamed(ctx, named) || {};
+  const { entry, by } = await findNamed(ctx, named) || {};
+  const each = !['name', 'words'].includes(by) && await findEachNamed(ctx, said);
+  if (each) return deleteEach(ctx, each);
   if (!entry) {
     const stopped = named.name ? await stopBill(ctx, said) : false;
     if (stopped !== false) return stopped;
@@ -379,6 +402,18 @@ async function deleteByName(ctx, said) {
     return named.amount ? ctx.refuse(answer) : ctx.reply(answer); // "it was 54" can then be about that amount
   }
   return askToDelete(ctx, entry);
+}
+
+/** "Delete coffee, lunch 120 and gym": asks once for all of them, and says what it did not find. */
+async function deleteEach(ctx, { entries, missing }) {
+  const notes = await Promise.all(missing.map(async name => {
+    const bill = await findRecurring(ctx.user, name).catch(() => null);
+    if (bill) return `🔁 ${bill.merchant} is a bill: *stop ${bill.merchant.toLowerCase()}* takes it off your list.`;
+    const named = readName(name, ctx.today);
+    return (named?.name && await notTheirsNote(ctx, named)) || `🤔 I can't find *${cut(name, 40)}*.`;
+  }));
+  const more = notes.length ? `\n\n${notes.join('\n')}` : '';
+  return entries.length > 1 ? askToRemove(ctx, entries, more) : askToDelete(ctx, entries[0], 'Delete', more);
 }
 
 /** "Cancel gym" stops a bill. "Cancel lunch", right after it, can only mean the expense. */
@@ -479,9 +514,16 @@ async function dropGoal(ctx, name) {
 // ── Travel ───────────────────────────────────────────────────────────────────
 
 // Going to the place you work at is private for SARS, whatever it feels like.
-const WORKPLACE = /^(?:(?:my|the)\s+)?(?:work|office|job)$/i;
-const HOME = /^(?:(?:my|the|our)\s+)?(?:home|house|flat)$/i;
+const AND_BACK = '(?:\\s+(?:and\\s+back(?:\\s+(?:again|home))?|return|both\\s+ways))?';
+const WORKPLACE = new RegExp(`^(?:(?:my|the)\\s+)?(?:work|office|job)${AND_BACK}$`, 'i');
+const HOME = new RegExp(`^(?:(?:my|the|our)\\s+)?(?:home|house|flat)${AND_BACK}$`, 'i');
 const FOR_WORK = /\b(?:work|office|clients?|customers?|meetings?)\b/i;
+
+// "Office to Sandton" without "from": two places, and not "had to fetch stock" or "meeting to discuss the budget".
+const REASON = '(?:\\s+(?:for|because|re|about)\\s+(.+)|\\s*[:,-]\\s*(.+))?$';
+const FROM_TO = new RegExp(`^(?:from\\s+(.+?)\\s+)?to\\s+(.+?)${REASON}`, 'i');
+const TWO_PLACES = new RegExp('^(?!(?:going|went|had|have|has|need(?:ed|s)?|want(?:ed|s)?|got|getting|back|off|on|out|trying|driving|running|meetings?|visits?|deliver(?:y|ies|ing))\\b)(\\p{L}[\\p{L}\\d\'’. -]{1,40}?)\\s+to\\s+'
+  + `(?!(?:fetch|pick|drop|get|buy|see|visit|meet|deliver|collect|discuss|do|take|bring|help|attend|look|check|sign|show|talk)\\b)(.+?)${REASON}`, 'iu');
 
 /** Whether the words of a trip say that it was for work. Null when they do not say. */
 function tripPurpose({ origin, destination, reason }, words) {
@@ -506,7 +548,7 @@ function parseTrip(input, today, { bare = false } = {}) {
   const said = text.match(/\b(?:(private|personal)|business)\b|^work\s+(?:trip|drive)\b/i);
   text = text.replace(/^work\s+(?=trip|drive)/i, '').replace(/\b(?:private|personal|business|trip|drive|drove|travell?ed)\b/gi, ' ').replace(/\s{2,}/g, ' ').trim();
   const trip = { km: Number(km[1].replace(',', '.')), date: date || today };
-  const route = text.match(/^(?:from\s+(.+?)\s+)?to\s+(.+?)(?:\s+(?:for|because|re|about)\s+(.+)|\s*[:,-]\s*(.+))?$/i);
+  const route = text.match(FROM_TO) || text.match(TWO_PLACES);
   if (route) {
     trip.origin = clean(route[1]) || null;
     trip.destination = clean(route[2]);
@@ -953,6 +995,8 @@ const COMMANDS = [
 
   ...CARD_COMMANDS,
 
+  ...HABIT_COMMANDS,
+
   ...BILL_COMMANDS,
 
   [/^(?:goals?|how much have i saved(?: so far| up)?)\??$/i, showGoals],
@@ -964,7 +1008,8 @@ const COMMANDS = [
   [/^(?:i\s+)?(?:want|would like|need|plan|hope|am trying|'m trying)\s+to\s+save\s+(?:up\s+)?(.*\d.*)$/i, (ctx, m) => goal(ctx, m[1])],
   [/^(?:i\s+am\s+|i'm\s+)?saving\s+(?:up\s+)?for\s+(.*\d.*)$/i, (ctx, m) => goal(ctx, m[1])],
   [/^(?:limit|cap)\s+(?:my\s+)?(.+?)\s+(?:to|at)\s+(\S*\d.*)$/i, (ctx, m) => budget(ctx, `${m[1]} ${m[2]}`)],
-  [/^(?:i\s+)?(?:want|would like|need|plan|am trying|'m trying)\s+to\s+spend\s+(?:a\s+)?(?:max(?:imum)?|at\s+most|no\s+more\s+than|only|less\s+than|under)?\s*(?:of\s+)?(\S*\d\S*(?:\s\d{3})*)\s+(?:on|for)\s+(.+)$/i, (ctx, m) => budget(ctx, `${m[2]} ${m[1]}`)],
+  [/^(?:i\s+)?(?:want|would like|need|plan|am trying|'m trying)\s+to\s+spend\s+(?:a\s+)?(?:max(?:imum)?|at\s+most|no\s+more\s+than|only|less\s+than|under)?\s*(?:of\s+)?(\S*\d\S*(?:\s\d{3})*(?:\s+(?:a|per|each|every)\s+(?:day|week|month))?)\s+(?:on|for)\s+(.+)$/i, (ctx, m) => budget(ctx, `${m[2]} ${m[1]}`)],
+  [/^(?:i\s+|we\s+)?(?:want|would like|need|have|must|am trying|'m trying)\s+to\s+(?:spend\s+less(?:\s+money)?\s+on|cut\s+(?:down|back)\s+on)\s+([^\d]{2,40})$/i, (ctx, m) => spendLess(ctx, m[1])],
   [/^(?:save|saved)\s+(.+)$/i, (ctx, m) => save(ctx, m[1])],
   [/^put\s+(.+)$/i, (ctx, m) => save(ctx, m[1], 1, true)],
   [/^add\s+(.*\d.*?)\s+to\s+(.+)$/i, (ctx, m) => save(ctx, `${m[1]} ${m[2]}`, 1, true)],
@@ -1082,6 +1127,8 @@ const COMMANDS = [
     return period && !clean(period.rest) && !/\d{1,2}(?:st|nd|rd|th)\b|^\d{1,2}\/\d{1,2}$/i.test(m[0]) ? summary(ctx, period) : false;
   }],
   // "groceries", "fuel last month" or "show checkers" without an amount: show that category or shop
+  [/^(?:divide|break\s+(?:up|down))(?:\s+(?:it|this|that|the\s+(?:slip|bill|receipt|expense)))?(?:\s+up)?$|^(?:divide|break)\s+(?:it|this|that)\s+(?:up|down)$/i,
+    ctx => ctx.reply('➗ *divide it: groceries 200, pets 150* puts each part in its own category. To share it with someone, send *split with Sam*.')],
   // A bare year is an amount here ("groceries 2000"); a year needs "in" to be a period.
   [/^(show\s+(?:me\s+)?(?:my\s+)?)?([\p{L} &'-]{3,40}(?:\s(?:in|for|during)\s20\d{2})?)\??$/u, async (ctx, m) => {
     const period = extractPeriod(m[2], ctx.today);
@@ -1100,6 +1147,13 @@ const COMMANDS = [
   }],
 ];
 
+// What can be longer than a sentence. The others only read what is short.
+const LONG_LISTS = [
+  [/^budget: (.+)$/i, (ctx, m) => budget(ctx, m[1])],
+  [/^bills: (.+)$/i, (ctx, m) => paidOrMonthly(ctx, m[1])],
+  [/^(?:delete|remove) (.+)$/i, (ctx, m) => deleteByName(ctx, m[1])],
+];
+
 /** Only the patterns, for checks on how fast they are. */
 export const COMMAND_PATTERNS = COMMANDS.map(([pattern]) => pattern);
 
@@ -1111,8 +1165,8 @@ export async function runCommand(ctx, input) {
   const text = clean(input).replace(/^\//, '').replace(/[.!]+$/, '').replace(/[’`]/g, "'").replace(/\s+/g, ' ')
     // "R 200" and "200 rand" are one word in the patterns, like "R200".
     .replace(/(?<![\p{L}\d])(R|[$€£]) (?=\d)/giu, '$1').replace(/(?<![\p{L}\d.,])(\d[\d.,]*(?: \d{3})*) ?rands?(?!\p{L})/giu, 'R$1');
-  if (!text || text.length > 200) return false;
-  for (const [pattern, handler] of COMMANDS) {
+  if (!text) return false;
+  for (const [pattern, handler] of text.length > 200 ? LONG_LISTS : COMMANDS) {
     const match = text.match(pattern);
     if (match && await handler(ctx, match) !== false) return true;
   }

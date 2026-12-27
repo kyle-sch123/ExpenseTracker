@@ -10,11 +10,12 @@ import { dropShares, isKnown, nameKey, sharesOf } from '../services/debts.js';
 import { ownEntry } from '../services/expenses.js';
 import { noteCashBack } from './accounts.js';
 import { typed } from './amounts.js';
-import { nameOfPlace, readName, readPeople, readPlace } from './corrections.js';
+import { readName, readPeople } from './corrections.js';
 import { applyChange, applyPatch, askWhatFor, askWhichOf, findNamed, justNow, saveEntries, savedTogether, shareNote, splitDone, splitNote } from './entries.js';
 import { CASH_BACK, KIND, SUM, TOOK, VOUCHER, howCash, parseFollowUp, parseNamedFollowUp, readSum } from './followUpWords.js';
 import { entryLine } from './messages.js';
 import { RELATIVE, canBeName, canPayForMe, inSentence } from './names.js';
+import { nameOfPlace, readPlace } from './places.js';
 import { findAmount, isSentence, parseQuickAdd } from './quickAdd.js';
 import { reverse } from './undo.js';
 
@@ -150,7 +151,7 @@ function aboutNothing(ctx, said, all) {
   // What they send next is still about the same expense: "1000 off", "sorry, 100 off".
   const refuse = text => (entry ? ctx.reply(text) : ctx.refuse(text));
   if (kind === 'part') return false;
-  if (kind === 'tip' && !percent) return /^tip\b/i.test(text) ? false : read(`tip ${typed(ctx, { amount, currency })}`); // an expense of its own
+  if (kind === 'tip' && !percent) return /^tip\b|\bservice\s+fee\b/i.test(text) ? false : read(`tip ${typed(ctx, { amount, currency })}`); // an expense of its own
   if (kind === 'cash') return read(`withdrew ${typed(ctx, { amount, currency })}`);
   if (kind === 'returned' || said.isAll) return ctx.refuse('🤔 Which expense do you mean? Reply to the message about it, or send what came back with the name of the shop, like *refund 300 zara*.');
   if (kind === 'back') return askWhatFor(ctx, { type: 'expense', amount: -amount, currency, date: ctx.today, tags: [] });
