@@ -10,7 +10,7 @@ import { round2 } from '../utils/money.js';
 import { addDays, addMonths, fromYmd, isYmd, nearestMonthDay, toYmd, todayIn } from '../utils/dates.js';
 import { forget, inTurn, remember } from '../utils/turns.js';
 import { oneLine } from '../utils/text.js';
-import { normalizeMerchant } from '../config/merchants.js';
+import { accountKey, findMerchant, normalizeMerchant, shopOfAccount } from '../config/merchants.js';
 import { checkOpen, isBillFor, matchPayments, ownRecurring, toPay, withoutPayments } from './recurring.js';
 import { keepAccount } from './removed.js';
 import { checkRoom } from './room.js';
@@ -62,9 +62,19 @@ export const ownAccounts = user => remember(`accounts:${user.id}`, async () => {
   return accounts;
 });
 
-/** The account that a way of paying belongs to, or null. */
-export function accountFor(accounts, paymentMethod) {
-  const named = accounts.find(a => a.payments.includes(paymentMethod));
+/** The account they have at a shop, or the only one when it is no shop that we know: "dress 450 on account". */
+export function storeAccount(accounts, merchant) {
+  const stores = accounts.filter(a => a.kind === 'loan').map(account => ({ account, shop: shopOfAccount(account.name) || shopOfAccount(`${account.name} account`) })).filter(s => s.shop);
+  const shop = findMerchant(merchant, { isName: true })?.name;
+  return (shop ? stores.find(s => s.shop === shop) : stores.length === 1 && stores[0])?.account || null;
+}
+
+/**
+ * The account that a way of paying belongs to, or null.
+ * @param {string} [merchant] - where it was bought: "on account" is another account at each shop
+ */
+export function accountFor(accounts, paymentMethod, merchant) {
+  const named = accounts.find(a => a.payments.includes(paymentMethod)) || (paymentMethod === 'Store account' && storeAccount(accounts, merchant));
   return named || (ELSEWHERE.has(paymentMethod) ? null : accounts.find(a => a.isMain)) || null;
 }
 
@@ -72,9 +82,9 @@ export function accountFor(accounts, paymentMethod) {
  * The account for a new or changed entry.
  * @param {string|null} [accountId] - the one they chose; null for none; undefined to go by the payment method
  */
-export function chooseAccount(accounts, { accountId, paymentMethod }) {
+export function chooseAccount(accounts, { accountId, paymentMethod, merchant }) {
   if (accountId === null || accountId === '') return null;
-  if (accountId === undefined) return accountFor(accounts, paymentMethod)?.id || null;
+  if (accountId === undefined) return accountFor(accounts, paymentMethod, merchant)?.id || null;
   const chosen = accounts.find(a => a.id === accountId);
   if (!chosen) throw notFound();
   return chosen.id;
@@ -82,25 +92,28 @@ export function chooseAccount(accounts, { accountId, paymentMethod }) {
 
 /** Where an entry belongs after its payment method changed. An account they picked themselves stays. */
 export function followPayment(accounts, before, paymentMethod) {
-  const wasAutomatic = (accountFor(accounts, before.paymentMethod)?.id || null) === before.accountId;
+  const { merchant } = before;
+  const wasAutomatic = (accountFor(accounts, before.paymentMethod, merchant)?.id || null) === before.accountId;
   const meant = accounts.find(a => a.payments.includes(paymentMethod));
   if (!wasAutomatic) return meant?.id || before.accountId;
-  return accountFor(accounts, paymentMethod)?.id || null;
+  return accountFor(accounts, paymentMethod, merchant)?.id || null;
 }
 
 /** Find an account by what someone calls it: its name, a part of it, or its kind. */
 export function findAccount(accounts, name) {
-  const key = normalizeMerchant(name);
+  const key = accountKey(name);
   if (!key) return null;
-  const named = a => normalizeMerchant(a.name);
+  const named = a => accountKey(a.name);
+  const shop = findMerchant(name, { isName: true });
   const ofKind = kind => { const list = accounts.filter(a => a.kind === kind); return list.length === 1 ? list[0] : null; };
   return accounts.find(a => named(a) === key)
     || accounts.find(a => named(a).startsWith(`${key} `) || key.startsWith(`${named(a)} `))
+    || (shop?.alias === key && accounts.find(a => shopOfAccount(a.name) === shop.name)) // "woolies"
     || ofKind(ACCOUNT_KINDS.find(k => normalizeMerchant(k.label) === key || k.key === key)?.key)
     || null;
 }
 
-const hasName = (account, name) => Boolean(name) && normalizeMerchant(name) === normalizeMerchant(account.name);
+const hasName = (account, name) => Boolean(name) && accountKey(name) === accountKey(account.name);
 
 /** "Car loan" and "FNB credit card" are the only one of their kind, when that is just called "Loan" or "Credit card". Null otherwise. */
 export function onlyOneOfKind(accounts, name) {

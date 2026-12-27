@@ -204,7 +204,7 @@ test('a bill paid from savings they keep here comes off the savings', async () =
 
 test('an invoice that was sent is not income yet', async () => {
   for (const words of ['invoice 15000 to Acme', 'invoiced acme 15000', 'sent acme an invoice for 15000']) {
-    await talk([words, 'I saved nothing', '*Acme paid me 15000*']);
+    await talk([words, '*Acme*: R 15,000.00 once', 'no income yet', '*acme paid me 15000*'], ['undo', 'no longer tracked']);
   }
   assert.deepEqual(await entries(), []);
   await talk(['invoice 1500 from the plumber', '✅ *Plumber*: *R 1,500.00*'], ['paid invoice 1500 plumber', '✅ *Plumber*: *R 1,500.00*']);

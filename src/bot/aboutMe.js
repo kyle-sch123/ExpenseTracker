@@ -2,10 +2,12 @@
 // The same on lines that the rest of the bot reads: the income, one question about all that is paid every month, and each
 // other thing by itself. One such sentence alone is read in facts.js.
 
+import { nth } from '../utils/dates.js';
 import { ABOUT, EVERY_MONTH, itemsOf, SUM, TAX, withCommas } from './headings.js';
 import { IS_LOAN, isDayByDay, isFixed, monthlyKind } from './monthly.js';
 import { ABOUT_A_DEBT, canBeName } from './names.js';
 import { owedAndPaid } from './owed.js';
+import { PAYDAY, payOnDay, paydayAfter } from './payday.js';
 import { readBillDay } from './quickAdd.js';
 
 const MOST = 20; // things in one message
@@ -38,11 +40,9 @@ const EARNS_BY_THE_WEEK = new RegExp(`^(?:i|we)\\s+(?:earn|make|get\\s+paid)\\s+
 // Among others that are for a month: "salary 22000, rent 8500, gym 450, all monthly"
 const PAY_OF_A_MONTH = new RegExp(`^(?:(?:(?:net+|monthly|take[\\s-]?home)\\s+)*${PAY}|(?:i|we)\\s+(?:get|receive))\\s+${AMOUNT}${TAX}$`, 'i');
 const IS_SALARY = new RegExp(`^salary\\s+${AMOUNT}\\s+(?:monthly|weekly|every)\\b`, 'i');
-/** "Payday is the 25th", "I get paid on the 25th of every month" */
-export const PAYDAY = new RegExp('^(?:(?:(?:my|our|the)\\s+)?(?:pay\\s?day|salary\\s+day)\\s+(?:is|falls|comes)|(?:i|we)(?:\\s*\'m|\\s*\'re|\\s+am|\\s+are|\\s+get)\\s+(?:(?:always|usually)\\s+)?paid(?:\\s+(?:monthly|every\\s+month))?)'
-  + '\\s+(?:(?:always|usually|only)\\s+)?(?:(?:on|at|by)\\s+)?(?<day>(?:the\\s+)?(?:\\d{1,2}(?:st|nd|rd|th)|last\\s+day(?:\\s+of\\s+the\\s+month)?|month[\\s-]?end|end\\s+of\\s+(?:the\\s+)?month))(?:\\s+(?:of\\s+)?(?:the|every|each)\\s+month)?$', 'i');
-/** "My wife earns 20000", "my mother's pension is 2100": no money of theirs. */
-export const OTHERS_EARN = new RegExp(`^(?!(?:it|that|this|which)\\b)((?:(?:my|our|the)\\s+)?\\p{L}[\\p{L}'’-]*(?:\\s+\\p{L}[\\p{L}'’-]*)?)(?:\\s+(?:(?:only|also|now)\\s+)*(?:earns|makes|(?:takes|brings)\\s+home)|(?:'s?|’s?)\\s+${THEIR_PAY}\\s+is)\\s+${AMOUNT}(?:\\s+(?:after|before)\\s+tax)?(?:\\s+${EVERY_MONTH})?$`, 'iu');
+/** "My wife earns 20000", "my mother's pension is 2100", "my husband gets paid 18000 on the 15th": no money of theirs. */
+export const OTHERS_EARN = new RegExp(`^(?!(?:it|that|this|which)\\b)((?:(?:my|our|the)\\s+)?\\p{L}[\\p{L}'’-]*(?:\\s+\\p{L}[\\p{L}'’-]*)?)(?:\\s+(?:(?:only|also|now)\\s+)*(?:earns|makes|(?:takes|brings)\\s+home|gets\\s+(?:paid|(?:(?:an?|his|her|their)\\s+)?${THEIR_PAY}\\s+of))|(?:'s?|’s?)\\s+${THEIR_PAY}\\s+(?:is|of))\\s+${AMOUNT}(?:\\s+(?:after|before)\\s+tax)?(?:\\s+${EVERY_MONTH})?`
+  + `(?:[\\s,]+(?:and\\s+)?(?:(?:it\\s+)?(?:comes\\s+in|is\\s+paid|(?:he|she|they)\\s+gets?\\s+(?:it|paid))\\s+)?(?:on|at)\\s+(?:the\\s+)?(?:\\d{1,2}(?:st|nd|rd|th)|last\\s+day(?:\\s+of\\s+the\\s+month)?|month[\\s-]?end))?$`, 'iu');
 const IS = new RegExp(`^${MINE}${NAME}\\s+(?:is|are|costs?(?:\\s+(?:me|us))?)\\s+${AMOUNT}${RHYTHM}$`, 'i');
 const I_PAY = [
   new RegExp(`^${I}(?:pay|spend)\\s+${AMOUNT}(?<month>\\s+${EVERY_MONTH})?\\s+(?:(?:for|on|in|towards)\\s+)?${MINE}${NAME}(?<later>\\s+${EVERY_MONTH})?${ON_DAY}$`, 'i'),
@@ -164,7 +164,9 @@ export function introduced(text, { isNew = false } = {}) {
   const parts = itemsOf(withCommas(text.replace(ALL_MONTHLY, '').replace(EVERY_MONTH_FIRST, '').replace(EXPENSES_ARE, '')).replace(/(?<=[\p{L}\d])[.!]\s+(?=\p{L})/gu, '\n'));
   // "I owe Truworths 2400 and pay 350 a month" is one thing.
   const items = parts.map(item => item.replace(HELLO, '').replace(LINK, '')).map(item => (HAPPENED.test(item) || first([IS, ...I_PAY], item) ? item : item.replace(IS_ABOUT, '$1 is ')))
-    .reduce((all, item) => (IS_A_DEBT.test(all.at(-1)) && ABOUT_A_DEBT.test(item) ? [...all.slice(0, -1), `${all.at(-1)}, ${item}`] : [...all, item]), []);
+    .reduce((all, item) => (IS_A_DEBT.test(all.at(-1)) && ABOUT_A_DEBT.test(item) ? [...all.slice(0, -1), `${all.at(-1)}, ${item}`] : [...all, item]), [])
+    // "My salary is 24500, I get it on the 25th", "my salary of 24500 comes in on the 25th"
+    .map((item, i, all) => { const day = i > 0 && EARNS.test(all[i - 1]) && paydayAfter(item); return day ? `payday is the ${nth(day)}` : payOnDay(item) || item; });
   if (items.length < 2 || items.length > MOST || items.some(item => IS_A_BILL.test(item))) return null;
   const areExpenses = EXPENSES_ARE.test(text);
   const isIntroduction = areExpenses || tellAll(items, isNew) || items.some(item => EARNS.test(item) || EARNS_BY_THE_WEEK.test(item) || GETS.test(item) || IS_SALARY.test(item) || (isAll && PAY_OF_A_MONTH.test(item)));
@@ -179,7 +181,7 @@ export function introduced(text, { isNew = false } = {}) {
   const payday = pay && !others.length && all.find(one => one.isPayday);
   if (payday) {
     all.splice(all.indexOf(payday), 1);
-    pay.line = `salary ${pay.earns} monthly on the ${readBillDay(payday.line.match(PAYDAY).groups.day)}th`;
+    pay.line = `salary ${pay.earns} monthly on the ${nth(readBillDay(payday.line.match(PAYDAY).groups.day))}`;
   }
   const areBills = all.every(one => one.bill);
   // "Rent 8500, gogo 1500, taxi 1200": gogo is one of those, and "my salary is 22000, gogo 1500" says too little.

@@ -245,6 +245,7 @@ For an older expense, reply to my message about it, or say its name: *change cof
 *balance credit card 3500*: what you owe on it
 *credit card limit 20000*, *credit card due on the 10th*
 *I owe Truworths 2400 and pay 350 a month*: a store account or a loan, and what is left of it
+*jeans 899 on my Truworths account*: bought on that account
 *accounts*: all of them together`],
   ['others', /^(?:others?|people|split(?:ting)?|claims?|household|family|debts?|owe[ds]?|shar(?:e|ed|ing)|len[dt]|borrow(?:ed)?|friends?|partner|wife|husband|housemates?|invite)$/, '🤝 With other people', 'Split, lend, claim back, household', `🤝 *With other people*
 
@@ -259,6 +260,7 @@ For an older expense, reply to my message about it, or say its name: *change cof
   ['tax', /^(?:tax(?:es)?|work|business|exports?|trips?|travel|vat|sars|kms?|mileage|logbook|excel|pdf|csv|import|(?:bank )?statements?|download)$/, '🧾 Work and tax', 'Business, km, Excel and PDF', `🧾 *Work and tax*
 
 *lunch 340 for work*: a business expense
+*invoiced Acme 15000 due 30 nov*: money to come, and income once it is paid. *invoices* lists them
 *trip 45km to client*: your logbook. *private trip 20km* stays out of the claim
 *tax*: business costs, deductions and travel this tax year
 *report for tax*: that as a PDF, for whoever does your return

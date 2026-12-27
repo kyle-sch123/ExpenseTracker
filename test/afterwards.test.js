@@ -146,7 +146,7 @@ test('undo after a correction goes back to what they said first', async () => {
   for (const [first, correction, path] of [
     [['i owe Kim 250'], 'it was 80', '/debts'], [['lent Sam 200'], 'it was 250', '/debts'], [['lent Sam 200'], 'it was Lebo', '/debts'],
     [['budget groceries 2000'], 'it was 3500', '/budgets'], [['balance 5000'], 'it was 5500', '/accounts'], [['balance 9000', 'moved 500 to savings'], 'it was 600', '/accounts'],
-    [['goal holiday 10000'], 'it was 12000', '/goals'], [['bill gym 450 monthly'], 'it was 480', '/bills'], [['drove 45 km to a client'], 'it was 54 km', '/trips'], [['i owe truworths 2400'], 'i pay 400 a month', '/debts'],
+    [['goal holiday 10000'], 'it was 12000', '/goals'], [['bill gym 450 monthly'], 'it was 480', '/bills'], [['drove 45 km to a client'], 'it was 54 km', '/trips'], [['i owe capitec 12000'], 'i pay 900 a month', '/debts'],
   ]) {
     await talk(...first.map(text => [text]));
     const before = await shown(path);
@@ -162,13 +162,13 @@ test('undo after a correction goes back to what they said first', async () => {
 // ── Bought on account ────────────────────────────────────────────────────────
 
 test('what is bought on the account of a shop does not come out of the bank', async () => {
-  await talk(['balance 9000'], ['i owe truworths 2400']);
+  await talk(['balance 9000']);
   await talk(['shoes 450 on my truworths account', '✅ *Truworths*: *R 450.00*', 'Store account', '📝 shoes', 'did not come out of your bank account', '*i owe truworths 450*']);
   for (const text of ['bought shoes 450 on my edgars account', 'shoes 450 edgars account', 'jeans 600 on the mr price account', 'shoes 450 on account at truworths', 'shoes 450 on my clothing account', 'a tv 6000 on the furniture account']) await talk([text, 'Store account']);
   assert.deepEqual(await balances(), ['Bank account 9000']);
   // Points on a loyalty card, and paying off what they owe there, do leave the bank.
-  await talk(['milk 30 with my checkers card', 'R 8,970.00'], ['panado 70 with my clicks card', 'R 8,900.00'], ['woolworths gift card 500', 'R 8,400.00'], ['paid truworths 400', 'R 8,000.00', 'R 2,000.00']);
-  assert.deepEqual(await balances(), ['Bank account 8000']);
+  await talk(['milk 30 with my checkers card', 'R 8,970.00'], ['panado 70 with my clicks card', 'R 8,900.00'], ['woolworths gift card 500', 'R 8,400.00'], ['i owe truworths 2400'], ['paid truworths 400', 'R 8,000.00', 'R 2,000.00']);
+  assert.deepEqual(await balances(), ['Bank account 8000', 'Truworths account -2000']);
 });
 
 // ── An account that goes ─────────────────────────────────────────────────────

@@ -5,7 +5,7 @@ import { matchCategory } from '../config/categories.js';
 import { findMerchant } from '../config/merchants.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
-import { diffDays, extractDate, formatDay, relativeDay, toYmd } from '../utils/dates.js';
+import { diffDays, extractDate, formatDay, nth, relativeDay, toYmd } from '../utils/dates.js';
 import { listOf } from '../utils/text.js';
 import { clearSession, setSession, takeSession } from '../services/conversationState.js';
 import { ownEntry } from '../services/expenses.js';
@@ -15,7 +15,7 @@ import {
   answerSuggestion, deleteRecurring, listRecurring, ownRecurring, rhythm, updateRecurring,
 } from '../services/recurring.js';
 import { billsInButton } from '../services/reminders.js';
-import { listAccounts } from '../services/accounts.js';
+import { findAccount, kindNamed, listAccounts } from '../services/accounts.js';
 import { claimEntry, dropShares, openDebts } from '../services/debts.js';
 import { deleteTrip } from '../services/trips.js';
 import { deleteUser } from '../services/userService.js';
@@ -33,8 +33,9 @@ import { followUpOn, sameWithPerson } from './followUps.js';
 import { asBills } from './headings.js';
 import { changeByName } from './named.js';
 import { plural } from './messages.js';
-import { canBeName } from './names.js';
+import { RELATIVE, canBeName } from './names.js';
 import { eachMonth, payingOff } from './owed.js';
+import { paydayAfter } from './payday.js';
 import { answerLender, gotBack, notGotBack, paidByOther, shareSaid } from './people.js';
 import { answerTripPurpose, isRoute } from './trips.js';
 import { beforeCorrection, makeWay, replyRemoved, reverse, undoLast } from './undo.js';
@@ -107,12 +108,14 @@ const STEPS = {
     const parsed = parseQuickAdd(`R${Math.abs(pending.amount)} ${text}`, ctx);
     if (parsed?.length !== 1 || !parsed[0].merchant) return false;
     const [entry] = parsed;
+    // "I got 200" and then "lunch" was bought. "Mom" and "a gift" are where it came from.
+    const isBought = pending.mayBeSpent && entry.type === 'expense' && entry.category && entry.category !== 'gifts' && !RELATIVE.test(entry.merchant);
     await saveEntries(ctx, [{
       ...entry,
       unsure: false,
       amount: pending.amount,
       currency: pending.currency,
-      type: pending.type === 'income' ? 'income' : entry.type,
+      type: pending.type === 'income' && !isBought ? 'income' : entry.type,
       date: entry.date !== ctx.today ? entry.date : pending.date,
       paymentMethod: entry.paymentMethod || pending.paymentMethod,
       accountId: entry.accountId ?? pending.accountId,
@@ -120,6 +123,7 @@ const STEPS = {
       isBusiness: entry.isBusiness || pending.isBusiness,
       isPrivate: entry.isPrivate || pending.isPrivate,
       note: entry.note || pending.note,
+      ...(pending.recurring && { recurring: pending.recurring }),
     }]);
     return true;
   },
@@ -261,6 +265,18 @@ async function payItMonthly(ctx, note, text) {
   return isNew.join('\n');
 }
 
+const SUM_IN = /^(?:(?:and|also|plus|en|i|have|then)\s+)*(\S*\d\S*(?:\s\d{3})*)\s+(?:in|on)\s+(?:my\s+|the\s+)?(\D{2,30})$/i;
+const NAME_AND_SUM = /^(?:(?:and|also|plus|en|then|my|the)\s+)*(\D{2,30}?)\s+(?:is\s+|has\s+)?(\S*\d\S*(?:\s\d{3})*)$/i;
+// "Paid credit card 3000", "moved to savings 500", "new wallet 300": something was done or bought.
+const DONE = /^(?:balance|(?:re)?pa(?:id|y)|settled?|spent|bought|got|gave|sent|took|mov|transfer|with?dr|drew|deposit|saved?\b|sav(?:e|ing)\b|put|add|used|swiped|top|new|open|clos|remov|delet|limit|budget)|\b(?:to|from|into|for|with|at|by|payment|fees?|charges|interest)\b/i;
+/** "FNB account has 18400 in it", and then "savings 15000" or "and 15000 in savings": the next account that they start to follow. */
+function nextBalance(ctx, note, text) {
+  if (note.kind !== 'balance') return null;
+  const [, sum, name] = text.match(SUM_IN) || (([, n, s]) => [null, s, n])(text.match(NAME_AND_SUM) || []);
+  if (!sum || DONE.test(name) || !kindNamed(name.trim()) || findAccount(ctx.accounts, name)) return null;
+  return `balance ${name.trim()} ${sum}`;
+}
+
 /** "My bills are 8000 a month." "Which ones are they?" "Rent 5000, gym 450": what to read in its place. */
 function theseBills({ buttons }, text) {
   const list = buttons?.find(b => b.id.startsWith('list:'));
@@ -326,8 +342,11 @@ export async function continueFlow(ctx, text) {
     const answered = await answerTyped(ctx, session.data, text);
     if (answered) return answered;
     if (session.data.asksDay && !ctx.replyTo && isDay(ctx, text)) return `${session.data.asksDay} ${text}`;
+    // "I earn 24500", and then "paid on the 25th"
+    const payday = 'monthlyIncome' in (session.data.before || {}) && !(ctx.replyTo && ctx.replyTo !== messageId) && paydayAfter(text);
+    if (payday) return `payday is the ${nth(payday)}`;
     if (!(ctx.replyTo && ctx.replyTo !== messageId) && await dueThen(ctx, session.data, text)) return true;
-    const monthly = !(ctx.replyTo && ctx.replyTo !== messageId) && await payItMonthly(ctx, session.data, text);
+    const monthly = !(ctx.replyTo && ctx.replyTo !== messageId) && (await payItMonthly(ctx, session.data, text) || nextBalance(ctx, session.data, text));
     if (monthly) return monthly;
     const bills = !(ctx.replyTo && ctx.replyTo !== messageId) && theseBills(session.data, text);
     if (bills) return bills;

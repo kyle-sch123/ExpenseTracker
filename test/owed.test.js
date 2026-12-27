@@ -86,25 +86,25 @@ test('the day of the payment, and a question about the rest, are kept', async ()
   assert.deepEqual(await all(), ['bill Car Loan 4200 monthly', 'bill Rent 8500 monthly', 'account Car loan -180000', 'earns 32000']);
   // What Sam owes them is not what they pay off.
   await newUser();
-  await talk(['sam owes me 200'], ['i pay 350 a month', 'What was the *R 350.00* for?']);
+  await talk(['sam owes me 200'], ['i pay 350 a month', 'What is the *R 350.00* monthly for?']);
   assert.deepEqual(await all(), ['Sam 200 open']);
 });
 
 test('several debts and loans at once', async () => {
   await each([
-    ['my debts: sam 200, car loan 180000, truworths 2400', 'Sam -200 open', 'Truworths -2400 open', 'account Car loan -180000'],
-    ['my store accounts: truworths 2400, edgars 1800', 'Truworths -2400 open', 'Edgars -1800 open'],
+    ['my debts: sam 200, car loan 180000, truworths 2400', 'Sam -200 open', 'account Car loan -180000', 'account Truworths account -2400'],
+    ['my store accounts: truworths 2400, edgars 1800', 'account Truworths account -2400', 'account Edgars account -1800'],
     ['i have loans at african bank 35000 and capitec 12000', 'account African bank loan -35000', 'account Capitec loan -12000'],
     ['loans: car 180000, capitec 35000', 'account Car loan -180000', 'account Capitec loan -35000'],
-    ['i owe 1800 on my truworths account', 'Truworths -1800 open'],
-    ['i owe 2400 on my account at edgars', 'Edgars -2400 open'],
+    ['i owe 1800 on my truworths account', 'account Truworths account -1800'],
+    ['i owe 2400 on my account at edgars', 'account Edgars account -2400'],
     ['i owe 5000 on my capitec card', 'account Capitec credit card -5000'],
     ['my vodacom account is 900'], // paid, or every month?
   ]);
   await newUser();
   await talk(['loans: car 4200, capitec 900', 'Did you pay these, or do they come back every month?', '• Car loan 4200\n• Capitec loan 900']);
   await newUser();
-  await talk(['my store accounts: truworths 2400, edgars 1800'], ['paid edgars 500', 'Still open with Edgars: R 1,300.00']);
+  await talk(['my store accounts: truworths 2400, edgars 1800'], ['paid edgars 500', 'You owe that much less now', '*Edgars account*: R 1,300.00 owed']);
 });
 
 test('a bill to pay somebody back is no spending, and makes the debt smaller', async () => {
@@ -139,7 +139,7 @@ test('the last of a debt is less than the bill, so they are asked which of the t
 
 test('what is bought on a store account counts then, and what was open at first counts when it is paid', async () => {
   await talk(['balance 9000'], ['i owe truworths 2400 and pay 350 a month']);
-  await talk(['shoes 450 on my truworths account', '*Shoes*: *R 450.00*', 'R 2,850.00 owed']);
+  await talk(['shoes 450 on my truworths account', '*Truworths*: *R 450.00*', '📝 shoes', 'R 2,850.00 owed']);
   await talk(['paid 350 on my truworths account', '*Truworths account*: *R 350.00*', 'Counts as your Truworths account bill', 'R 2,500.00 owed'], ['paid truworths 2050', 'R 450.00 owed']);
   assert.equal(await spent(), 450 + 2400);
   // All that is left was bought since, and counted already.
@@ -149,10 +149,83 @@ test('what is bought on a store account counts then, and what was open at first 
   await newUser();
   await talk(['i owe truworths 2400 and pay 350 a month'], ['shoes 450 on my truworths account'], ['balance truworths account 400'], ['paid truworths 350', 'R 50.00 owed']);
   assert.equal(await spent(), 450 + 350);
-  // Without an amount for each month it is kept like a debt with a person.
+  // Without an amount for each month, what they pay is no spending until they say so.
   await newUser();
-  await talk(['i owe truworths 2400'], ['paid 350 on my truworths account', 'Still open with Truworths: R 2,050.00']);
+  await talk(['i owe truworths 2400'], ['paid 350 on my truworths account', 'You owe that much less now', 'R 2,050.00 owed']);
   assert.equal(await spent(), 0);
+});
+
+test('what is bought at a shop is no instalment of what they owe there', async () => {
+  const NOT_PAID_OFF = ['R 1,850.00 owed']; // as at the start
+  for (const text of ['perfume at edgars 260', 'bought perfume at edgars 260 cash', 'perfume 250 edgars', 'dress 240 from edgars', 'edgars shoes 250']) {
+    await newUser();
+    await talk(['balance 9000'], ['i owe edgars 1850 and pay 250 a month'], [text, '*Edgars*'], ['how much do i owe edgars', ...NOT_PAID_OFF]);
+    assert.equal(await app.prisma.receipt.count({ where: { recurringId: { not: null } } }), 0, `${text} paid the bill`);
+  }
+  // Only this pays it off, in whatever way it is said.
+  for (const text of ['edgars account 250', 'edgars 250', 'paid edgars 250', 'paid 250 on my edgars account', 'edgars instalment 250', 'paid edgars account']) {
+    await newUser();
+    await talk(['balance 9000'], ['i owe edgars 1850 and pay 250 a month'], [text, 'Counts as your Edgars account bill', 'R 1,600.00 owed', '*Bank account*: R 8,750.00']);
+  }
+});
+
+test('bought on account: it adds to what they owe at that shop, however they call it', async () => {
+  await talk(['balance 9000'], ['i owe woolies 3200 and pay 400 a month', '*Woolworths account*: R 3,200.00 owed']);
+  await talk(
+    ['milk 30 on my woolies account', 'R 3,230.00 owed'], ['groceries 350 woolies on account', 'R 3,580.00 owed'], ['jacket 900 woolworths on credit', 'R 4,480.00 owed'],
+    ['paid woolies 400', 'Counts as your Woolworths account bill', 'R 4,080.00 owed', '*Bank account*: R 8,600.00'],
+    // Said afterwards. The bank gets it back.
+    ['bread 25 at woolies', '*Bank account*: R 8,575.00', 'reply *on account*'], ['on account', 'Store account', '*Bank account*: R 8,600.00', 'R 4,105.00 owed'],
+    ['undo', 'Changed back'], ['put it on my woolies account', 'R 4,105.00 owed'], ['cash', 'R 4,080.00 owed'],
+  );
+  // At a shop where nothing is open yet it does not come out of the bank either.
+  await talk(['bought a fridge on credit 6500 at game', '*Game*: *R 6,500.00*', 'Store account', '*i owe game 6500*'], ['i owe game 6500', '*Game account*: R 6,500.00 owed'], ['kettle 300 at game on account', 'R 6,800.00 owed']);
+  assert.deepEqual(await balances(), { 'Bank account': 8600, 'Woolworths account': -4080, 'Game account': -6800 });
+  // A credit card is no account at a shop.
+  await talk(['shoes 500 on credit card', 'Credit card'], ['petrol 300 with credit', '· Card', '*Bank account*: R 8,300.00']);
+});
+
+test('what they say they owe at a shop is all of it, unless it comes on top', async () => {
+  await talk(['i owe edgars 1850'], ['i owe edgars 2000', 'R 2,000.00 owed', 'R 150.00 more to pay back'], ['i owe edgars another 300', 'R 2,300.00 owed']);
+  await talk(['i owe edgars 500 for a jacket', 'Is *R 500.00* all that you owe there now, or does it come on top of the R 2,300.00 on your Edgars account?'], ['[➕ It comes on top]', 'R 2,800.00 owed']);
+  await talk(['i owe edgars 500 for a jacket'], ['that is all of it', 'R 500.00 owed']);
+  assert.deepEqual(await all(), ['account Edgars account -500']);
+  // Zara is a name as well, but not on an account.
+  await newUser();
+  await talk(['i owe zara 200', 'You owe Zara *R 200.00*'], ['i owe 300 on my zara account', '*Zara account*: R 300.00 owed']);
+  await each([
+    ['woolies store card owing R3 200', 'account Woolworths account -3200'], ['truworths account balance 2400', 'account Truworths account -2400'], ['credit card owing 6200', 'account Credit card -6200'],
+    ['2400 outstanding on my truworths account', 'account Truworths account -2400'], ['my car loan is owing 54000', 'account Car loan -54000'], ['i owe 700 to mr price', 'account Mr Price account -700'],
+    ['i owe cape union mart 900', 'account Cape Union Mart account -900'], ['edgars account 1850, i pay 250 pm', 'bill Edgars account 250 monthly', 'account Edgars account -1850'],
+  ]);
+});
+
+test('"edgars account 1850" and "fnb 18400" can be what is there, or what was paid', async () => {
+  await talk(['edgars account 1850', 'Is *R 1,850* what you still owe on your edgars account, or what you pay?'], ['i still owe it', '*Edgars account*: R 1,850.00 owed']);
+  await talk(['edgars account 250', 'You owe that much less now', 'R 1,600.00 owed']);
+  await newUser();
+  await talk(['fnb 18400', 'Is *R 18,400* what is in your FNB account, or what you paid?'], ['[🏦 It is in there]', '*FNB*: R 18,400.00'], ['fnb 120'], ['i paid it', 'Fnb Bank Charges', 'R 18,280.00']);
+  await newUser();
+  await talk(['gift card balance 200', 'Is *Gift card* an account that holds R 200.00, or is that what you paid?']);
+  assert.deepEqual(await all(), []);
+});
+
+test('several balances, one after the other', async () => {
+  await talk(['FNB account has 18400 in it', '*FNB*: R 18,400.00'], ['savings 15000', '*Savings*: R 15,000.00'], ['and 250 in cash', '*Cash*: R 250.00'], ['credit card 6200', 'R 6,200.00 owed'], ['paid credit card 1000', '*R 1,000.00* from FNB to Credit card']);
+  assert.deepEqual(await balances(), { FNB: 17400, Savings: 15000, Cash: 250, 'Credit card': -5200 });
+  // What was bought is an expense.
+  await newUser();
+  await talk(['balance 9000'], ['coffee 45', '*Coffee*: *R 45.00*', 'R 8,955.00']);
+});
+
+test('"how much do I owe" is about loans, cards and shops too', async () => {
+  await talk(['balance credit card 6200'], ['balance car loan 180000'], ['i owe edgars 1850'], ['lent sam 200']);
+  const ALL = ['*Sam* owes you R 200.00', '*Loans, cards and store accounts*', '*Credit card*: R 6,200.00 owed', '*Car loan*: R 180,000.00 owed', '*Edgars account*: R 1,850.00 owed', 'Together: *R 188,050.00*'];
+  for (const text of ['how much do i owe', 'what are my debts', 'my loans', 'owed']) await talk([text, ...ALL]);
+  for (const text of ['how much do i still owe edgars', 'how much do i owe on my edgars account']) await talk([text, /^📄 \*Edgars account\*: R 1,850\.00 owed/]);
+  const [{ text }] = await app.say(user, 'who owes me money');
+  assert.ok(text.includes('*Sam* owes you') && !text.includes('Credit card'), text);
+  await talk(['how much do i owe foschini', 'I have nothing there that you owe']);
 });
 
 test('the bill of a credit card is no spending, however it is paid', async () => {

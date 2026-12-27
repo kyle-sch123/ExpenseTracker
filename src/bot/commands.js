@@ -11,7 +11,7 @@ import { formatMoney, round2 } from '../utils/money.js';
 import {
   extractPeriod, formatDay, fromYmd, monthRange, taxYearOf, taxYearRange, toYmd,
 } from '../utils/dates.js';
-import { cut, oneLine } from '../utils/text.js';
+import { cut } from '../utils/text.js';
 import {
   byCategory, byMerchant, forecast, insights, leftToSpend, loadEntries, previousPeriod, priceHistory, totals,
 } from '../services/analytics.js';
@@ -44,6 +44,7 @@ import { findEachNamed, findNamed, notTheirsNote, showReview } from './entries.j
 import { HELP, HELP_MENU, HELP_TOPIC_MENU, accountLine, clean, entryLine, helpAbout, helpIn, money, plural } from './messages.js';
 import { HABIT_COMMANDS, HABIT_LISTS } from './habits.js';
 import { itemsOf } from './headings.js';
+import { INCOME_COMMANDS } from './income.js';
 import { EVERYONE, FULL_NAME, PARTNER } from './names.js';
 import { PEOPLE_COMMANDS } from './people.js';
 import { nameOfPlace } from './places.js';
@@ -283,10 +284,11 @@ async function showBudgets(ctx, only) {
 }
 
 // How often a limit was meant, and how many times that is in a month.
+const A_DAY = 'a day';
 const PER_MONTH = [
   [/\b(?:a|per|every|each)\s+month\b|\/\s?month\b|\bmonthly\b/i, 1],
   [/\b(?:a|per|every|each)\s+week\b|\/\s?week\b|\bweekly\b/i, 52 / 12, 'a week'],
-  [/\b(?:a|per|every|each)\s+day\b|\/\s?day\b|\bdaily\b/i, 365 / 12, 'a day'],
+  [/\b(?:a|per|every|each)\s+day\b|\/\s?day\b|\bdaily\b/i, 365 / 12, A_DAY],
   [/\b(?:a|per|every|each)\s+year\b|\/\s?year\b|\byearly\b/i, 1 / 12, 'a year'],
 ];
 
@@ -768,18 +770,6 @@ async function spentBy(ctx, who, when = '') {
   ].join('\n\n'));
 }
 
-// ── Invoices ─────────────────────────────────────────────────────────────────
-
-/** "Invoiced Acme 15000": money that was asked for is not money yet. Nothing is saved. */
-function invoiced(ctx, text) {
-  const amount = extractAmount(text);
-  const words = clean(amount ? amount.rest : text);
-  const to = words.match(/\b(?:to|aan)\s+(.+?)(?:\s+for\b.*)?$/i);
-  const who = oneLine((to ? to[1] : words.replace(/\s+for\b.*$/i, '')).replace(/^(?:(?:for|an?|the|my)\s+)+/i, ''), 40);
-  const name = who ? who.charAt(0).toUpperCase() + who.slice(1) : 'Acme';
-  return ctx.refuse(`🧾 An invoice that is sent is not money yet, so I saved nothing.\nOnce ${who ? name : 'it'} ${who ? 'pays' : 'is paid'}, send *${name} paid me ${amount ? typed(ctx, amount) : 15000}* and I count it as income.`);
-}
-
 // ── Settings and data ────────────────────────────────────────────────────────
 
 async function settingsText(ctx) {
@@ -806,28 +796,52 @@ async function setSetting(ctx, data) {
   return user;
 }
 
+// "350 a day, 5 days a week"
+const NUMBERS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven'];
+const DAYS_A_WEEK = new RegExp(`[\\s,]*\\b(?:(?:for|and)\\s+)?([1-7]|${NUMBERS.join('|')})\\s+(?:days?|times)\\s+(?:a|per|every|each)\\s+week\\b`, 'i');
+
+/** "I get 350 a day": who works five days a week does not earn that every day of the month. */
+function askDays(ctx, said) {
+  const say = days => `say:i earn ${typed(ctx, said)} a day, ${days} days a week`;
+  return ctx.refuse(`💰 How many days a week do you work for *${formatMoney(said.amount, said.currency || ctx.user.currency)} a day*? Then I know what comes in a month.\n_Is it another number? Just send it, like *3*._`, [
+    ...[5, 6].map(days => ({ id: say(days), title: `${days} days a week` })), { id: say(7), title: 'Every day', also: 'all week|the whole week|daily' },
+  ], { typed: [{ id: say('%s'), fill: `(?:(?:about|only|usually|mostly|just|i\\s+work)\\s+)*([1-7]|${NUMBERS.join('|')})(?:\\s+days?)?(?:\\s+(?:a|per|every|each)\\s+week)?` }] });
+}
+
+/** "I get 350 a day from madam", "I work 3 days a week for 350 a day" */
+function dayWage(ctx, text) {
+  const days = text.match(DAYS_A_WEEK)?.[0].replace(/^[\s,]+/, '') || '';
+  const words = text.replace(days, ' ').replace(/\s+from\s+[^\d,]{2,40}$/i, '').replace(/^\s*(?:for|at)\s+/i, '');
+  return setIncome(ctx, [words, days].filter(Boolean).join(', '), { only: true });
+}
+
 const TOGETHER = /\b(?:together|combined|between\s+(?:us|the\s+two\s+of\s+us)|as\s+a\s+(?:couple|family)|in\s+total)\b/i;
 
 /** @param {{ only?: boolean }} [options] - only: nothing else may be said, as in "I earn 25000 a month" */
 async function setIncome(ctx, text, { only = false } = {}) {
   if (/\b(?:came|come|coming|arrived|landed|received|deposited|cleared|got|went|(?:is|was|been)\s+(?:in|paid)|today|yesterday|this\s+morning|het\s+ingekom)\b/i.test(text)) return false; // it is there: an income to log
-  const every = PER_MONTH.find(([pattern]) => pattern.test(text));
-  const said = extractAmount(text.replace(every?.[0] || '', ' ').replace(TOGETHER, ' '));
+  const days = text.match(DAYS_A_WEEK);
+  const times = days ? text.replace(days[0], ' ') : text;
+  const every = PER_MONTH.find(([pattern]) => pattern.test(times));
+  const said = extractAmount(times.replace(every?.[0] || '', ' ').replace(TOGETHER, ' '));
   if (!said || (only && clean(said.rest).replace(/\b(?:after tax|before tax|net|gross|now)\b/gi, '').trim())) return false;
   if (ctx.user.householdId && TOGETHER.test(text)) {
     await ctx.refuse('💰 Everyone at home has their own income here, because *left* looks at what you spend yourself. What do *you* earn? For example: *I earn 25000*');
     return true;
   }
+  if (every?.[2] === A_DAY && !days) return askDays(ctx, said);
   const own = await inOwnMoney(ctx, said);
-  const perMonth = every?.[1] || 1;
+  const workdays = every?.[2] === A_DAY && (NUMBERS.indexOf(days[1].toLowerCase()) + 1 || Number(days[1]));
+  const perMonth = workdays ? workdays * 52 / 12 : every?.[1] || 1;
   const amount = perMonth === 1 ? own.amount : Math.round(own.amount * perMonth);
   const before = ctx.user.monthlyIncome;
   await setSetting(ctx, { monthlyIncome: amount });
   ctx.user.monthlyIncome = amount;
   const salary = await salaryIsNow(ctx.user, amount);
   if (salary) await ctx.done('several', { key: nanoid(8), list: [{ kind: 'bills', bills: [{ id: salary.bill.id, before: salary.before }] }, { kind: 'settings', before: { monthlyIncome: before } }] });
-  const note = [salary && `I expect that much on ${formatDay(salary.bill.nextDue, { today: ctx.today })} too.`, own.note, perMonth !== 1 && `That is ${money(ctx, own.amount, 0)} ${every[2]}.`].filter(Boolean).join(' ');
-  return ctx.reply(`💰 Monthly income set to *${money(ctx, amount, 0)}*.${note ? ` ${note}` : ''} Send *left* to see what you can still spend.`);
+  const note = [salary && `I expect that much on ${formatDay(salary.bill.nextDue, { today: ctx.today })} too.`, own.note, perMonth !== 1 && `That is ${money(ctx, own.amount, 0)} ${every[2]}${workdays ? `, ${plural(workdays, 'day')} a week` : ''}.`].filter(Boolean).join(' ');
+  const asksDay = perMonth === 1 && !ctx.isPart && !(await listRecurring(ctx.user)).some(b => b.type === 'income'); // the answer is read in flows.js
+  return ctx.reply(`💰 Monthly income set to *${money(ctx, amount, 0)}*.${note ? ` ${note}` : ''} Send *left* to see what you can still spend.${asksDay ? '\n_Which day do you get it? Send for example *the 25th*, and I expect it then._' : ''}`);
 }
 
 async function myData(ctx) {
@@ -926,9 +940,7 @@ const COMMANDS = [
   [/^(?:set\s+)?(?:a\s+)?(?:(my|personal)\s+)?budget\s*:?\s+(.+)$/i, (ctx, m) => budget(ctx, `${m[1] || ''} ${m[2]}`.trim())],
   [/^(?:set\s+)?(?!(?:(?:i|we)\s+)?(?:paid|bought|got|ordered|used|spent|paying|took|had)\s)((?:my\s+)?[\p{L} &-]+?)\s+budget\s+(?:to\s+|of\s+|is\s+)?(\S.*)$/iu, (ctx, m) => (extractAmount(m[2]) ? budget(ctx, `${m[1]} ${m[2]}`) : false)],
 
-  [/^(?:i\s+)?(?:(?:have|just)\s+)*invoiced\s+(.+)$/i, (ctx, m) => invoiced(ctx, m[1])],
-  [/^(?:i\s+)?(?:(?:have|just)\s+)*(?:sent|send|emailed|gave|issued|raised|made|wrote)\s+([^\d]{1,40}?\s+)?(?:an?\s+|the\s+|my\s+)?(?:invoice|faktuur)\b(.*)$/i, (ctx, m) => invoiced(ctx, `${m[1] || ''}${m[2]}`)],
-  [/^(?:(?:new|sent)\s+)?(?:invoice|faktuur)\s+(?=.*\d)(?=.*\b(?:to|aan)\s)(.+)$/i, (ctx, m) => invoiced(ctx, m[1])],
+  ...INCOME_COMMANDS,
 
   ...CARD_COMMANDS,
 
@@ -1009,6 +1021,7 @@ const COMMANDS = [
   [/^my\s+(?:monthly\s+)?(?:take[\s-]?home|net+)\s*(?:is|=|:)\s*(.+)$/i, (ctx, m) => setIncome(ctx, m[1])],
   [/^(?:income|salary)\s+is\s+(.+)$/i, (ctx, m) => setIncome(ctx, m[1])],
   [new RegExp(`^${CHANGE}\\s+(?:my\\s+|the\\s+)?(?:(?:monthly|expected)\\s+)*income\\s+to\\s+(\\S*\\d.*)$`, 'i'), (ctx, m) => setIncome(ctx, m[1])],
+  [/^(?:i|we)\s+(?:get|earn|make|get\s+paid|am\s+paid|are\s+paid|work)\s+(?=.*\d.*\b(?:a|per|each|every)\s+day\b)(.+)$/i, (ctx, m) => dayWage(ctx, m[1])],
   [/^(?:i|we)\s+(?:earn|make|get paid|take home)\s+(\S*\d.*)$/i, (ctx, m) => setIncome(ctx, m[1], { only: true })],
   [/^(?:set\s+|change\s+)?currency\s+(?:to\s+)?([a-z]{3})$/i, async (ctx, m) => {
     const before = ctx.user.currency;

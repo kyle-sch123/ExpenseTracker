@@ -143,7 +143,7 @@ test('small talk and polite requests need no AI', async () => {
   const same = {
     'good morning': 'hi', 'Hi there!': 'hi', 'hey bot, how are you?': 'hi', 'thank you so much!': 'thanks', 'great, thanks': 'thanks', 'haha': 'thanks',
     'could you please show me my budgets': 'budgets', 'hi, show my bills': 'bills', 'my bills please': 'bills', 'which bills do i have': 'bills', 'show my expenses': 'recent',
-    'show the last 3 expenses': 'recent 3', 'show expenses for last week': 'summary last week', 'show me my summary': 'my summary', 'who owes me what?': 'owed',
+    'show the last 3 expenses': 'recent 3', 'show expenses for last week': 'summary last week', 'show me my summary': 'my summary', 'who owes me what?': 'who owes me',
     'can you delete the coffee': 'delete the coffee', 'can you make it 50': 'make it 50', 'tell me how much i spent this month': 'how much i spent this month',
     "i'd like to set a budget of 5000 for groceries": 'set a budget of 5000 for groceries', "don't let me spend more than 2000 on takeaways": 'budget takeaways 2000',
     'max 2000 on eating out a month': 'budget eating out 2000', 'i can only spend 2000 on eating out this month': 'budget eating out 2000',

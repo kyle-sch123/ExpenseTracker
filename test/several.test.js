@@ -197,8 +197,10 @@ test('what is not understood is said, and the rest is done', async () => {
 });
 
 test('an amount without a name among others is not saved, and the answer says so', async () => {
-  await talk(['got 2300, coffee 45', '*Coffee*: *R 45.00*', "I didn't get what the *R 2,300.00* was for"], ['paid 2300 weekly, 450 monthly', "I didn't get what the *R 2,300.00* and *R 450.00* were for", '*plumber 2300*']);
+  await talk(['spent 2300, coffee 45', '*Coffee*: *R 45.00*', "I didn't get what the *R 2,300.00* was for"], ['paid 2300 weekly, 450 monthly', "I didn't get what the *R 2,300.00* and *R 450.00* were for", '*plumber 2300*']);
   assert.deepEqual((await app.prisma.receipt.findMany()).map(e => [e.merchant, e.total]), [['Coffee', 45]]);
+  // What came in needs no name.
+  await talk(['got 2300, coffee 45', '*Income*: R 2,300.00', '*Coffee*: R 45.00'], ['undo', 'Removed']);
   await talk(['i get paid 2300 weekly and pay rent 5500', 'Monthly income set to *R 9,967*', 'Did you pay this, or does it come back every month?'], ['i paid it', '*Rent*: *R 5,500.00*']);
 });
 

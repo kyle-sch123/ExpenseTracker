@@ -2,20 +2,22 @@
 // Moving money is not spending it, also for people who keep no accounts here.
 
 import { addDays, extractDate, formatDay, toYmd } from '../utils/dates.js';
-import { normalizeMerchant } from '../config/merchants.js';
+import { accountKey, findMerchant, normalizeMerchant, shopOfAccount } from '../config/merchants.js';
 import { UserError } from '../utils/errors.js';
+import { round2 } from '../utils/money.js';
 import { cut } from '../utils/text.js';
 import {
   accountKind, addTransfer, cardOfBill, createAccount, deleteAccount, deleteTransfer, findAccount, kindNamed, listAccounts, onlyOneOfKind, ownAccounts, payOff, setBalance,
   together, withCards,
 } from '../services/accounts.js';
+import { openWith } from '../services/debts.js';
 import { hasPaidBy } from '../services/expenses.js';
 import { isBillFor, listRecurring, toPay } from '../services/recurring.js';
 import { inOwnMoney, typed } from './amounts.js';
 import { readPlace } from './places.js';
 import { accountNote, saveEntries } from './entries.js';
 import { accountLine, billNote, cardLines, clean, money } from './messages.js';
-import { storeOf } from './owed.js';
+import { accountAt, storeOf } from './owed.js';
 import { extractAmount } from './quickAdd.js';
 import { replyRemoved } from './undo.js';
 
@@ -74,11 +76,8 @@ function meant(accounts, text) {
   return kind ? { kind, name: /^bank$/i.test(name) ? 'Bank account' : named(name) } : misspelt(accounts, name);
 }
 
-/** What is open on a store account can be kept like a loan. Null for another name. */
-function onStoreAccount(name) {
-  const store = storeOf(name);
-  return store && { kind: 'loan', name: named(/\s(?:account|card)$/i.test(store) ? store : `${store} account`) };
-}
+/** What is open on a store account is kept like a loan. Null for another name. */
+const onStoreAccount = name => (storeOf(name) ? { kind: 'loan', name: named(accountAt(name)) } : null);
 
 const isOwed = account => Boolean(accountKind(account.kind).owed);
 const line = (ctx, account) => accountLine(account, ctx.user.currency);
@@ -124,6 +123,7 @@ export async function showAccounts(ctx, name = '') {
 function keepsUp({ kind, name, isMain }) {
   if (kind === 'cash') return 'What you pay in *cash* comes off it, and *withdrew 300* adds to it.';
   if (kind === 'card') return 'What you pay by *credit card* adds to it, and *paid 2000 on my credit card* pays it off.\nWhen must it be paid? Send *credit card due on the 10th*, and I remind you in time.';
+  if (shopOfAccount(name)) return `What you buy there *on account* adds to it, and *paid 500 on ${name.toLowerCase()}* makes it less.`;
   if (isMain) return 'From now on what you log moves it. Send *balance* to see it, and *balance 5000* with the right amount when it is off.';
   return `Send *${accountKind(kind).owed ? 'paid 500 on' : 'moved 500 to'} ${name.toLowerCase()}* when you ${accountKind(kind).owed ? 'pay some of it off' : 'add to it'}, or *balance ${name.toLowerCase()} 5000* when it changed.`;
 }
@@ -141,7 +141,7 @@ export async function startAccount(ctx, input, balance, { quiet = false, note = 
  */
 async function hold(ctx, name, text, { owes = false, asksWhich = false } = {}) {
   const said = readAmount(text);
-  const account = said && (meant(await listAccounts(ctx.user), `${name} ${said.rest}`) || (owes && onStoreAccount(name)));
+  const account = said && (meant(await listAccounts(ctx.user), `${name} ${said.rest}`) || onStoreAccount(clean(`${name} ${said.rest}`)));
   if (!account || (owes && !isOwed(account))) return false;
   const { amount, note } = await inOwnMoney(ctx, said);
   if (asksWhich && account.kind === 'cash' && !tidy(`${name} ${said.rest}`)) return askCashOrBank(ctx, account, `${said.sign === '-' ? '-' : ''}${amount}`);
@@ -164,6 +164,33 @@ async function hold(ctx, name, text, { owes = false, asksWhich = false } = {}) {
   ]);
 }
 
+// "I owe Edgars another 300", "300 more"
+const MORE = /\b(?:another|extra|more|again|on\s+top)\b/i;
+/** "I owe Truworths 2400": an account of theirs, so that what they buy there on account adds to it. False for a person. */
+async function owesShop(ctx, who, sum, more = '') {
+  const shop = accountAt(who.replace(MORE, ' ').replace(/\s+(?:an?|about|around|only|just|still|now)(?=\s|$)/gi, ''));
+  const said = shop && readAmount(sum);
+  if (!said || said.rest || /\d/.test(more)) return false;
+  const known = findAccount(await listAccounts(ctx.user), shop);
+  const isMore = MORE.test(`${who} ${more}`);
+  if (!known || known.current >= 0 || !(isMore || /^(?:for|from)\s/i.test(more))) return hold(ctx, shop, sum, { owes: true });
+  const { amount } = await inOwnMoney(ctx, said);
+  const total = round2(amount - known.current);
+  if (isMore) return hold(ctx, shop, String(total), { owes: true });
+  return ctx.refuse(`Is *${money(ctx, amount)}* all that you owe there now, or does it come on top of the ${money(ctx, -known.current)} on your ${known.name}?`, [
+    { id: `cmd:balance ${known.name.toLowerCase()} ${total}`, title: '➕ It comes on top', also: '(?:(?:it|that|this) (?:is|comes) )?(?:on top|extra|more|another one|added)(?: of (?:it|that))?' },
+    { id: `cmd:balance ${known.name.toLowerCase()} ${amount}`, title: '📄 That is all of it', also: '(?:(?:it|that|this) is )?(?:all|everything|the total|all of it|in total)' },
+  ]);
+}
+
+/** "How much do I still owe Truworths?" False when that is no account of theirs. */
+async function owedThere(ctx, name) {
+  const account = findAccount(ctx.accounts.filter(isOwed), accountAt(name) || tidy(name));
+  if (account) return showAccounts(ctx, account.name);
+  const shop = accountAt(name);
+  return shop && !(await openWith(ctx.user, tidy(name))) ? ctx.reply(`👍 I have nothing there that you owe. If there is something, send for example *i owe ${tidy(name).toLowerCase()} 1850*, and I keep track of it.`) : false;
+}
+
 /** They only keep their cash here, and "balance" is the word for the bank everywhere else: one of the two is 12,000 off after a guess. */
 function askCashOrBank(ctx, cash, amount) {
   return ctx.refuse(`Is ${money(ctx, Number(amount))} what you have in *${cash.name.toLowerCase()}*, or what is in your bank?`, [
@@ -172,11 +199,11 @@ function askCashOrBank(ctx, cash, amount) {
 }
 
 /** "balance bike 900" can be a bike, "balance easy equities 5000" an account. */
-async function holdOrAsk(ctx, text) {
-  const answer = await hold(ctx, '', text, { asksWhich: true });
+async function holdOrAsk(ctx, text, about = '') {
+  const answer = await hold(ctx, about, text, { asksWhich: !about });
   const said = answer === false && readAmount(text);
-  const name = said && named(tidy(said.rest));
-  if (!name) return answer;
+  const name = said && named(tidy(`${about} ${said.rest}`));
+  if (!name || (about && NOT_A_NAME.test(name))) return answer;
   const { amount } = await inOwnMoney(ctx, said);
   return ctx.refuse(`Is *${name}* an account that holds ${money(ctx, amount)}, or is that what you paid?`, [
     { id: `acct:new:${amount}:${cut(name, 40)}`, title: '🏦 It is an account' }, { id: cut(`log:${ctx.said || text}`, 256), title: '💸 I paid it' },
@@ -336,10 +363,11 @@ async function paidOff(ctx, text) {
   const { said: source, rest: words } = paidWith(said.rest);
   const saved = meant(accounts, take(words, 'to|into|in|onto|towards').said || '-');
   if (saved?.id && saved.kind === 'savings') return record(ctx, accounts, { ...sum(said), date, from: source && meant(accounts, source), to: saved });
-  const key = normalizeMerchant(tidy(words).replace(/\s+(?:bill|(?:re)?payment|instal?ment)$/i, ''));
-  const own = a => normalizeMerchant(a.name);
+  const key = accountKey(tidy(words).replace(/\s+(?:bill|(?:re)?payment|instal?ment)$/i, ''));
+  const own = a => accountKey(a.name);
+  const shop = findMerchant(key, { isName: true });
   const owed = accounts.filter(isOwed);
-  const called = key ? owed.filter(a => own(a) === key || own(a).startsWith(`${key} `)) : [];
+  const called = key ? owed.filter(a => own(a) === key || own(a).startsWith(`${key} `) || (shop?.alias === key && shopOfAccount(a.name) === shop.name)) : [];
   const ofKind = owed.filter(a => [a.kind, normalizeMerchant(accountKind(a.kind).label)].includes(key));
   const fitting = called.length ? called : ofKind.length ? ofKind : [onlyOneOfKind(accounts, key)].filter(Boolean);
   if (!fitting.length) return false;
@@ -427,6 +455,7 @@ export async function handleAccountAction(ctx, action, value) {
 
 // ── The list ─────────────────────────────────────────────────────────────────
 
+const OWE = '(?:(?:i|we|ek|ons)\\s+)?(?:(?:still|now|also|only|nog|nou)\\s+)*(?:owe|skuld)';
 const HAVE = "(?:i|we)(?:'ve\\s+got|\\s+have\\s+got|(?:\\s+(?:still|only|now))?\\s+have)";
 const SUM = '(?:about\\s+|only\\s+)?(\\S*\\d\\S*(?:\\s\\d{3})*(?:\\s+(?:rand|bucks))?)';
 
@@ -437,7 +466,7 @@ export const ACCOUNT_COMMANDS = [
   [/^(?:what'?s\s+|what\s+is\s+)?(?:my\s+|the\s+)?(?!new\b|current\s+balance)([^\d?]{2,30}?)\s+balance\??$/i, (ctx, m) => showAccounts(ctx, m[1])],
 
   [/^(?:(?:set|update|change|correct)\s+)?(?:the\s+|my\s+)?(?:(?:current|available|actual|real|latest|closing|account|bank)\s+)*balance(?:\s*[:=]\s*|\s+)(.*\d.*)$/i, (ctx, m) => holdOrAsk(ctx, m[1])],
-  [/^(?!new\b)(?:(?:set|update|change|correct)\s+)?(\D{2,30}?)\s+balance(?:\s*[:=]\s*|\s+)(.*\d.*)$/i, (ctx, m) => hold(ctx, m[1], m[2])],
+  [/^(?!new\b)(?:(?:set|update|change|correct)\s+)?(\D{2,30}?)\s+balance(?:\s*[:=]\s*|\s+)(.*\d.*)$/i, (ctx, m) => holdOrAsk(ctx, m[2], m[1])],
   [new RegExp(`^${HAVE}\\s+${SUM}\\s+(?:left\\s+)?(?:in|on)\\s+(.+)$`, 'i'), (ctx, m) => hold(ctx, m[2], m[1])],
   [new RegExp(`^${HAVE}\\s+${SUM}\\s+(?:cash(?:\\s+(?:left|on me))?|on me)$`, 'i'), (ctx, m) => hold(ctx, 'cash', m[1])],
   [new RegExp(`^${HAVE}\\s+${SUM}(?:\\s+left)?$`, 'i'), (ctx, m) => (ctx.accounts.length ? hold(ctx, '', m[1]) : ctx.reply(`Is that what is in your bank? Send *balance ${extractAmount(m[1])?.amount || 5000}*, and I keep track of it from there.`))],
@@ -445,6 +474,9 @@ export const ACCOUNT_COMMANDS = [
   [new RegExp(`^there(?:'s|\\s+is)\\s+${SUM}\\s+(?:left\\s+)?(?:in|on)\\s+(.+)$`, 'i'), (ctx, m) => hold(ctx, m[2], m[1])],
   [new RegExp(`^(\\D{2,30}?)\\s+(?:has|holds)\\s+${SUM}(?:\\s+(?:in it|left))?$`, 'i'), (ctx, m) => hold(ctx, m[1], m[2])],
   [new RegExp(`^i\\s+(?:still\\s+)?owe\\s+${SUM}\\s+(?:on|for|off)\\s+(.+)$`, 'i'), (ctx, m) => hold(ctx, m[2], m[1], { owes: true })],
+  [new RegExp(`^${OWE}\\s+(?:to\\s+)?(\\D{2,40}?)\\s+${SUM}(?:\\s+(.+))?$`, 'i'), (ctx, m) => owesShop(ctx, m[1], m[2], m[3])],
+  [new RegExp(`^${OWE}\\s+${SUM}\\s+(?:to|at)\\s+(\\D{2,40}?)(?:\\s+(for\\s.+))?$`, 'i'), (ctx, m) => owesShop(ctx, m[2], m[1], m[3])],
+  [/^(?:how\s+much|what)(?:\s+money)?\s+do\s+(?:i|we)\s+(?:still\s+)?owe\s+(?:to\s+|at\s+)?(\D{2,40}?)\??$/i, (ctx, m) => owedThere(ctx, m[1])],
 
   [/^(?:add|new|create|open)\s+(?:an?\s+)?account\s*:?\s*(.*)$/i, (ctx, m) => addAccount(ctx, m[1])],
   [/^(?:remove|delete|close)\s+(?:the\s+|my\s+)?account\s+(.+)$/i, (ctx, m) => dropAccount(ctx, m[1])],
@@ -462,5 +494,5 @@ export const ACCOUNT_COMMANDS = [
 /** Before the commands for bills: a card that is paid off is not spending, even when it is a bill too. */
 export const PAY_OFF_COMMANDS = [
   [/^(?:i\s+)?(?:re)?paid\s+(?:off\s+|back\s+)?(.*\d.*)$/i, (ctx, m) => paidOff(ctx, m[1])],
-  [/^((?:\S+\s+){1,3})(?:re)?payment\s+(?:of\s+)?(\S*\d.*)$/i, (ctx, m) => paidOff(ctx, `${m[1]} ${m[2]}`)],
+  [/^((?:\S+\s+){1,3})(?:(?:re)?payment|instal+ment)\s+(?:of\s+)?(\S*\d.*)$/i, (ctx, m) => paidOff(ctx, `${m[1]} ${m[2]}`)],
 ];

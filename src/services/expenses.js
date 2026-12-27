@@ -264,8 +264,9 @@ export const createEntries = inTurn(async (user, wanted, {
     if (duplicate) reviewReasons.push('duplicate');
 
     const bill = draft.bill ? bills.find(b => b.id === draft.bill.id) || await ownRecurring(user, draft.bill.id)
-      : matchBill(bills, { type, merchant, note: input.note, category, total, currency, ymd });
+      : matchBill(bills, { type, merchant, note: input.note, category, total, currency, ymd, paymentMethod, isBought: input.isBought || input.items?.length > 0 });
     if (draft.bill) checkOpen(bill, draft.due);
+    if (bill && type === 'income' && category === 'other-income') category = bill.category; // it says what the money is for
     const payment = bill && planPayment(bill, { total, currency, ymd }, { isPart: draft.isPart });
     if (payment) {
       Object.assign(bill, payment.data); // the next one in this message may pay it as well
@@ -299,7 +300,7 @@ export const createEntries = inTurn(async (user, wanted, {
       homeTotal,
       paidBack: claim?.amount || 0,
       paymentMethod,
-      accountId: chooseAccount(accounts, { accountId: input.accountId, paymentMethod }),
+      accountId: chooseAccount(accounts, { accountId: input.accountId, paymentMethod, merchant }),
       loanId: (type === 'expense' && loanFor(accounts, merchant, bill?.merchant)?.id) || null,
       category,
       tags: cleanTags(input.tags),
@@ -374,9 +375,9 @@ async function changeOtherParts(user, before, data) {
  */
 async function changePayment(user, bills, before, data) {
   const after = { ...before, ...data };
-  const { type, merchant, note, category, currency } = after;
+  const { type, merchant, note, category, currency, paymentMethod } = after;
   const total = wholeSlip(after);
-  const payment = { type, merchant, note, category, total, currency, ymd: toYmd(after.date) };
+  const payment = { type, merchant, note, category, total, currency, ymd: toYmd(after.date), paymentMethod };
   const isAlike = merchant === before.merchant && type === before.type;
   if (isAlike && total === wholeSlip(before) && currency === before.currency && +after.date === +before.date) return null;
 

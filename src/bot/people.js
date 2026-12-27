@@ -9,7 +9,7 @@ import { parseQuickAdd, readMoney, takePayment, takeSource, paymentMethod } from
 import { addDays, findDate, formatDay } from '../utils/dates.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import { cut, listOf } from '../utils/text.js';
-import { accountFor, moveThroughMain } from '../services/accounts.js';
+import { accountFor, accountKind, listAccounts, moveThroughMain, together } from '../services/accounts.js';
 import { setSession } from '../services/conversationState.js';
 import {
   addDebt, asListed, housemateCalled, housematesOf, isCalled, isKnown, nameKey, openDebts, openWith, openWithAny, openWithUser, whoIs, writeOffDebt,
@@ -18,7 +18,7 @@ import { updateEntry } from '../services/expenses.js';
 import { findRecurring, listRecurring, tickOff, toPay } from '../services/recurring.js';
 import { denyPayment, openQuestions, owedAtHome, repayAtHome, settleWith } from '../services/repayments.js';
 import { accountNote, justNow, saveEntries } from './entries.js';
-import { billNote, clean, money, plural } from './messages.js';
+import { accountLine, billNote, clean, money, plural } from './messages.js';
 import { storeOf } from './owed.js';
 
 const capital = text => text.replace(/^\p{Ll}/u, c => c.toUpperCase());
@@ -103,12 +103,24 @@ function theirLine(ctx, { person, amount, waiting, entries }) {
     waiting ? `. You paid ${waiting < amount ? `${money(ctx, waiting)} of it` : 'it'}, once ${person} confirms that` : ''}`;
 }
 
-async function owed(ctx) {
-  const [everyone, atHome, questions] = await Promise.all([openDebts(ctx.user), owedAtHome(ctx.user), openQuestions(ctx.user)]);
+// "Who owes me?" is about people only.
+const OWED_TO_ME = /^who\b|\bowe (?:me|us)\b/i;
+/** Loans, cards and store accounts on which something is still to be paid. */
+async function owedOnAccounts(ctx) {
+  const accounts = ctx.accounts.some(a => accountKind(a.kind).owed) ? (await listAccounts(ctx.user)).filter(a => accountKind(a.kind).owed && a.current < 0) : [];
+  return accounts.length && paragraphs(
+    `🏦 *Loans, cards and store accounts*\n${accounts.map(a => accountLine(a, ctx.user.currency)).join('\n')}`,
+    accounts.length > 1 && `Together: *${money(ctx, -together(accounts))}*`,
+  );
+}
+
+async function owed(ctx, m) {
+  const isToMe = OWED_TO_ME.test(m?.input || '');
+  const [everyone, atHome, questions, onAccounts] = await Promise.all([openDebts(ctx.user), owedAtHome(ctx.user), openQuestions(ctx.user), !isToMe && owedOnAccounts(ctx)]);
   const toPay = atHome.find(p => p.waiting < p.amount)?.person;
   const theirs = atHome.length > 0 && `👪 *Noted by your household*\n${atHome.map(p => `• ${theirLine(ctx, p)}`).join('\n')}${
     toPay ? `\n_Send *paid ${toPay.split(' ')[0]}* once you did. It is off this list when ${toPay} confirms it._` : ''}`;
-  if (!everyone.length) return ctx.reply(theirs || '🤝 Nobody owes anybody. Reply *split with Sam* to an expense, or send *lent Sam 200*.');
+  if (!everyone.length) return ctx.reply(paragraphs(theirs, onAccounts) || '🤝 Nobody owes anybody. Reply *split with Sam* to an expense, or send *lent Sam 200*.');
   const line = p => (p.amount > 0 ? `• *${p.person}* owes you ${money(ctx, p.amount)}` : p.amount < 0 ? `• You owe *${p.person}* ${money(ctx, -p.amount)}` : `• You and *${p.person}* are even`);
   const net = round2(everyone.reduce((n, p) => n + p.amount, 0));
   // A question may have been missed. One that was not sent yet follows by itself.
@@ -116,7 +128,7 @@ async function owed(ctx) {
   return ctx.reply(paragraphs(
     '🤝 *Who owes what*', everyone.map(line).join('\n'),
     `${net >= 0 ? `Together you get back ${money(ctx, net)}` : `Together you still owe ${money(ctx, -net)}`}\n_Send *settle ${everyone[0].person}* once it is paid._`,
-    theirs,
+    theirs, onAccounts,
     asked && `❓ ${asked.person} says they paid you back *${money(ctx, asked.amount)}*. Did you get it?`,
   ), asked && [{ id: asked.id, title: '✅ Yes, tick it off' }, { id: `un${asked.id}`, title: '❌ No' }]);
 }
@@ -184,7 +196,7 @@ async function askWhatIsPaid(ctx, { person, sign, known, stated, note }) {
 }
 
 /** "Sam will pay me 300 on friday", "remind me that Sam must pay me 300 for the tickets": there is nothing paid yet. */
-async function willPay(ctx, person, words, { isReminder = false } = {}) {
+export async function willPay(ctx, person, words, { isReminder = false } = {}) {
   if (!canPayForMe(person, ctx.today)) return false; // a client who will pay is income
   const said = readSum(ctx, findDate(words, ctx.today, { future: true }).rest);
   if (!said.amount) return false;
@@ -236,15 +248,22 @@ async function askWhoLent(ctx, person, words) {
 // What can stand around the word "loan" itself.
 const LOAN = /^(?:(?:an?|the|my|new|small|big|personal|cash|short[- ]term|pay\s?day|home|car|student|study|business|bridging)\s+)*loan(?:\s+(?:of|for))*(?:\s+for\s+(.+))?$/i;
 
+// "Loan payment 3000", "loan paid 500"
+const NOT_A_LENDER = /\b(?:re-?payments?|payments?|instal+ments?|paid|pay|fees?|interest|statement|insurance|application|approved|declined|today|yesterday)\b/i;
+/** "a car loan" → "car loan" */
+const kindOfLoan = words => [words.match(/\b(home|car|student|study|business)\s+loan\b/i)?.[1].toLowerCase(), 'loan'].filter(Boolean).join(' ');
+
 /** "Got a loan of 5000 from Capitec": it has to go back, so it is neither income nor spending. */
 async function tookLoan(ctx, text) {
   const from = text.match(/\s(?:from|with|at)\s+(.+?)(?=\s+for\s|\s+(?:of\s+)?r?\s?\d|\s*$)/i);
   const said = readMoney(from ? text.replace(from[0], ' ') : text);
   const what = said && clean(said.rest).replace(/\s+/g, ' ');
   const about = what?.match(LOAN);
+  // "Took a loan 5000 capitec"
+  const [, loan, bank] = (!about && !from && what?.match(/^(.*?\bloan)\s+(\D+)$/i)) || [];
+  if (bank && LOAN.test(loan) && !NOT_A_LENDER.test(bank) && canBeName(bank)) return debt(ctx, capital(bank), `${typed(ctx, said)} ${kindOfLoan(loan)}`, { sign: -1, moves: true });
   if (!about) return false;
-  const kind = what.match(/\b(home|car|student|study|business)\s+loan\b/i)?.[1].toLowerCase();
-  const note = `${kind ? `${kind} ` : ''}loan${about[1] ? ` for ${about[1]}` : ''}`;
+  const note = `${kindOfLoan(what)}${about[1] ? ` for ${about[1]}` : ''}`;
   const lender = from && clean(from[1]).replace(/^(?:the|my)\s+(?=\p{L})/iu, '');
   if (lender) return debt(ctx, capital(lender), `${typed(ctx, said)} ${note}`, { sign: -1, moves: true });
   return askLender(ctx, said, `${typed(ctx, said)} ${note}`, 'the loan of ');
@@ -643,11 +662,22 @@ export async function askWhoGotIt(ctx, text) {
   return true;
 }
 
+// "Insurance claim paid 4500 for the geyser", "medical aid paid 450 for the doctor": no friend who has to get it back.
+const PAYS_OUT = /^(?:(?:the|my|our)\s+)?(?:(?!(?:the|my|our)\s)\p{L}+\s+){0,2}?(?:insurance|insurer|medical\s+aid|sars|uif|raf|coida)\b/iu;
+
 /** "Sam paid for lunch 150" could be read two ways, so it asks. */
 async function paidForMe(ctx, person, text, { bill } = {}) {
   const isSomeone = PRONOUN.test(person) || /^(?:someone|somebody)$/i.test(person);
-  const paid = paidBy(ctx, isSomeone ? 'Sam' : person, text);
+  const [from] = person.match(PAYS_OUT) || [];
+  const paid = paidBy(ctx, isSomeone || from ? 'Sam' : person, text);
   if (!paid) return false;
+  if (from) {
+    const sum = formatMoney(paid.amount, paid.currency || ctx.user.currency);
+    return ctx.refuse(`💰 Did you get the *${sum}* from ${inSentence(from)}, or did they pay it to somebody else?`, [
+      { id: `log:received ${typed(ctx, paid)} from ${from}${paid.isNamed ? ` for ${paid.what}` : ''}${paid.when}`, title: '✅ I got it', isYes: true, also: '(?:to )?me|i did|(?:into|in) my (?:bank|account)' },
+      { id: 'never-mind', title: 'Paid to them', isNo: true, also: '(?:(?:they )?paid )?(?:it )?(?:to |the )*(?:them|him|her|somebody else|someone else|directly|direct|straight|(?:the )?(?:plumber|doctor|hospital|garage|panel beater|dentist|shop))(?: directly)?' },
+    ]);
+  }
   if (isSomeone) {
     return ctx.refuse(`🤝 Who paid? If they paid for you, send for example *I owe Sam ${typed(ctx, paid)} for ${paid.what}*.\nIf it was your own money, just send *${paid.what} ${typed(ctx, paid)}*.`);
   }
@@ -751,7 +781,7 @@ const TAIL = '(?:\\s+(.+))?';
 const EACH_OF_US = '(?:(?:have|both|each|just)\\s+)*';
 
 export const PEOPLE_COMMANDS = [
-  [/^(?:owed|debts?|ious?|who owes(?: me| what| us)?(?: money)?|(?:what|how much) do i (?:still )?owe(?: \S+){0,3}|(?:how much |what )?(?:does|do) \S+(?: \S+)? (?:still )?owe (?:me|us)|do i (?:still )?owe(?: \S+){0,3}|does (?:anyone|anybody|someone) (?:still )?owe me(?: anything| money)?)\??$/i, owed],
+  [/^(?:owed|(?:(?:show|list|what are|see)(?: me)? )?(?:(?:all|of|my|the|open|our) )*(?:debts?|loans)|(?:what|which) (?:debts|loans) do (?:i|we) (?:still )?have|ious?|who owes(?: me| what| us)?(?: money)?|(?:what|how much) do i (?:still )?owe(?: \S+){0,3}|(?:how much |what )?(?:does|do) \S+(?: \S+)? (?:still )?owe (?:me|us)|do i (?:still )?owe(?: \S+){0,3}|does (?:anyone|anybody|someone) (?:still )?owe me(?: anything| money)?)\??$/i, owed],
   [/^(?:(?:show\s+)?(?:my\s+|open\s+)*(?:claims?|reimbursements?)|what can i claim(?: back)?|who pays? me back)\??$/i, claims],
 
   // Lent, and borrowed.

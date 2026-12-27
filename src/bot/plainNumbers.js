@@ -94,6 +94,9 @@ const RULES = [
   rule(`(${START})((?:i|we)\\s+)(?:(?:also|usually|normally|sometimes)\\s+)?(?:make|earn|bring\\s+in|get\\s+paid)\\s+(?:(?:an?\\s+)?(extra)\\s+)?(?:(?:about|around|roughly)\\s+)?(${N})\\s+(?:(extra)\\s+)?(${A_MONTH})(?:\\s+(extra))?`
     + `(?:\\s+(?:(?:from|with|by|as|at|for|through|via)\\s+|(?=\\p{L}+ing\\s?))(?:(?:my|an?|the)\\s+)?(?:doing\\s+)?([^\\d,;.\\n]{3,30}?))?${STOPS}`,
     (found, start, who, extra, sum, extra2, rhythm, extra3, from) => (from || extra || extra2 || extra3 ? `${start}${who}get ${sum} ${rhythm} from ${from || 'extra work'}` : found)),
+  // "Madam paid me 350 plus 50 extra", "got paid 350 + 50 bonus": one payment
+  rule(`\\b((?:paid|gave|sent)\\s+(?:me|us)|got\\s+paid|(?:i|we)\\s+(?:got|earned|made)|received)\\s+(${N})\\s*(?:\\+|plus|and|with)\\s*(?:(?:an?\\s+)?(extra)\\s+(${N})|(?:an?\\s+)?(${N})\\s+(extra|bonus|tips?|overtime|on\\s+top))${END}`,
+    (found, how, sum, extra, more, more2, what) => `${how} ${bothWays(sum, more || more2)} (${valueOf(sum)} + ${valueOf(more || more2)} ${extra || what})`),
   // "My salary is 22000 paid rent 8500"
   rule(`(\\s(?:is|are|=|earn|make)\\s+${N})\\s+(?=(?:(?:i|we)\\s+)?(?:(?:have|just|already|today)\\s+)*(?:paid|bought|spent)\\s+(?!(?:on|in|by|at|via|with|from|for|today|yesterday|cash|card|eft|already|now|last|this)\\b)\\p{L}[^,;\\d]*\\d)`, '$1, '),
   rule('(\\d.*?)[\\s,;.]+(?:units?\\s*:|(?<!\\d\\s+)units?)\\s*(\\d+(?:[.,]\\d+)?)(?:\\s*kwh)?(?=\\s*(?:$|[.,;]))', '$1 ($2 units)'),

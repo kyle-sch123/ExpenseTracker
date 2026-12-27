@@ -5,7 +5,7 @@ import { nanoid } from 'nanoid';
 import { categoryEmoji } from '../config/categories.js';
 import { merchantKey, normalizeMerchant } from '../config/merchants.js';
 import { formatMoney, round2 } from '../utils/money.js';
-import { MONTHS, addDays, addMonths, diffDays, extractDate, formatDay, nearestMonthDay, relativeDay, toYmd, weekStart } from '../utils/dates.js';
+import { MONTHS, addDays, addMonths, diffDays, extractDate, formatDay, nearestMonthDay, nth, relativeDay, toYmd, weekStart } from '../utils/dates.js';
 import { cut, listOf } from '../utils/text.js';
 import { setSession } from '../services/conversationState.js';
 import { accountKind } from '../services/accounts.js';
@@ -13,11 +13,11 @@ import {
   dueBetween, findRecurring, isBillFor, isOnce, listRecurring, monthlyCost, paymentsSince, rhythm, skipRecurring, toPay, updateRecurring,
 } from '../services/recurring.js';
 import { MOST_IN_BUTTON, billLine, cardsToPay, reminded } from '../services/reminders.js';
-import { PAYDAY } from './aboutMe.js';
 import { PAY_OFF_COMMANDS, paysCard } from './accounts.js';
 import { EACH_MONTH, PAID_IT, onADay, paidOn } from './answers.js';
 import { billName, dueNote, findNamed, knownBill, knownNote, saveBill, saveEntries } from './entries.js';
 import { cardLines, clean, money, plural } from './messages.js';
+import { PAYDAY, PAY_THEN } from './payday.js';
 import { paysBack } from './people.js';
 import { extractAmount, extractFrequency, extractPayment, looksLikeQuestion, parseQuickAdd, readBillDay, takeSource } from './quickAdd.js';
 import { askToDelete } from './undo.js';
@@ -329,9 +329,9 @@ async function payday(ctx, said) {
   const day = readBillDay(said);
   if (!day) return false;
   const [salary, ...others] = await salariesOf(ctx.user);
-  if (others.length) return ctx.reply(`Which one? Send for example *move ${salary.merchant.toLowerCase()} to the ${day}th*.`, [{ id: 'cmd:bills', title: 'Show bills' }]);
+  if (others.length) return ctx.reply(`Which one? Send for example *move ${salary.merchant.toLowerCase()} to the ${nth(day)}*.`, [{ id: 'cmd:bills', title: 'Show bills' }]);
   if (salary) return moveBill(ctx, salary, said);
-  const words = `monthly on the ${day}th`;
+  const words = `monthly on the ${nth(day)}`;
   if (ctx.user.monthlyIncome) return newBill(ctx, `salary ${ctx.user.monthlyIncome} ${words}`);
   await setSession(ctx.user.phone, 'bill', { text: `salary ${words}`, once: false, asks: 'amount', name: 'Salary' });
   await ctx.reply('💰 How much do you get then? Just the amount is fine, like *24500*, and I expect it every month.');
@@ -374,6 +374,22 @@ async function gotPaid(ctx, text) {
   if (said) return saveEntries(ctx, [{ type: 'income', amount: said.amount, currency: said.currency, merchant: /wage/i.test(ctx.said) ? 'Wages' : 'Salary', category: 'salary', date: day }]);
   await setSession(ctx.user.phone, 'how-much', { what: 'salary', asked: true });
   return ctx.reply('💰 How much came in? Just the amount is fine, like *24500*.\n_Send *salary 24500 monthly on the 25th* and I expect it every month._');
+}
+
+const LONG_AGO = 10; // days: what came in longer ago than that would have been told before
+
+/** "Salary 24500 on the 25th", said on the 11th: the one that comes every month, or the last one? */
+async function payThen(ctx, { name, sum, day }) {
+  const { today, user } = ctx;
+  const nthDay = readBillDay(day);
+  const last = nthDay && nearestMonthDay(nthDay, today);
+  if (!last || diffDays(today, last) <= LONG_AGO || (await listRecurring(user)).some(b => b.type === 'income' && merchantKey(b.merchant) === merchantKey(name))) return false;
+  const what = `${clean(name).toLowerCase()} ${sum}`;
+  await ctx.refuse(`💰 Does *${what}* come in every month on the ${nth(nthDay)}, or did you get it on ${formatDay(last, { today })}?`, [
+    { id: `say:bill ${what} monthly on the ${nth(nthDay)}`, title: '🔁 Every month', also: EACH_MONTH },
+    { id: `log:${what} on ${formatDay(last)}`, title: `✅ On ${formatDay(last, { today })}`, also: `(?:only )?(?:on |that |the )*(?:${formatDay(last, { today })}|last (?:month|one)|only that one|once)|(?:i )?(?:already )?(?:got|received) it(?: .*)?` },
+  ]);
+  return true;
 }
 
 // ── Several, and questions about one ─────────────────────────────────────────
@@ -588,7 +604,7 @@ export async function newBill(ctx, text, { once = false } = {}) {
     await ctx.reply(question);
     return true;
   };
-  if (!entry) return ask('amount', `How much is *${name}*? A guess is fine: when you pay, you tell me what it really was.`);
+  if (!entry) return ask('amount', named.type === 'income' ? `How much is your *${name}*? Just the amount is fine, like *2100*.` : `How much is *${name}*? A guess is fine: when you pay, you tell me what it really was.`);
   const { isGuess, date, day } = entry.recurring;
   if (once && isGuess && !date && !day) return ask('day', whenDue([name]));
 
@@ -663,6 +679,7 @@ export const BILL_COMMANDS = [
   [/^(?:please\s+|can\s+you\s+|could\s+you\s+)*(?:(?:remind|herinner)\s+(?:me|us|my|ons)|don'?t\s+(?:let\s+me\s+)?forget|remember(?=\s+to\s)|(?:(?:set|add|create|make|new)\s+)?(?:me\s+)?(?:an?\s+|new\s+)?reminder)\b(?!.*\b(?:pays?|gives?|owes?|sends?)\s+(?:me|us)\b)[\s:,-]*(.*?)[.!]*$/i, (ctx, m) => askedToRemind(ctx, m[1])],
   ...PAY_OFF_COMMANDS,
   [PAYDAY, (ctx, m) => payday(ctx, m.groups.day)],
+  [PAY_THEN, (ctx, m) => payThen(ctx, m.groups)],
   [/^(?:when\s+(?:is|do\s+i\s+get)\s+(?:my\s+)?(?:(?:next\s+)?pay\s?day|(?:next\s+)?salary|paid)|how\s+(?:many\s+days|long)\s+(?:is\s+it\s+)?(?:till?|until)\s+pay\s?day)(?:\s+again)?\??$/i, async ctx => {
     const [salary] = await salariesOf(ctx.user);
     return salary ? billStatus(ctx, salary.merchant) : ctx.reply('💼 I don\'t know that yet. Send *salary 24500 monthly on the 25th*, and I expect it every month.');

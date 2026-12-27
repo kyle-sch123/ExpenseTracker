@@ -113,7 +113,7 @@ export const INCOME_CATEGORIES = [
   { key: 'freelance',    label: 'Freelance',    emoji: '🧑‍💻', color: '#2dd4bf', words: list(`
     invoice, side hustle, consulting, commission`) },
   { key: 'other-income', label: 'Other income', emoji: '💰', color: '#a3e635', words: list(`
-    refund, cashback, rental income, dividend, dividends, interest earned, gift received, grant, sassa, stokvel payout, sold, pension, nsfas, allowance, bursary, uif,
+    refund, cashback, rental income, dividend, dividends, interest earned, gift received, grant, sassa, stokvel payout, sold, takings, pension, nsfas, allowance, stipend, bursary, uif,
     tax refund, sars refund, winnings, child support`) },
 ];
 

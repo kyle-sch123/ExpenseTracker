@@ -593,6 +593,27 @@ export function findMerchantByStart(text) {
   return start.length >= 6 ? ALIASES.find(({ alias }) => alias.startsWith(start)) || null : null;
 }
 
+// "Truworths store card", "Mr Price clothing account"
+const AT_A_SHOP = /^(.{2,30}?)(?: (?:store|clothing|clothes|shop))? (?:account|acc|card)$/;
+const SELLS_ON_ACCOUNT = new Set(['shopping', 'groceries', 'home', 'pharmacy']);
+/** Whether people buy on account at this shop. */
+export const sellsOnAccount = shop => SELLS_ON_ACCOUNT.has(findMerchant(shop, { isName: true })?.category);
+
+/** The shop of a store account: "Woolies card" is one at Woolworths. Null for any other account: "FNB card", "Telkom account". */
+export function shopOfAccount(name) {
+  const [, shop] = normalizeMerchant(name).match(AT_A_SHOP) || [];
+  return shop && sellsOnAccount(shop) ? findMerchant(shop, { isName: true }).name : null;
+}
+
+/** "Edgars account 250", "edgars instalment 250": what is paid off there, and nothing that was bought. */
+export const PAYS_IT_OFF = /^(?:(?:store|clothing|clothes|shop)\s+)?(?:account|acc|card)?\s*(?:(?:re)?payment|instal+ment|bill)?$/i;
+
+/** What an account or its bill is called, whatever they call the shop: "Woolies account" and "Woolworths account" are one. */
+export function accountKey(name) {
+  const shop = shopOfAccount(name);
+  return normalizeMerchant(shop ? `${shop} account` : name);
+}
+
 /**
  * Key used to recognise "the same merchant" across receipts, so that
  * "WOOLWORTHS SANDTON 1234" and "Woolies" share one learned category.

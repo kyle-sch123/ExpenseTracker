@@ -9,7 +9,7 @@ import { formatMoney, round2 } from '../utils/money.js';
 import { addDays, addMonths, diffDays, formatDay, fromYmd, isYmd, toYmd, todayIn } from '../utils/dates.js';
 import { inTurn } from '../utils/turns.js';
 import { oneLine } from '../utils/text.js';
-import { findMerchant, merchantKey, normalizeMerchant } from '../config/merchants.js';
+import { PAYS_IT_OFF, accountKey, findMerchant, merchantKey, normalizeMerchant, shopOfAccount } from '../config/merchants.js';
 import { isIncomeCategory } from '../config/categories.js';
 import { guessCategory, isValidCategory } from './categories.js';
 import { recentRate } from './fx.js';
@@ -240,18 +240,20 @@ const startsAlike = (a, b) => a === b || a.startsWith(`${b} `) || b.startsWith(`
  * The bill an entry pays, if any: the same name, about the same amount or a fair
  * part of it, and not long before it is due.
  * @param {Object[]} bills
- * @param {{ type, merchant, note, category, total, currency, ymd }} entry
+ * @param {{ type, merchant, note, category, total, currency, ymd, paymentMethod, isBought }} entry - isBought: it says what they bought there
  * @param {{ fromBank?: boolean }} options - on a bank statement names differ, but amounts are exact
  */
-export function matchBill(bills, { type, merchant, note, category, total, currency, ymd }, { fromBank = false } = {}) {
+export function matchBill(bills, { type, merchant, note, category, total, currency, ymd, paymentMethod, isBought }, { fromBank = false } = {}) {
   if (!(total > 0)) return null;
+  // "Perfume at Edgars 260" is no instalment of what they owe there, and what is bought on account least of all.
+  const isPurchase = paymentMethod === 'Store account' || (!fromBank && (isBought || !PAYS_IT_OFF.test(note || '')));
   const isExactly = b => [merchant, `${merchant} ${note}`].some(name => billKey(name) === billKey(b.merchant));
   const isAbout = b => isNear(total, toPay(b)) || isNear(total, b.amount) || (b.paidSoFar > 0 && total <= toPay(b))
     || (b.planLeft > 0 && isNear(total, b.planLeft, 1 - ENOUGH)) // all that is left of a plan, at once
-    || (!fromBank && type === 'expense' && total < toPay(b) && total >= b.amount * SMALLEST_PART && !PAID_WHOLE.has(b.category) && isExactly(b));
+    || (!fromBank && (type === 'expense' || isOnce(b)) && total < toPay(b) && total >= b.amount * SMALLEST_PART && !PAID_WHOLE.has(b.category) && isExactly(b));
   const daysEarly = b => diffDays(toYmd(b.nextDue), ymd);
   // Comparing names takes the most time, so it comes last: a statement has thousands of rows.
-  const likely = bills.filter(b => b.active && b.type === type && b.currency === currency && isAbout(b) && daysEarly(b) <= earlyDays(b));
+  const likely = bills.filter(b => b.active && b.type === type && b.currency === currency && isAbout(b) && daysEarly(b) <= earlyDays(b) && !(isPurchase && shopOfAccount(b.merchant)));
   const key = likely.length ? merchantKey(merchant) : '';
   if (!key) return null;
 
@@ -290,7 +292,7 @@ const CARD = 'credit card';
  * Whoever has one card may call it "FNB credit card" in one place, and just "credit card" in the other.
  */
 export function isBillFor(bill, { name, isOnlyCard }) {
-  const [said, own] = [bill.merchant, name].map(normalizeMerchant);
+  const [said, own] = [bill.merchant, name].map(accountKey);
   const isThatCard = isOnlyCard && (said === CARD || (own === CARD && said.endsWith(` ${CARD}`)));
   return bill.type === 'expense' && (said === own || Boolean(isThatCard));
 }

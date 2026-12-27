@@ -9,7 +9,7 @@ import { SPAN_OF_TIME, addDays, addMonths, extractDate, findAhead, findDate, nea
 import { parseNumber, round2 } from '../utils/money.js';
 import { wordsToDigits } from '../utils/numberWords.js';
 import { cut } from '../utils/text.js';
-import { findMerchant, inOneWord, normalizeMerchant } from '../config/merchants.js';
+import { PAYS_IT_OFF, findMerchant, inOneWord, normalizeMerchant, shopOfAccount } from '../config/merchants.js';
 import { categoryLabel, isIncomeCategory, matchCategory } from '../config/categories.js';
 import { spellOut } from './emoji.js';
 import { itemsOf } from './headings.js';
@@ -29,7 +29,7 @@ const PAYMENT_WORDS = [
   ['Samsung Pay', 'samsung pay'],
   ['eWallet', 'e-wallet', 'ewallet', 'cash send', 'cashsend', 'send-imali', 'instant money'],
   ['Debit order', 'debit order'],
-  ['Store account', 'store account', 'store card', 'on account'],
+  ['Store account', 'store account', 'store card', 'on account', 'on credit'],
   ['Voucher', 'gift voucher', 'gift card', 'voucher'],
   ['Loyalty points', 'loyalty points', 'ebucks', 'e-bucks', 'points'],
   ['EFT', 'bank transfer', 'eft', 'transfer'],
@@ -108,9 +108,15 @@ const IS_BOUGHT = new Set(['airtime', 'utilities', 'gas', 'groceries', 'dining',
 // "domestic wages", "nanny's salary": what they pay somebody, and not what they earn.
 const WAGES_PAID = /\b(?:domestic|maid|housekeeper|cleaner|gardener|garden|nanny|au pair|staff|helper|worker|driver|employee)(?:\s+worker)?(?:'?s)?\s+(?:wages?|salary|pay|bonus)\b/i;
 // "got R500 from mom", "got 450 cash for the callout"
-const GOT_MONEY = /^(?:(?:i|we)\s+)?(?:just\s+)?(?:got\s+(?:back\s+)?(?:r\s?)?\d[\d.,]*k?\s+(?:rands?\s+|bucks\s+)?(?:back|from|cash|for)\b|made\s+(?:r\s?)?\d)/i;
+// "Got money 300 from gran", "got petrol money 300", "got an advance 1000 from work"
+const GOT_MONEY = /^(?:(?:i|we)\s+)?(?:just\s+)?(?:got\s+(?:back\s+)?(?:r\s?)?\d[\d.,]*k?\s+(?:rands?\s+|bucks\s+)?(?:back|from|cash|for)\b|made\s+(?:r\s?)?\d|got\s+(?:(?:some|my|an?|the)\s+)?(?:(?:[\p{L}'-]+\s+)?money|(?:(?:salary|pay|wage|cash)\s+)?advance)\b)/iu;
 // "300 from mom", "got money from dad 500": from a person, and nothing that was bought.
-const ONLY_MONEY = /^(?:(?:some|my|the)\s+)?(?:money|cash|e-?wallet|rent|maintenance|allowance|pocket\s+money|payment|transfer|deposit|eft|papgeld)?$/i;
+const ONLY_MONEY = /^(?:(?:some|my|the|an?)\s+)?(?:(?:[\p{L}'-]+\s+)?money|cash|e-?wallet|rent|maintenance|allowance|payment|transfer|deposit|eft|papgeld|(?:(?:salary|pay|wage|cash)\s+)?advance|(?:gift\s+)?(?:voucher|card))?$/iu;
+// "Got 200": money, and nothing that was bought. "Lunch", when I ask where it came from, is what they bought after all.
+const ONLY_GOT = /^(?:(?:i|we)\s+)?(?:(?:just|also)\s+)*got\b/i;
+// "Sales today 900", "takings 520". An apple turnover is baked.
+const SALES = /^(?:(?:my|our|the|shop|cash|card|total|daily|today|yesterday)(?:['’]?s)?\s+)*(?:sales|turnover|takings)(?:\s+(?:(?:for|from|at|of)\s.*|today))?$/i;
+const AT_WORK = /^(?:(?:my|the)\s+)?(?:work|job|boss|employer|company)$/i;
 // "kids dad paid 1500 maintenance": what somebody else pays is for them.
 const PAID_TO_THEM = /^(?!(?:i|we)\b)[\p{L}' -]+\s+paid\s+(?:the\s+|his\s+|her\s+|their\s+)?(?:maintenance|child\s+support|papgeld)$/iu;
 // "Thabo paid 500": to me or by me? Read as money in, and ask Gemini.
@@ -499,6 +505,7 @@ const MEASURED = /(\d+(?:[.,]\d{1,3})?)\s?(?:l|lt|litres?|liters?|kg|kilos?|m|me
 const PRICE_FOR_ONE = /^\s*(?:an?|per|each|every)\s+(\p{L}+)\s+(?:for\s+)?$/iu;
 const isCount = t => !t.marked && !t.product && Number.isInteger(t.value) && t.value <= 12;
 const NEXT_WORD = /^\s+(\p{L}[\p{L}'-]+)/u;
+const MADE_OR_SOLD = /^\s*(?:(?:i|we)\s+)?(?:(?:just|also)\s+)*(?:(?:sold|bought|ordered|made|got)\s+)?$/i;
 const VERBS = /\b(?:sold|ate|had|drank|took|ordered)\b/gi;
 
 /**
@@ -549,8 +556,10 @@ export function readMoney(input) {
   if (percentTip) cuts.push([percentTip.index, percentTip.end + after(percentTip).match(/^\s?%/)[0].length]);
   // "3 beers at 35 each", "3 pies @ R25", "3 coffees 35 each"
   // And "4 tyres at 800", where a number up to 12 behind "at" may be a time.
-  const priced = tokens.findIndex(t => !t.product && (/@\s*$/.test(before(t)) || /^\s*each\b/i.test(after(t)) || (/\bat\s+$/i.test(before(t)) && t.value > 12 && !after(t).trim())));
-  const counts = priced > 0 ? tokens.slice(0, priced).filter(isCount) : [];
+  const priced = tokens.findIndex(t => !t.product && (/@\s*$/.test(before(t)) || /^\s*each\b/i.test(after(t)) || (/\bat\s+$/i.test(before(t)) && (t.marked || t.value > 12) && !after(t).trim())));
+  // "Sold 30 vetkoek at R5": what stands at the start, in front of a word, is how many.
+  const isBatch = t => !t.marked && !t.product && Number.isInteger(t.value) && t.value <= 1000 && MADE_OR_SOLD.test(before(t)) && !/^\s+(?:at|for|on|rands?|bucks)\b/i.test(after(t)) && NEXT_WORD.test(after(t));
+  const counts = priced > 0 ? tokens.slice(0, priced).filter(t => isCount(t) || (priced === 1 && isBatch(t))) : [];
   const measured = priced >= 0 && !counts.length ? before(tokens[priced]).match(MEASURED) : null;
   if (measured) {
     const [price, quantity] = [tokens[priced], parseNumber(measured[1])];
@@ -633,10 +642,11 @@ export function readMoney(input) {
 // ── Payment ──────────────────────────────────────────────────────────────────
 
 const PAYMENT_PATTERNS = PAYMENT_WORDS.flatMap(([method, ...words]) => words.map(word => {
-  const w = escapeRegex(word);
+  const w = `${escapeRegex(word)}${word.endsWith('credit') ? '(?!\\s+card)' : ''}`;
   return {
     method,
     anywhere: [
+      ...(word.startsWith('on ') ? [new RegExp(`(?<=\\S)\\s+${w}(?=[\\s,.!]|$)`, 'i')] : []), // "a fridge on credit 6500"
       new RegExp(`\\s*\\b(?:paid\\s+)?(?:with|by|via|using|on|in|per)\\s+(?:my\\s+|the\\s+)?${w}\\b`, 'i'),
       new RegExp(`(?:^|\\s)${w}\\s*$`, 'i'),
       new RegExp(`^${w}\\b\\s+(?=\\S)`, 'i'),
@@ -714,7 +724,7 @@ const BANK_NAME = /^(?:fnb|absa|capitec|nedbank|tyme\w*|investec|discovery|stand
 /**
  * One of their own accounts, by its name: "groceries 500 from savings", "coffee 45 with my capitec card", "airtime 50 fnb".
  * @param {Object[]} [accounts]
- * @returns {{ accountId?: string, rest: string }}
+ * @returns {{ accountId?: string, paymentMethod?: string, rest: string }}
  */
 const BOUGHT_THERE = /(?<!\p{L})(?!(?:i|we|have|just|also|re-?paid|paid|pay|payment|instal+ments?|minimum|monthly|this|month|for|on|to|towards|off|of|my|the|r|rands?|zar|today|yesterday)(?!\p{L}))\p{L}/iu;
 export function takeAccount(text, accounts = []) {
@@ -727,12 +737,16 @@ export function takeAccount(text, accounts = []) {
   for (const { name, accountId, isLoan } of names) {
     const words = name.split(' ').map(escapeRegex).join('[^a-z0-9]+');
     const kind = '(?:\\s+(?:account|acc|card))';
-    const m = text.match(new RegExp(`\\s(?:paid\\s+)?(?:from|out\\s+of|with|by|via|using|into|in|to)\\s+(?:my\\s+|the\\s+)?${words}${kind}?(?=[\\s,.!]|$)`, 'i'))
+    // "Dress 450 from Truworths" says where it was bought, "airtime 50 from Capitec" how it was paid.
+    const m = text.match(new RegExp(`\\s(?:paid\\s+)?(?:from|out\\s+of|with|by|via|using|into|in|to)\\s+(?:my\\s+|the\\s+)?${words}${kind}${isLoan ? '' : '?'}(?=[\\s,.!]|$)`, 'i'))
       || text.match(new RegExp(`\\s(?:(?:on|off)\\s+)?(?:my\\s+|the\\s+)?${words}${kind}(?=[\\s,.!]|$)`, 'i'))
-      || text.match(new RegExp(`(?<=\\d)\\s+${words}\\s*$`, 'i'));
+      || (!isLoan && text.match(new RegExp(`(?<=\\d)\\s+${words}\\s*$`, 'i')));
     const rest = m && `${text.slice(0, m.index)} ${text.slice(m.index + m[0].length)}`;
     // "Shoes 450 on my Truworths account" was bought there, and "paid 350 on my Truworths account" goes off what they owe.
-    if (m && !(isLoan && !BOUGHT_THERE.test(rest))) return { accountId, rest };
+    if (m && !(isLoan && !BOUGHT_THERE.test(rest))) {
+      const shop = isLoan && shopOfAccount(`${name} account`);
+      return { accountId, ...(shop && { paymentMethod: 'Store account' }), rest: shop && findMerchant(rest, { isName: true })?.name !== shop ? `${text.slice(0, m.index)} at ${shop}${text.slice(m.index + m[0].length)}` : rest };
+    }
   }
   return { rest: text };
 }
@@ -877,7 +891,7 @@ const PLACE = /(?:^|\s)(?:at|from|@)\s+(?:the\s+)?(.+?)(?=\s+(?:for|on|with)\s|\
 // "mom sent me 500": who it came from. "paid Sam 300 for the tyres": who got it, and what for.
 const GIVER = new RegExp(`^(.+?)\\s+${GAVE}\\s+(?:me|us)\\b(?:\\s+back\\b)?\\s*(.*)$`, 'i');
 // "tenant paid rent": who paid, and what for.
-const PAYER = /^(?!(?:i|we|got|get|was|been|just|have|has)\b)(.+?)\s+paid\s+(?:the\s+|his\s+|her\s+|their\s+)?(.+)$/i;
+const PAYER = /^(?!(?:i|we|got|get|was|been|just|have|has)\b)(.+?)\s+paid\s+(?:out\b\s*)?(?:the\s+|his\s+|her\s+|their\s+)?(.*)$/i;
 const PAYEE = /^(?:i\s+)?paid\s+(?!(?:for|the|my|a|an|back)\b)([\p{L}'-]+(?:\s(?!for\b)[\p{L}'-]+)?)\s+for\s+(?:the\s+|a\s+|my\s+)?(.+)$/iu;
 
 // "5000 over 3 months at 10%": the interest is not a shop.
@@ -934,7 +948,7 @@ export function takeSource(text, accounts = []) {
   // "Shoes 450 on my Truworths account" is as good as "on account at Truworths".
   const store = kept.accountId ? null : onStoreAccount(text);
   if (store && BOUGHT_THERE.test(`${store.before} ${store.after}`)) {
-    return { paymentMethod: 'Store account', ...(store.shop && { unkept: 'store' }), rest: `${store.before}${store.shop ? ` at ${store.shop}` : ''}${store.after}` };
+    return { paymentMethod: 'Store account', rest: `${store.before}${store.shop ? ` at ${store.shop}` : ''}${store.after}` };
   }
   const m = kept.accountId ? null : text.match(FROM_ELSEWHERE);
   if (!m) return kept;
@@ -1115,7 +1129,7 @@ function parseSegment(input, context) {
     && ONLY_MONEY.test(cleanName(tidy.replace(place[0], ' ')));
   const getsMoney = Boolean(entry.recurring) && GETS_MONEY.test(said) && (/\b(?:from|money|allowance|maintenance)\b/i.test(tidy) || !IS_BOUGHT.has(matchCategory(cleanName(tidy), custom)));
   if (refund) entry.amount = -entry.amount;
-  else if (getsMoney || someone || taxBack || money.sign === '+' || (INCOME_CUES.test(rest) && !WAGES_PAID.test(rest) && !PAID_ON_INCOME.test(rest)) || GOT_MONEY.test(said) || fromSomeone || PAID_TO_THEM.test(tidy)) entry.type = 'income';
+  else if (getsMoney || someone || taxBack || money.sign === '+' || (INCOME_CUES.test(rest) && !WAGES_PAID.test(rest) && !PAID_ON_INCOME.test(rest)) || GOT_MONEY.test(said) || fromSomeone || PAID_TO_THEM.test(tidy) || (SALES.test(tidy) && !findMerchant(tidy))) entry.type = 'income';
   if (money.sign === '-' && entry.amount > 0) Object.assign(entry, { type: 'expense', isMinus: true });
 
   // "lunch at Nando's" → merchant after at/from, the rest describes it.
@@ -1140,6 +1154,9 @@ function parseSegment(input, context) {
   }
   description = cleanName(!income && INVOICE_IN.test(tidy) ? description.replace(/\binvoice\b/i, ' ') : description);
 
+  // "Groceries at Woolies" were bought there. Only "paid Woolies" may pay off what they owe on their account.
+  if (merchant && !income && (!PAYS_IT_OFF.test(description) || /\s(?:food|dash)$/.test(known?.alias))) entry.isBought = true;
+
   const online = description.match(/^(.*\p{L}.*)\s+online$/iu); // "ordered a phone case online for 199"
   if (online && !entry.paymentMethod) [description, entry.paymentMethod] = [online[1], 'Online'];
 
@@ -1163,6 +1180,7 @@ function parseSegment(input, context) {
   if (known?.category === 'transport' && !place && /(?:^|\s)(?:to|from|home|back)(?=\s|$)/i.test(tidy)) Object.assign(entry, { category: known.category, categoryIsExplicit: false });
   // "sassa grant 2180", "tips 320": what the category says about the direction.
   if (taxBack) entry.category = 'other-income';
+  if (income && merchant && AT_WORK.test(merchant)) entry.category = 'salary';
   if (isIncomeCategory(entry.category)) {
     entry.type = 'income';
     entry.amount = Math.abs(entry.amount);
@@ -1176,6 +1194,7 @@ function parseSegment(input, context) {
   // Not for a bill: there the note becomes a part of its name.
   if (numbers.length && !entry.recurring) entry.note = [entry.note, ...numbers].filter(Boolean).join(', ');
   entry.tags = [...new Set(entry.tags)];
+  if (!entry.merchant && entry.type !== 'income' && !entry.isMinus && !refund && ONLY_GOT.test(said)) Object.assign(entry, { type: 'income', mayBeSpent: true });
   // "Tell me about the 7 dwarfs" has a number too. Worth a second opinion.
   const words = description.split(' ').length;
   const vague = words > 6 || (!money.marked && !entry.category && !entry.recurring && words > 4);
@@ -1233,7 +1252,11 @@ function cleanName(text) {
 const AMOUNTS_FIRST = /^(?:r?\d+(?:[.,]\d{1,2})?\s+\p{L}[\p{L}'-]*(?:\s+\p{L}[\p{L}'-]*){0,2}(?:\s+(?=r?\d)|$)){2,}$/iu;
 
 /** "coffee 45 lunch 120": a list without commas, when every part has its own category or shop, or when it is long. */
-function splitRun(typed, custom) {
+function splitRun(typed, custom, today) {
+  // "Coffee 45 lunch 120 on 25 oct 2026": the day is about all of them, and has no amount in it.
+  const { found, index, rest: undated } = findDate(typed.trim(), today);
+  if (found && (index === 0 || index + found.length === typed.trim().length)) return splitRun(undated, custom, today)?.map(part => `${part} ${found.trim()}`) || null;
+  if (/\d/.test(found)) return null;
   const isTurned = AMOUNTS_FIRST.test(typed.trim());
   const line = isTurned ? typed.trim().replace(/(r?\d+(?:[.,]\d{1,2})?)\s+(\D+?)(?=\s+r?\d|$)/gi, '$2 $1') : typed;
   if (NAMED_NUMBERS.some(named => typed.search(named) >= 0)) return null;
@@ -1306,7 +1329,7 @@ function splitSegments(typed, { today, custom }) {
     if (parts.length && isAside(part, today)) parts.push(`${parts.pop()}, ${part}`);
     else parts.push(part);
   }
-  if (parts.length < 2) return splitRun(line, custom) || [line];
+  if (parts.length < 2) return splitRun(line, custom, today) || [line];
   const complete = parts.every(p => {
     const money = extractAmount(extractDate(p, today).rest);
     return money && /\p{L}{2,}/u.test(money.rest) && !paymentMethod(money.rest) && !ONLY_COUNTS.test(p); // "zoo 2 adults and 3 kids 320"

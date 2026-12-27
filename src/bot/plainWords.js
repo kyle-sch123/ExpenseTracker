@@ -5,6 +5,7 @@ import { inOneWord } from '../config/merchants.js';
 import { aboutTheirMoney, introduced } from './aboutMe.js';
 import { inEnglish } from './afrikaans.js';
 import { spreadOut } from './headings.js';
+import { payOnDay } from './payday.js';
 import { plainNumbers } from './plainNumbers.js';
 import { outOfBrackets } from './quickAdd.js';
 import { withPeople } from './withPeople.js';
@@ -38,7 +39,7 @@ const I_THINK = /^(?:(?:i\s+(?:think|guess|believe|suppose|reckon)|if\s+i\s+reme
 const SCREENS = [
   ['expenses|transactions|entries|purchases|spendings?|slips|receipts|history', 'recent'],
   ['budgets?', 'budgets'], ['bills?|upcoming\\s+bills|subscriptions?|debit\\s+orders?', 'bills'], ['goals?|savings\\s+goals?', 'goals'], ['accounts?|balances?', 'accounts'],
-  ['debts?|who\\s+owes\\s+(?:me|us|who|what)(?:\\s+what)?|what\\s+(?:i|we)\\s+owe', 'owed'], ['claims?', 'claims'], ['summary|overview', 'summary'], ['trips?|logbook|mileage', 'trips'],
+  ['debts?|who\\s+owes\\s+(?:who|what)(?:\\s+what)?|what\\s+(?:i|we)\\s+owe', 'owed'], ['who\\s+owes\\s+(?:me|us)(?:\\s+what)?', 'who owes me'], ['claims?', 'claims'], ['summary|overview', 'summary'], ['trips?|logbook|mileage', 'trips'],
   ['categor(?:y|ies)', 'categories'], ['rules?', 'rules'], ['tags?', 'tags'], ['household|family', 'household'], ['settings?', 'settings'], ['dashboard|website', 'dashboard'],
   ['help|menu|commands|options', 'help'], ['warrant(?:y|ies)', 'warranties'], ['insights?', 'insights'],
 ];
@@ -143,7 +144,7 @@ function onScreen(text) {
   if (PLURAL_ONLY.test(text)) return 'recent';
   const spent = text.match(SPENT_IN);
   if (spent) return `summary ${spent[1]}`;
-  if (WHO_OWES.test(text)) return 'owed';
+  if (WHO_OWES.test(text)) return 'who owes me';
   const far = text.match(HOW_FAR);
   if (far) return `trips ${far[1] || ''}`.trim();
   const name = text.match(SHOW_SCREEN)?.[1];
@@ -184,7 +185,7 @@ export function inPlainWords(typed) {
   const first = said.replace(HELLO_FIRST, '');
   const about = aboutTheirMoney(first);
   const text = plainNumbers(spreadOut((/\d/.test(about) ? about : said).split('\n').map(inOneWord).join('\n')));
-  const facts = introduced(text, { isNew: about !== first });
+  const facts = payOnDay(text) || introduced(text, { isNew: about !== first });
   if (facts) return facts;
   if (ONLY_HELLO.test(text)) return 'hi';
   if (ONLY_THANKS.test(text) || ONLY_PRAISE.test(text)) return 'thanks';

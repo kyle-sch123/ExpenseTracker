@@ -8,10 +8,11 @@
 // "shop 450" and "note book 45" are new expenses.
 
 import { SPAN_OF_TIME, addDays, addMonths, daysInMonth, extractDate, extractPeriod, findDate, makeYmd, monthNumber, readDeadline, toYmd } from '../utils/dates.js';
-import { findMerchant, normalizeMerchant } from '../config/merchants.js';
+import { accountKey, findMerchant, normalizeMerchant, shopOfAccount } from '../config/merchants.js';
 import { categoryLabel, matchCategory } from '../config/categories.js';
 import { takeNumbers } from './longNumbers.js';
 import { PERSON, canBeName } from './names.js';
+import { storeOf } from './owed.js';
 import { isForWork, nameOfPlace, readPlace } from './places.js';
 import { areClear, extractAmount, extractPayment, partsIn, paymentMethod, readRhythm, takeAccount, takePrivate, takePromises } from './quickAdd.js';
 
@@ -622,6 +623,13 @@ export function readHowPaid(input, { today, accounts = [] }) {
   if (SWIPED.test(rest)) return { ...when, paymentMethod: 'Card' };
   const [, cue, what] = rest.match(PAID_HOW) || [];
   if (!what) return null;
+  if (/\bon\b/i.test(cue)) {
+    // "On account", "put it on my Edgars account": what they owe at the shop.
+    const stores = accounts.filter(a => a.kind === 'loan' && shopOfAccount(a.name));
+    const store = stores.find(a => accountKey(a.name) === accountKey(what));
+    if (store) return { ...when, accountId: store.id, paymentMethod: 'Store account' };
+    if (storeOf(what) || (/^(?:account|credit|tick)$/i.test(what) && !/\bmy\b/i.test(cue)) || (stores.length && /^account(?:\s+there)?$/i.test(what))) return { ...when, paymentMethod: 'Store account' };
+  }
   const method = paymentMethod(what);
   if (method) return { ...when, paymentMethod: method };
   // "Savings" by itself asks what is in it, and "paid savings" is where the money went.

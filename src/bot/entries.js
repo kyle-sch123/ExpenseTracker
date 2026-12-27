@@ -14,7 +14,7 @@ import {
   categoryOfShop, createEntries, deleteBatch, deleteEntry, latestEntry, ownEntry, payInFull, resolveReview, updateEntry,
 } from '../services/expenses.js';
 import { askToDelete, askWhatToUndo, cancel, putTogether, replyBack, replyRemoved, restorePatch, reverse } from './undo.js';
-import { listAccounts, withCards } from '../services/accounts.js';
+import { listAccounts, storeAccount, withCards } from '../services/accounts.js';
 import {
   asListed, claimEntry, dropShares, firstName, housemateCalled, housematesOf, lastClaimant, nameKey, rescaleSlip, shareEntry, sharesOf, splitEntry,
 } from '../services/debts.js';
@@ -42,7 +42,17 @@ const FOLLOW = {
   cash: '_To follow your cash too, send *balance cash 350* with what is in your wallet._',
 };
 
-const followStore = (ctx, { merchant, amount, currency }) => `_That did not come out of your bank account. To keep track of what you owe there, send *i owe ${merchant.toLowerCase()} ${typed(ctx, { amount, currency })}*._`;
+/** What they buy at a shop where they may owe something: on their account there, or did this come out of the bank? Null when that is clear. */
+function storeNote(ctx, said, { type, merchant, total, currency, paymentMethod, accountId, recurringId }, isOnly) {
+  const shop = type === 'expense' && findMerchant(merchant, { isName: true })?.name;
+  if (!shop || recurringId) return null;
+  if (paymentMethod === 'Store account') {
+    return accountId || !ctx.accounts.length ? null
+      : `_That did not come out of your bank account. To keep track of what you owe there, send *i owe ${shop.toLowerCase()} ${typed(ctx, { amount: total, currency })}*._`;
+  }
+  const isOpen = isOnly && !paymentMethod && said.accountId === undefined;
+  return isOpen && storeAccount(ctx.accounts, shop) ? `_Did you buy it on your ${shop} account? Then reply *on account*._` : null;
+}
 
 /**
  * What is in these accounts now, for people who keep them. Null when none of them is an account.
@@ -68,10 +78,11 @@ const movesOf = ({ accountId, loanId }) => [accountId, loanId];
 
 /** Ask what an amount was for when someone sends only a number. */
 export async function askWhatFor(ctx, entry) {
-  const { type, amount, currency, date, paymentMethod, accountId, tags, note, isBusiness, isPrivate } = entry;
-  await setSession(ctx.user.phone, 'what-for', { type, amount, currency, date, paymentMethod, accountId, tags, note, isBusiness, isPrivate });
+  const { type, mayBeSpent, amount, currency, date, paymentMethod, accountId, tags, note, isBusiness, isPrivate, recurring } = entry;
+  await setSession(ctx.user.phone, 'what-for', { type, mayBeSpent, amount, currency, date, paymentMethod, accountId, tags, note, isBusiness, isPrivate, recurring });
   const sum = `*${formatMoney(Math.abs(amount), currency || ctx.user.currency)}*${isPrivate && ctx.user.householdId ? ' 🔒' : ''}`;
-  await ctx.reply(type === 'income' ? `Where did the ${sum} come from?\n_For example: salary_`
+  if (recurring) return ctx.reply(type === 'income' ? `Where does the ${sum} ${rhythm(recurring)} come from?\n_For example: salary_` : `What is the ${sum} ${rhythm(recurring)} for?\n_For example: gym_`);
+  return ctx.reply(type === 'income' ? `Where did the ${sum} come from?\n_For example: salary_`
     : amount < 0 ? `↩️ What did you get the ${sum} back for?\n_For example: takkies, or the name of the shop_` : `What was the ${sum} for?\n_For example: lunch at Nando's_`);
 }
 
@@ -116,6 +127,7 @@ export async function saveEntries(ctx, entries, { source = 'text', share = null,
     if (!known) undoBills.push({ id: bill.id, before: bill.earlier });
   }
   if (!single.length) {
+    if (note) billNotes.push(note);
     if (share) billNotes.push(`_A bill can't be split before it is paid. Once it is, reply for example *split with Sam* to that._`);
     const id = await ctx.reply(billNotes.join('\n\n'), billButtons);
     if (undoBills.length) await ctx.done('bills', { bills: undoBills, messageId: id });
@@ -155,7 +167,7 @@ export async function saveEntries(ctx, entries, { source = 'text', share = null,
   }
   notes.push(await accountNote(user, saved.flatMap(movesOf), saved.map(e => toYmd(e.date)).sort().at(-1)));
   if (saved.length === 1) notes.push(await surpriseNote(user, saved[0]));
-  if (ctx.accounts.length) notes.push(...new Set(single.map(e => (e.unkept === 'store' ? followStore(ctx, e) : FOLLOW[e.unkept]))));
+  if (ctx.accounts.length) notes.push(...new Set(single.map((e, i) => storeNote(ctx, e, saved[i], saved.length === 1) || FOLLOW[e.unkept])));
   const [duplicate] = results.map(r => r.duplicate).filter(Boolean);
   const buttons = duplicate && duplicateButtons(saved[0].id);
   if (duplicate) notes.unshift(await duplicateNote(ctx, duplicate, { isOneOfMany: saved.length > 1 }));

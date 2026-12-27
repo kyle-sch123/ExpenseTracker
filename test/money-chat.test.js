@@ -467,7 +467,7 @@ test('dollars and euros are turned into their own money, wherever a sum is noted
     ['goal trip 2000 EUR by december', '*Trip*: R 0 of R 40,000'],
     ['saved 100 EUR for trip', '✅ Added R 2,000.00', 'R 2,000 of R 40,000'],
     ['my income is $2000', 'set to *R 36,000*'],
-    ['invoiced Acme $900', '*Acme paid me 900 USD*'],
+    ['invoiced Acme $900', '*Acme*: $900.00 once', '*acme paid me 900 USD*'], ['undo'],
     ['i have $300 in the bank', '🏦 *Bank account*: R 5,400.00', '$300.00 is about R 5,400.00 now'],
     ['balance savings $500', '🐷 *Savings*: R 9,000.00'],
     ['moved $100 to savings', '🔁 *R 1,800.00* from Bank account to Savings', '$100.00 is about R 1,800.00 now', 'R 10,800.00'],

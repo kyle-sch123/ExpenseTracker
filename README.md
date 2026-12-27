@@ -14,8 +14,9 @@ Made for South Africa (rand, SARS tax years, VAT, local shops and banks). Runs o
 | **Ask** in your own words | `how much did I spend on fuel last month?` |
 | **Budget**, with a warning at 80% and 100% | `budget groceries 3000` |
 | **Never miss a bill**: monthly, once, or in parts | `bill netflix 199 monthly` · `remind me to pay the plumber 850 on friday` · `laptop 4800 in 10x` · `paid half the rent` |
+| **Expect money**: a salary, or an invoice until it is paid | `my salary is 24500 on the 25th` · `invoiced Acme 15000 due 30 nov` |
 | **Know what is left** after bills and savings | `left` · `am I on track?` |
-| **See what is in your accounts**, and what to pay on a credit card by when | `balance 12000` · `moved 500 to savings` · `credit card due on the 10th` |
+| **See what is in your accounts**, and what you owe on a card or at a shop | `balance 12000` · `moved 500 to savings` · `credit card due on the 10th` · `jeans 899 on my Truworths account` |
 | **Save** for something | `goal holiday 10000 by december` · `save 500 holiday` |
 | **Share** with your household, or split a bill | `create household` · `gift 350 private` · `dinner 600 split with Sam and Kim 200 each` |
 | **Get it back** from an employer, a client or the medical aid | `flight 2450, claim from Acme` · `claims` |

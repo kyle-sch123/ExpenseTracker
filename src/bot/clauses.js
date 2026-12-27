@@ -8,7 +8,7 @@ import { extractDate, findDate } from '../utils/dates.js';
 import { round2 } from '../utils/money.js';
 import { isWhen } from './bills.js';
 import { isUndo, readDivision } from './corrections.js';
-import { PAYDAY } from './aboutMe.js';
+import { PAYDAY } from './payday.js';
 import { ABOUT_A_DEBT, FULL_NAME, I, PAID, PERSON, SUM, THEY, canBeName, people } from './names.js';
 import { extractAmount, isAside, looksLikeQuestion, parseQuickAdd, paymentMethod, readMoney, saysDivision, takeSource, tidyMessage } from './quickAdd.js';
 import { isRoute } from './trips.js';

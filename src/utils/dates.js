@@ -133,6 +133,9 @@ export function formatDay(date, { today, weekday = false } = {}) {
   return `${name}${d} ${MONTHS[m - 1].slice(0, 3)}${year}`;
 }
 
+/** 1 → "1st", 22 → "22nd", 13 → "13th" */
+export const nth = day => `${day}${(day % 100 < 11 || day % 100 > 13) && ['st', 'nd', 'rd'][day % 10 - 1] || 'th'}`;
+
 /** "Today", "Yesterday", or a short date. With `inline`: "today", for use in a sentence. */
 export function relativeDay(date, today, { inline = false } = {}) {
   const ymd = toYmd(date);

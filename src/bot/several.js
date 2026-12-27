@@ -86,7 +86,7 @@ async function run(ctx, { said, last = null, isLookUp = false }, act) {
   };
   const ask = async (text, buttons, { typed = [] } = {}) => { await tell(text, buttons); Object.assign(done, { typed, asks: Boolean(buttons?.length) }); return 'part'; };
   const own = {
-    ...ctx, said, last, prefix: null, ask, refuse: ask,
+    ...ctx, said, last, prefix: null, isPart: true, ask, refuse: ask,
     reply: tell, list: text => tell(text), link: (text, _label, url) => tell(`${text}\n${url}`),
     done: async (kind, { buttons, messageId, ...data } = {}) => {
       done.note = kind === 'failed' ? null : { kind, ...data };
