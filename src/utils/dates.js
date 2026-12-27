@@ -201,6 +201,24 @@ const FUTURE_RULES = [
   [new RegExp(`\\b(?:on\\s+)?(?:this\\s+|the\\s+)?coming\\s+(${WEEKDAY_WORDS}|${WHOLE_WEEKDAYS})\\b${PART_OF_DAY}`, 'i'), (m, today) => nearestWeekday(m[1], today, true)],
 ];
 
+// Days that people call by their name: [name, month, day].
+const HOLIDAYS = [
+  [/^christmas\s+eve$/, 12, 24], [/^(?:christmas|xmas|kersfees)(?:\s+day)?$/, 12, 25], [/^boxing\s+day$/, 12, 26],
+  [/^(?:new\s+year'?s?\s+eve|old\s+year'?s\s+eve)$/, 12, 31], [/^new\s+year'?s?(?:\s+day)?$/, 1, 1],
+];
+const HOLIDAY_WORDS = "(?:christmas|xmas|kersfees)(?:\\s+(?:eve|day))?|boxing\\s+day|(?:new|old)\\s+year'?s?(?:\\s+(?:eve|day))?";
+// "Christmas gifts 900" is a name. Only "on christmas", or the day at the very end, says when.
+const HOLIDAY = new RegExp(`\\bon\\s+(${HOLIDAY_WORDS})\\b|\\b(${HOLIDAY_WORDS})\\s*$`, 'i');
+const HOLIDAY_IS_RECENT_DAYS = 60;
+
+/** The last christmas when that was a few weeks ago, or the next one for what is still to come. */
+function holiday(name, today, future) {
+  const known = HOLIDAYS.find(([words]) => words.test(name.toLowerCase().replace(/\s+/g, ' ')));
+  if (!known) return null;
+  const date = resolvePastYear(known[1], known[2], today, future);
+  return future || diffDays(today, date) <= HOLIDAY_IS_RECENT_DAYS ? date : null;
+}
+
 // [pattern, (match, today, future) => "YYYY-MM-DD" or null]. The first that gives a date wins.
 const DATE_RULES = [
   [new RegExp(`${LEAD}\\b(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})\\b`, 'i'),
@@ -208,6 +226,7 @@ const DATE_RULES = [
   // Day first, as written in South Africa.
   [new RegExp(`${LEAD}\\b(\\d{1,2})[/-](\\d{1,2})[/-](\\d{4}|\\d{2})\\b`, 'i'),
     m => makeYmd(fullYear(m[3]), m[2], m[1])],
+  [/\b(\d{1,2})\.(\d{1,2})\.(20\d{2})\b/, m => makeYmd(m[3], m[2], m[1])],
   [new RegExp(`${LEAD}\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTH_WORDS})\\b\\.?${YEAR}`, 'i'),
     (m, today, future) => (m[3] ? makeYmd(m[3], MONTH_LOOKUP[m[2].toLowerCase()], m[1])
       : resolvePastYear(MONTH_LOOKUP[m[2].toLowerCase()], m[1], today, future))],
@@ -217,25 +236,33 @@ const DATE_RULES = [
   [new RegExp(`${LEAD}\\b(\\d{1,2})/(\\d{1,2})\\b(?![/\\d])`, 'i'),
     (m, today, future) => (FRACTION.test(`${m[1]}/${m[2]}`) && /^\s*\p{L}/u.test(m.input.slice(m.index + m[0].length))
       ? null : resolvePastYear(m[2], m[1], today, future))],
-  [/\bon\s+(\d{1,2})-(\d{1,2})\b(?![-/\d])/i, (m, today, future) => resolvePastYear(m[2], m[1], today, future)],
+  // Without "on" only at the very end: "lunch 85 5-11", and not "shift 9-5 300".
+  [/\bon\s+(\d{1,2})-(\d{1,2})\b(?![-/\d])|(?<=\s)(\d{1,2})-(\d{1,2})\s*$/i, (m, today, future) => resolvePastYear(m[2] || m[4], m[1] || m[3], today, future)],
   [/\b(?:on\s+)?the\s+(\d{1,2})(?:st|nd|rd|th)\b/i, (m, today, future) => nearestMonthDay(Number(m[1]), today, future)],
   [/\b(?:the\s+)?day before yesterday\b|\beergister(?:aand)?\b/i, (_m, today) => addDays(today, -2)],
-  [new RegExp(`\\b(${COUNT})\\s+(day|week)s?\\s+ago\\b`, 'i'),
-    (m, today) => addDays(today, -wordNumber(m[1]) * (m[2].toLowerCase() === 'week' ? 7 : 1))],
-  [/\b(?:yesterday|yday|gister(?:aand)?|izolo|last night)\b/i, (_m, today) => addDays(today, -1)],
+  [new RegExp(`\\b(${COUNT})\\s+(day|week|month)s?\\s+ago\\b`, 'i'), (m, today) => {
+    const [n, unit] = [wordNumber(m[1]), m[2].toLowerCase()];
+    return unit === 'month' ? addMonths(today, -n) : addDays(today, -n * (unit === 'week' ? 7 : 1));
+  }],
+  [/\b(?:yesterdays?|yday|yest|gister(?:aand)?|izolo|last nights?)\b/i, (_m, today) => addDays(today, -1)],
   [/\b(?:(?:later\s+)?today|tonight|just now|this (?:morning|afternoon|evening)|vandag|vanoggend|vanaand|namhlanje)\b/i, (_m, today) => today],
   [new RegExp(`\\b(?:tomorrow|m\u00f4re|ngomso|kusasa)\\b${PART_OF_DAY}`, 'i'), (_m, today) => addDays(today, 1)],
+  // "Last week tuesday" is the tuesday of the week before this one, however long ago that is.
+  [new RegExp(`\\blast\\s+week(?:'?s)?\\s+(?:on\\s+)?(${WEEKDAY_WORDS})\\b|\\b(${WEEKDAY_WORDS})\\s+(?:of\\s+)?last\\s+week\\b`, 'i'),
+    (m, today) => addDays(weekStart(today), -7 + (weekdayIndex(m[1] || m[2]) + 6) % 7)],
   [/\blast week\b/i, (_m, today) => addDays(today, -7)],
+  [/\blast month\b/i, (_m, today) => addMonths(today, -1)],
+  [HOLIDAY, (m, today, future) => holiday(m[1] || m[2], today, future)],
   // From thursday on "this weekend" is the one that is coming.
   [/\b(?:(?:on|over)\s+)?(last|this|the)\s+weekend\b/i, (m, today) => {
     const day = (fromYmd(today).getUTCDay() + 1) % 7; // since saturday
     if (/last/i.test(m[1])) return addDays(today, -day - (day < 2 ? 7 : 0));
     return day < 2 ? today : day < 5 ? addDays(today, -day) : null;
   }],
-  [new RegExp(`\\b(?:(?:on|last|this|next)\\s+)(${WEEKDAY_WORDS})\\b${PART_OF_DAY}`, 'i'), (m, today, future) => nearestWeekday(m[1], today, future)],
-  [new RegExp(`\\b(?:op\\s+)?(${WHOLE_WEEKDAYS})\\b${PART_OF_DAY}`, 'i'), (m, today, future) => nearestWeekday(m[1], today, future)],
+  [new RegExp(`\\b(?:(?:on|last|this(?:\\s+past)?|next)\\s+)(${WEEKDAY_WORDS})\\b${PART_OF_DAY}`, 'i'), (m, today, future) => nearestWeekday(m[1], today, future)],
+  [new RegExp(`\\b(?:op\\s+)?(${WHOLE_WEEKDAYS})\\b${PART_OF_DAY}`, 'i'), (m, today, future) => nearestWeekday(m[1], today, future, !/^op\b/i.test(m[0]))],
   // Short names and a bare "12th" only at the very end: "taxi 20 mon", "lunch 120 12th".
-  [/\b(mon|tues?|wed|thur?s?|fri|sat|sun)\s*$/i, (m, today, future) => nearestWeekday(m[1], today, future)],
+  [/\b(mon|tues?|wed|thur?s?|fri|sat|sun)\s*$/i, (m, today, future) => nearestWeekday(m[1], today, future, true)],
   [/\b(\d{1,2})(?:st|nd|rd|th)\s*$/i, (m, today, future) => nearestMonthDay(Number(m[1]), today, future)],
 ];
 
@@ -309,11 +336,12 @@ export function nearestMonthDay(day, today, future) {
   return inMonth(0) <= today ? inMonth(0) : inMonth(-1);
 }
 
-function nearestWeekday(word, today, future) {
+/** @param {boolean} [orToday] - on a wednesday "wed" is today, while "last wednesday" is a week ago */
+function nearestWeekday(word, today, future, orToday = false) {
   const target = weekdayIndex(word);
   const current = fromYmd(today).getUTCDay();
   if (future) return addDays(today, ((target - current + 7) % 7) || 7);
-  return addDays(today, -(((current - target + 7) % 7) || 7));
+  return addDays(today, -(((current - target + 7) % 7) || (orToday ? 0 : 7)));
 }
 
 /**

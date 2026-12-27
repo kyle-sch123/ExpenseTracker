@@ -301,7 +301,139 @@ const PHRASES = [
   ['atm withdrawal 1000', { amount: 1000, unsure: true }],
   ['5km run entry 150', { amount: 150 }],
   ['10 km taxi 30', { amount: 30, category: 'transport' }],
+
+  // Money that comes in
+  ['made 800 from braiding hair', { type: 'income', amount: 800, merchant: 'Braiding Hair' }],
+  ['made 350 selling vetkoek', { type: 'income', amount: 350 }],
+  ['300 from mom', { type: 'income', amount: 300, merchant: 'Mom' }],
+  ['got money from dad 500', { type: 'income', amount: 500, merchant: 'Dad' }],
+  ['ewallet from dad 300', { type: 'income', amount: 300, merchant: 'Dad' }],
+  ['dad ewallet me 300', { type: 'income', amount: 300, merchant: 'Dad' }],
+  ['got my stokvel money 6000', { type: 'income', amount: 6000 }],
+  ['tenant paid 4500 rent', { type: 'income', amount: 4500, merchant: 'Tenant', note: 'rent' }],
+  ['tenant rent 4500', { type: 'income', amount: 4500 }],
+  ['got rent from tenant 4500', { type: 'income', amount: 4500, merchant: 'Tenant' }],
+  ['kids dad paid 1500 maintenance', { type: 'income', amount: 1500, merchant: 'Kids Dad' }],
+  ['sold 20 vetkoek for 200', { type: 'income', amount: 200 }],
+  ['deposit back 100 for bottles', { type: 'income', amount: 100 }],
+  ['bread from spar 20', { type: 'expense', amount: 20, merchant: 'Spar' }],
+  ['flowers from mom 300', { type: 'expense', amount: 300 }],
+  ['took one item back, got 300', { type: 'expense', amount: -300 }],
+
+  // A number that says which one, and words for thousands
+  ['petrol 95 600', { amount: 600, category: 'gas', merchant: 'Petrol 95' }],
+  ['shoes size 7 899', { amount: 899, category: 'shopping' }],
+  ['school fees grade 4 950', { amount: 950, category: 'education' }],
+  ['nappies size 4 299', { amount: 299 }],
+  ['rent 8 500', { amount: 8500 }],
+  ['lobola 45 thousand', { amount: 45000, merchant: 'Lobola' }],
+  ['car 85 thousand', { amount: 85000, merchant: 'Car' }],
+  ['house 1.2 million', { amount: 1200000, merchant: 'House', unsure: true }],
+  ['electricity 65 units R200', { amount: 200, category: 'utilities' }],
+  ['steam 9.99$', { amount: 9.99, currency: 'USD' }],
+  ['dinner 120€', { amount: 120, currency: 'EUR' }],
+  ['pub 23.50£', { amount: 23.5, currency: 'GBP' }],
+
+  // The price of one, and how many: the note says how it was worked out
+  ['hotel 800 a night for 3 nights', { amount: 2400, merchant: 'Hotel', note: '800 x 3' }],
+  ['hotel 800 per night x 3', { amount: 2400, merchant: 'Hotel' }],
+  ['domestic 350 per day for 2 days', { amount: 700, merchant: 'Domestic', note: '350 x 2' }],
+  ['gardener 80 an hour 3 hours', { amount: 240, merchant: 'Gardener' }],
+  ['coffee 35 x3', { amount: 105, merchant: 'Coffee', note: '35 x 3' }],
+  ['coffee 3x35', { amount: 105, merchant: 'Coffee' }],
+  ['3 coffees 35 each', { amount: 105, note: '3 x 35', unsure: undefined }],
+  ['tyres 4 at 800', { amount: 3200, merchant: 'Tyres', note: '4 x 800' }],
+  ['4 tyres at 800', { amount: 3200 }],
+  ['meat 2kg @ 120', { amount: 240, category: 'groceries' }],
+  ['lunch 85 x 4', { amount: 340, note: '85 x 4' }],
+  ['lunch for 2 at 12', { amount: 2 }],
+
+  // What only says something about the expense
+  ['petrol 600 at 45210km', { amount: 600, merchant: 'Petrol', note: '45210km' }],
+  ['petrol 600 at 23.45/l', { amount: 600, merchant: 'Petrol', note: '23.45/l' }],
+  ['checkers 450 with a 100 voucher', { amount: 450, merchant: 'Checkers', note: '100 voucher', unsure: undefined }],
+  ['doctor 650, discovery will refund', { amount: 650, merchant: 'Doctor', claimFrom: 'Discovery' }],
+  ['hi, coffee 45', { amount: 45, merchant: 'Coffee' }],
+  ['good morning lunch 120', { amount: 120, merchant: 'Lunch' }],
+  ['morning coffee 45', { amount: 45, merchant: 'Morning Coffee' }],
+  ['coffee 45 :)', { amount: 45, merchant: 'Coffee' }],
+  ['please add coffee 45 thanks', { amount: 45, merchant: 'Coffee' }],
+  ['ugh petrol 600 again', { amount: 600, merchant: 'Petrol' }],
+
+  // Lists
+  ['petrol 600 n lunch 85', [{ amount: 600, merchant: 'Petrol' }, { amount: 85, merchant: 'Lunch' }]],
+  ['pick n pay 450', { amount: 450, merchant: 'Pick n Pay' }],
+  ['petrol 600/lunch 85/airtime 50', [{ amount: 600 }, { amount: 85 }, { amount: 50, category: 'airtime' }]],
+  ['petrol 600, lunch 85, total 685', [{ amount: 600, unsure: undefined }, { amount: 85 }]],
+  ['petrol 600, lunch 85, total 700', [{ amount: 600, unsure: true }, { amount: 85, unsure: true }]],
+  ['coffee 45 and muffin 30, 75 in total', [{ amount: 45 }, { amount: 30 }]],
+  ['spar: bread 20, milk 35, eggs 48, total 103', { amount: 103, merchant: 'Spar', items: [{ name: 'Bread', total: 20 }, { name: 'Milk', total: 35 }, { name: 'Eggs', total: 48 }] }],
+  ['at spar: bread 20, milk 35', { amount: 55, merchant: 'Spar' }],
+  ['spar 103, bread 20, milk 35, eggs 48', { amount: 103, merchant: 'Spar' }],
+  ['checkers 100, lunch 60, taxi 40', [{ amount: 100 }, { amount: 60 }, { amount: 40 }]],
+  ['bread 20, milk 35, eggs 48, total 103 at spar', [{ amount: 20, merchant: 'Spar' }, { amount: 35, merchant: 'Spar' }, { amount: 48, merchant: 'Spar' }]],
+  ['petrol 500 and coffee 35 at engen', [{ amount: 500, merchant: 'Engen', category: 'gas' }, { amount: 35, merchant: 'Engen', category: 'dining' }]],
+
+  // A part of the amount, and never something on top of it
+  ['checkers 450 including airtime 100', { amount: 450, merchant: 'Checkers', parts: [{ amount: 100, category: 'airtime' }] }],
+  ['checkers 450 incl 100 airtime', { amount: 450, parts: [{ amount: 100, category: 'airtime' }] }],
+  ['checkers 450, of which 100 was for mom', { amount: 450, merchant: 'Checkers', note: 'of which 100 was for mom', parts: undefined }],
+  ['dinner 500 including drinks 150', { amount: 500, merchant: 'Dinner', parts: undefined }],
+  ['lunch 120 incl tip 20', { amount: 120, tip: 20 }],
+
+  // Words from the shops and streets here, and a slip of the finger
+  ...Object.entries({
+    'mealie meal 129': 'groceries', 'maas 30': 'groceries', 'tripe 80': 'groceries', 'gas refill 350': 'utilities', 'paraffin 60': 'utilities', 'candles 20': 'utilities',
+    'panado 45': 'pharmacy', 'apteek 150': 'pharmacy', 'castle lager 120': 'dining', 'six pack 150': 'dining', 'tuck shop 30': 'dining', 'padkos 150': 'dining',
+    'shisa nyama 250': 'dining', 'umgalelo 500': 'savings', 'mashonisa 1000': 'fees', 'skoolfooie 950': 'education', 'kerk 200': 'gifts', 'discovery 3500': 'health',
+    'cofee 45': 'dining', 'grocries 450': 'groceries', 'petrol 600': 'gas', 'peter 600': null, 'brad 20': null, 'heath 500': null, 'petro 600': null,
+  }).map(([message, category]) => [message, { category }]),
+  ['cofee 45', { merchant: 'Cofee' }],
 ];
+
+test('what is still to be paid is a single reminder, and what was paid is an expense', () => {
+  // TODAY is Saturday 26 December 2026.
+  const once = date => ({ frequency: 'monthly', date, day: Number(date.slice(8)), remaining: 1, isPlan: true });
+  const plans = {
+    'pay the plumber 850 on friday': ['Plumber', '2027-01-01'], 'must pay the plumber 850 by friday': ['Plumber', '2027-01-01'], 'plumber 850 this friday': ['Plumber', '2027-01-01'],
+    'need to pay aunty 500 by friday': ['Aunty', '2027-01-01'], 'have to pay the garden guy 300 on monday': ['Garden Guy', '2026-12-28'],
+    'pay aunty 500 on the 30th': ['Aunty', '2026-12-30'], 'electricity bill 1200 on the 30th': ['Electricity Bill', '2026-12-30'],
+    'pay school trip 250 before friday': ['School Trip', '2026-12-31'], 'must pay aunty 500 by month end': ['Aunty', '2026-12-31'],
+    'going to buy a gift for 300 tomorrow': ['Gift', '2026-12-27'],
+  };
+  for (const [text, [merchant, date]] of Object.entries(plans)) {
+    assert.deepEqual(parse(text).map(e => [e.type, e.merchant, e.recurring]), [['expense', merchant, once(date)]], text);
+  }
+  const paid = {
+    'paid the plumber 850 on friday': '2026-12-25', 'lunch 85 friday': '2026-12-25', 'lunch 85 on the 20th': '2026-12-20', 'pay the plumber 850': TODAY,
+    'electricity bill 1200 on the 20th': '2026-12-20', 'lunch 85 this past sunday': '2026-12-20',
+  };
+  for (const [text, date] of Object.entries(paid)) assert.deepEqual(parse(text).map(e => [e.date, e.recurring]), [[date, undefined]], text);
+  assert.equal(parse('must pay aunty 500'), null, 'without a day there is nothing to remind of, and nothing was paid');
+});
+
+test('a week ago is a day, and twice a week is a week of it', () => {
+  assert.deepEqual(parse('lunch 85 a week ago').map(e => [e.merchant, e.date, e.recurring]), [['Lunch', '2026-12-19', undefined]]);
+  assert.deepEqual(parse('petrol 600 a month ago').map(e => [e.merchant, e.date, e.recurring]), [['Petrol', '2026-11-26', undefined]]);
+  assert.deepEqual(parse('domestic worker 350 every tuesday and friday').map(e => [e.merchant, e.note, e.amount, e.recurring]), [
+    ['Domestic Worker', 'Tuesday', 350, { frequency: 'weekly', weekday: 'tuesday' }], ['Domestic Worker', 'Friday', 350, { frequency: 'weekly', weekday: 'friday' }],
+  ]);
+  assert.deepEqual(parse('domestic 350 twice a week').map(e => [e.merchant, e.note, e.amount, e.recurring]), [['Domestic', 'twice a week', 700, { frequency: 'weekly' }]]);
+  assert.deepEqual(parse('huur 8500 elke maand op die 1ste').map(e => [e.merchant, e.amount, e.recurring]), [['Huur', 8500, { frequency: 'monthly', day: 1 }]]);
+});
+
+test('bought on terms, in whatever order it is said', () => {
+  const plan = (remaining, total) => ({ frequency: 'monthly', interval: 1, remaining, total });
+  assert.deepEqual(parse('laybye school shoes 600 3 months').map(e => [e.merchant, e.amount, e.recurring]), [['School Shoes', 200, plan(3, 600)]]);
+  assert.deepEqual(parse('couch 9000 on account, 24 months').map(e => [e.merchant, e.amount, e.recurring]), [['Couch', 375, plan(24, 9000)]]);
+  // The deposit is paid now, and is a part of the price.
+  assert.deepEqual(parse('laybuy bicycle 1800 in 6 months, deposit 300').map(e => [e.merchant, e.amount, e.recurring]), [['Bicycle', 250, plan(6, 1500)], ['Bicycle deposit', 300, undefined]]);
+});
+
+test('a rate of interest is no expense', () => {
+  assert.equal(parse('home loan interest 11.5'), null);
+  assert.deepEqual(parse('interest 12.45 charged by bank').map(e => e.amount), [12.45]);
+});
 
 // Everyday messages must never need AI.
 const CERTAIN = ['coffee 45', 'R250 petrol at Engen yesterday card', 'taxi 18', 'rent 8500', 'pnp 455.90', 'lunch at nandos 120', 'salary 25000', 'netflix 199 monthly'];

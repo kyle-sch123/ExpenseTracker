@@ -95,6 +95,24 @@ test('dates in a sentence', () => {
   assert.deepEqual(['2026-12-23', '2026-12-24', '2026-12-27'].map(today => extractDate('this weekend', today).date), ['2026-12-19', null, '2026-12-27']);
 });
 
+test('days in the words people use for them', () => {
+  // TODAY is Saturday 26 December 2026.
+  const cases = {
+    'lunch 85 yest': ['2026-12-25', 'lunch 85'], 'yesterdays lunch 85': ['2026-12-25', 'lunch 85'], 'last nights dinner 340': ['2026-12-25', 'dinner 340'],
+    'lunch 85 5-11': ['2026-11-05', 'lunch 85'], 'lunch 85 5.11.2026': ['2026-11-05', 'lunch 85'], 'shift 9-5 300': [null, 'shift 9-5 300'],
+    'lunch 85 last month': ['2026-11-26', 'lunch 85'], 'petrol 600 a month ago': ['2026-11-26', 'petrol 600'], 'lunch 85 a week ago': ['2026-12-19', 'lunch 85'],
+    'last week tuesday petrol 600': ['2026-12-15', 'petrol 600'], 'petrol 600 tuesday last week': ['2026-12-15', 'petrol 600'],
+    'lunch 85 sat': ['2026-12-26', 'lunch 85'], 'lunch 85 saturday': ['2026-12-26', 'lunch 85'], 'lunch 85 last saturday': ['2026-12-19', 'lunch 85'],
+    'lunch 85 this past sunday': ['2026-12-20', 'lunch 85'], 'gifts 900 on christmas': ['2026-12-25', 'gifts 900'], 'lunch 85 boxing day': ['2026-12-26', 'lunch 85'],
+    'christmas gifts 900': [null, 'christmas gifts 900'],
+  };
+  for (const [text, [date, rest]] of Object.entries(cases)) assert.deepEqual(extractDate(text, TODAY), { date, rest }, text);
+  assert.equal(extractDate('gifts 900 on christmas', '2027-01-02').date, '2026-12-25');
+  assert.equal(extractDate('gifts 900 on christmas', '2026-11-12').date, null, 'last christmas is too long ago to be meant');
+  assert.equal(extractDate('gifts 900 on christmas', '2026-11-12', { future: true }).date, '2026-12-25');
+  assert.equal(extractDate('lunch 85 wed', '2026-11-18').date, '2026-11-18', 'on a wednesday "wed" is today');
+});
+
 test('periods in a sentence', () => {
   const cases = {
     'this month': ['2026-12-01', '2027-01-01'], 'last month': ['2026-11-01', '2026-12-01'],

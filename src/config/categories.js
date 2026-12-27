@@ -1,7 +1,7 @@
 // Built-in categories. `key` is what is stored in the database, so existing keys
 // must not change. Users can add their own on top (see services/categories.js).
 
-import { normalizeMerchant } from './merchants.js';
+import { findMerchant, normalizeMerchant } from './merchants.js';
 
 // `words` are what people type for something in it, in the ways it is said here.
 // The longest one that fits wins: "dry cleaning" is not "cleaning".
@@ -13,13 +13,13 @@ export const EXPENSE_CATEGORIES = [
     nappies, kos, brood, melk, vleis, braaivleis, boerewors, isinkwa, ukudla, chicken, mince, rice, sugar, maize meal, mielie meal, cooking oil, cheese, butter, margarine,
     yoghurt, yogurt, pasta, spaghetti, noodles, potatoes, tomatoes, onions, bananas, cereal, oats, flour, samp, beans, pilchards, bacon, polony, juice, peanut butter, jam,
     spices, baby food, baby formula, formula, coffee beans, ground coffee, instant coffee, tea bags, diapers, toilet paper, washing powder, dishwashing liquid, dish soap,
-    dishwasher tablets, cleaning products, detergent, bleach, refuse bags, charcoal, firewood, braai wood, ice, veg, groente, kaas, eiers, hoender, imifino`) },
+    dishwasher tablets, cleaning products, detergent, bleach, refuse bags, charcoal, firewood, braai wood, ice, veg, groente, kaas, eiers, hoender, imifino, mealie meal, maas, amasi, tripe, mogodu`) },
   { key: 'dining',        label: 'Eating out',     emoji: '🍽️', color: '#fb923c', words: list(`
     dining, eating out, restaurant, restaurants, takeaway, takeaways, take away, take aways, take out, takeout, lunch, dinner, supper, breakfast, brunch, coffee, cappuccino,
     latte, tea, pizza, burger, sushi, snack, snacks, drinks, beer, beers, wine, pub, bar, cafe, food, meal, ice cream, bottle store, liquor, gatsby, bunny chow, koffie,
     muffin, pie, kota, magwinya, amagwinya, vetkoek, pap, shisanyama, skhaftin, dop, drank, sweets, chips, cooldrink, chocolate, fish and chips, sandwich, toastie, smoothie,
     milkshake, hot chocolate, cider, gin, whisky, whiskey, brandy, vodka, rum, bier, wyn, cool drink, energy drink, wings, ribs, hot dog, boerie roll, doughnuts, donuts,
-    cake, pastries, dessert, buffet, cocktails, happy hour, middagete, aandete, ontbyt`) },
+    cake, pastries, dessert, buffet, cocktails, happy hour, middagete, aandete, ontbyt, lager, six pack, tuck shop, padkos, shisa nyama`) },
   { key: 'gas',           label: 'Fuel',           emoji: '⛽', color: '#38bdf8', words: list(`
     fuel, petrol, diesel, garage, filling station, gas, tank, unleaded`) },
   { key: 'transport',     label: 'Transport',      emoji: '🚕', color: '#22d3ee', words: list(`
@@ -42,20 +42,20 @@ export const EXPENSE_CATEGORIES = [
     cutlery, cookware, decor`) },
   { key: 'utilities',     label: 'Utilities',      emoji: '💡', color: '#94a3b8', words: list(`
     electricity, prepaid electricity, electricity token, power, units, water, rates, rates and taxes, municipality, municipal, refuse, sewage, gas bottle, lpg, krag, umbane,
-    ugesi, prepaid power, gas cylinder, borehole, bin collection, waste removal, water en ligte`) },
+    ugesi, prepaid power, gas cylinder, borehole, bin collection, waste removal, water en ligte, gas refill, paraffin, candles`) },
   { key: 'airtime',       label: 'Airtime & data', emoji: '📱', color: '#2dd4bf', words: list(`
     data, data bundle, cellphone, cell phone, internet, fibre, fiber, wifi, wi-fi, phone bill, cellphone contract, lugtyd, sim card, router, cell contract, phone contract`) },
   { key: 'pharmacy',      label: 'Pharmacy',       emoji: '💊', color: '#f472b6', words: list(`
     chemist, medicine, meds, medication, tablets, pills, prescription, script, vitamins, toiletries, muti, painkillers, plasters, pads, sanitary pads, condoms,
-    contraceptive, wipes, baby wipes, sunscreen, cough mixture, shampoo, soap, toothpaste, toothbrush, tooth brush, deodorant, razor, lotion, medisyne`) },
+    contraceptive, wipes, baby wipes, sunscreen, cough mixture, shampoo, soap, toothpaste, toothbrush, tooth brush, deodorant, razor, lotion, medisyne, panado, apteek`) },
   { key: 'health',        label: 'Health',         emoji: '🩺', color: '#fb7185', words: list(`
     doctor, dr, gp, dentist, hospital, clinic, medical, medical aid, optometrist, glasses, physio, physiotherapist, therapy, therapist, psychologist, specialist, blood test,
     x-ray, gym, dokter, sangoma, contact lenses, vaccination, vaccine, covid test, ambulance, pilates, yoga, gym membership, braces, orthodontist, dermatologist, gynae,
-    paediatrician, chiropractor, checkup, sonar, surgery, co payment, copayment, spectacles, tandarts`) },
+    paediatrician, chiropractor, checkup, sonar, surgery, co payment, copayment, spectacles, tandarts, discovery`) },
   { key: 'education',     label: 'Education',      emoji: '🎓', color: '#60a5fa', words: list(`
     school, school fees, creche, daycare, aftercare, tuition, university, varsity, college, course, textbook, textbooks, stationery, school uniform, extra lessons, skool,
     uniform, lessons, swimming lessons, music lessons, tutor, tutoring, exam fees, preschool, pre school, nursery school, nanny, babysitter, au pair, childcare, child care,
-    day care, day mother`) },
+    day care, day mother, skoolfooie, skoolgeld`) },
   { key: 'entertainment', label: 'Entertainment',  emoji: '🎬', color: '#facc15', words: list(`
     movie, movies, cinema, concert, show, game, games, event, theatre, festival, lotto, betting, bet, hobby, fun, zoo, museum, ticket, movie ticket, concert ticket, padel,
     golf, tennis, bowling, soccer, rugby, cricket, squash, netball, party, playstation, xbox, theme park, aquarium, karaoke, night out, gambling, casino, hiking, fishing,
@@ -75,15 +75,15 @@ export const EXPENSE_CATEGORIES = [
     pet, pet food, dog food, cat food, vet, dog, cat, kennel, kennels, grooming parlour, puppy, kitten, dog groomer, dog walker, pet insurance, hondekos, katkos, bird seed`) },
   { key: 'gifts',         label: 'Gifts & giving', emoji: '🎁', color: '#fda4af', words: list(`
     gift, present, birthday, donation, donations, charity, tithe, offering, church, black tax, flowers, lobola, wedding, wedding gift, baby shower, funeral, gift card,
-    hamper, secret santa, pocket money, sponsorship, fundraiser, geskenk, kersgeskenke`) },
+    hamper, secret santa, pocket money, sponsorship, fundraiser, geskenk, kersgeskenke, kerk`) },
   { key: 'savings',       label: 'Savings',        emoji: '🐖', color: '#86efac', words: list(`
     stokvel, saving, investment, invest, unit trust, tfsa, retirement, annuity, ra contribution, notice deposit, emergency fund, etf, shares, crypto, bitcoin,
-    retirement annuity, fixed deposit, spaargeld`) },
+    retirement annuity, fixed deposit, spaargeld, umgalelo`) },
   { key: 'fees',          label: 'Fees & debt',    emoji: '🏦', color: '#cbd5e1', words: list(`
     fee, fees, card fee, account fee, admin fee, late fee, bank charges, bank fees, bank charge, bank fee, atm fee, atm fees, withdrawal fee, withdrawal fees, interest, loan, loan repayment, credit card payment, fine,
     speeding fine, penalty, tax, sars, accountant, lawyer, debt, personal loan, student loan, payday loan, store card, store account, overdraft, debt review, court order,
     traffic fine, parking fine, parking ticket, speeding ticket, traffic ticket, late fee, admin fee, service fee, legal fees, attorney, id card, id document, smart id, birth certificate, police clearance,
-    courier, postage, stamps, printing, photocopies`) },
+    courier, postage, stamps, printing, photocopies, mashonisa`) },
   { key: 'other',         label: 'Other',          emoji: '📦', color: '#9ca3af', words: list(`
     misc, miscellaneous, general, uncategorised, uncategorized`) },
 ];
@@ -162,5 +162,28 @@ export function matchCategory(text, custom = [], { exact = false, income = false
   // Their own category wins ("kids party"), unless a longer name has that word in it ("cat food" is not "food").
   const mine = inside.find(c => own.includes(c));
   const best = mine && !` ${inside[0].w} `.includes(` ${mine.w} `) ? mine : inside[0];
-  return best?.key || null;
+  return best?.key || misspelt(haystack);
+}
+
+const LONG_WORDS = EXPENSE_WORDS.filter(c => /^[a-z]{6,}$/.test(c.w));
+/**
+ * "cofee" has lost one of the two f's of "coffee", "grocries" a vowel, and "grocereis" has two letters the wrong way round.
+ * Another lost letter makes a name as often as a slip: Heath is not health, and Petro is not petrol.
+ */
+const isSlipOf = (typed, word) => {
+  let i = 0;
+  while (i < typed.length && typed[i] === word[i]) i++;
+  if (typed.length === word.length - 1) return typed.slice(i) === word.slice(i + 1) && (/[aeiou]/.test(word[i]) || word[i] === word[i - 1]);
+  return typed.length === word.length && typed[i] === word[i + 1] && typed[i + 1] === word[i] && typed.slice(i + 2) === word.slice(i + 2);
+};
+
+/**
+ * The category of a word with one typing slip, when all that it could be is in one category.
+ * Only the category: the name stays as it was typed, and a shop is never a slip.
+ */
+function misspelt(haystack) {
+  if (findMerchant(haystack)) return null;
+  const keys = new Set(haystack.split(' ').filter(typed => /^[a-z]{5,}$/.test(typed))
+    .flatMap(typed => LONG_WORDS.filter(c => isSlipOf(typed, c.w) || isSlipOf(typed, singular(c.w))).map(c => c.key)));
+  return keys.size === 1 ? [...keys][0] : null;
 }
