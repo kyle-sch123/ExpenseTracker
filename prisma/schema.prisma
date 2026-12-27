@@ -11,7 +11,7 @@ datasource db {
 model User {
   id             String   @id @default(cuid())
   phone          String   @unique // or the WhatsApp user id, when the number is hidden
-  waUserId       String?  @unique // WhatsApp's own id; stays the same when a number is hidden
+  waUserId       String?  @unique // WhatsApp's own id: stays when the number is hidden, and changes with the number
   name           String?
   role           String   @default("user") // "user" | "admin"
   status         String   @default("pending") // "pending" | "active" | "blocked"
@@ -70,8 +70,14 @@ model Session {
 
 // Webhook idempotency — stores Meta message IDs already handled (dedup)
 model ProcessedMessage {
-  id        String   @id // Meta's message.id
-  createdAt DateTime @default(now())
+  id        String    @id // Meta's message.id
+  createdAt DateTime  @default(now())
+  content   Json? // the message and who sent it, erased as soon as it is answered
+  seenAt    DateTime? // the last sign that a server works on it, null when it is answered
+  changedAt DateTime? // when it first changed something: from then on it is not done over
+  tries     Int       @default(0) // how often another server picked it up
+
+  @@index([seenAt])
 }
 
 // Counters: receipts per user per day, AI calls per day (phone = "ai:<model>"),
@@ -426,4 +432,5 @@ model FxRate {
 model JobRun {
   id        String   @id // e.g. "weekly:2026-12-21"
   createdAt DateTime @default(now())
+  isDone    Boolean  @default(false)
 }

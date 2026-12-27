@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { matchCategory } from '../src/config/categories.js';
 import {
-  parseQuickAdd, extractAmount, extractFrequency, looksLikeQuestion, looksPrivate, firstDueDate, readBillDay, takePrivate, takeSource,
+  parseQuickAdd, extractAmount, extractFrequency, looksLikeQuestion, firstDueDate, readBillDay, takePrivate, takeSource,
 } from '../src/bot/quickAdd.js';
+import { looksPrivate } from '../src/bot/secrets.js';
 
 const TODAY = '2026-12-26'; // a Saturday
 const parse = (text, custom) => parseQuickAdd(text, { today: TODAY, custom });

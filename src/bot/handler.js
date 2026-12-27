@@ -13,6 +13,7 @@ import { wordsToDigits } from '../utils/numberWords.js';
 import { answering, hasChanged } from '../utils/turns.js';
 import { formatMoney } from '../utils/money.js';
 import { cut, listOf } from '../utils/text.js';
+import { setSession } from '../services/conversationState.js';
 import { interpretText, interpretVoice } from '../services/gemini.js';
 import { previewCsv } from '../services/importer.js';
 import { answerQuestion, parseQuestion, queryFromAi } from '../services/questions.js';
@@ -35,21 +36,23 @@ import { changeByName } from './named.js';
 import { answerQuestionAtHome, askAboutPerson, askSum, askWhoGotIt } from './people.js';
 import { sumsIn } from './plainNumbers.js';
 import { inPlainWords } from './plainWords.js';
+import { hasAccountNumber, hasBalance, hasSecret, looksPrivate } from './secrets.js';
 import { severalThings } from './several.js';
-import { amountsIn, findAmount, isSentence, looksLikeQuestion, looksPrivate, parseQuickAdd, paymentMethod, saysDivision, takePrivate } from './quickAdd.js';
+import { amountsIn, findAmount, isSentence, looksLikeQuestion, parseQuickAdd, paymentMethod, saysDivision, takePrivate } from './quickAdd.js';
 import { isPhrase, isWhatTheySaid, needsYes } from './theirWords.js';
 
 // Longer than any amount, so without one there is nothing to save.
 const ONLY_A_NUMBER = '🔢 I see a phone or account number there, but no amount. With one I can save it, like *airtime 50 for 082 555 0100*.';
 const HAS_A_SECRET = '🔒 That looks like a PIN or a code, so I left it alone and did not keep it. Was it something you paid for? Then send it without the code.';
+const ABOUT_A_BALANCE = "🏦 I didn't get that. To tell me what is on your account, send for example *balance 5000*. For something you paid, send *checkers 120*.";
 const HINT = "🤔 I didn't get that. Tell me what you spent (*coffee 45*), send a slip, or ask *how much on groceries this month?*\n\nSend *help* to see everything.";
 const IS_THANKS = /^(?:ok(?:ay)?|k|sure|👍)\b|^👍/iu; // also said when nothing was asked
 const TOO_LONG = "📜 That's more than I can read in one go. Please send it in shorter parts.";
 const MAX_TEXT = 4000;
 const NUMBER_WORDS = /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|honderd|duisend|vyftig|twintig|tien)\b/i;
 
-/** Answer one message from an active user. Never throws. */
-export const handleMessage = (user, message) => answering(async () => {
+/** Answer one message from an active user. Throws only when nothing was done with it yet. */
+export const handleMessage = (user, message, options) => answering(async () => {
   const ctx = await createContext(user, message);
   try {
     await respond(ctx, message);
@@ -59,7 +62,7 @@ export const handleMessage = (user, message) => answering(async () => {
     await answer.catch(e => console.error('[Bot] Could not send the error reply:', e.message));
   }
   await ctx.finish().catch(err => console.error('[Bot] Could not finish an answer:', err.message)); // it was answered, so not once more
-});
+}, options);
 
 function explain(err) {
   if (err instanceof UserError) return `⚠️ ${err.message}`;
@@ -108,6 +111,15 @@ async function respond(ctx, message) {
   }
 }
 
+/** None of its words are kept, whatever we were waiting for. A question that is open stays open. */
+async function leaveSecret(ctx) {
+  const open = await ctx.takeOpen();
+  ctx.said = 'the message with a code';
+  if (!open || open.step === 'done') { await ctx.refuse(HAS_A_SECRET); return; }
+  await setSession(ctx.user.phone, open.step, open.data);
+  await ctx.reply(HAS_A_SECRET);
+}
+
 /**
  * @param {Object} [heard] - what Gemini made of a voice note; its transcript is the text
  */
@@ -115,6 +127,7 @@ async function handleText(ctx, input, heard) {
   const typed = String(input || '').replace(/[^\S\n]+/g, ' ').replace(/ ?\n\s*/g, '\n').trim();
   if (!typed) return;
   if (typed.length > MAX_TEXT && !heard) { await ctx.reply(TOO_LONG); return; }
+  if (hasSecret(typed)) { await leaveSecret(ctx); return; }
   const instead = !heard && await tryBankMessage(ctx, typed);
   if (instead === true) return;
   const inDigits = wordsToDigits(typed);
@@ -132,8 +145,8 @@ const isStillOpen = ({ isMinus, isSomeDay }, _, { length }) => (isMinus && lengt
 async function saveNamed(ctx, entries, source) {
   const unnamed = entries.filter(e => !e.merchant && (e.type !== 'income' || e.recurring));
   const named = entries.filter(e => !unnamed.includes(e));
-  const sums = listOf(unnamed.map(e => `*${formatMoney(Math.abs(e.amount), e.currency || ctx.user.currency)}*`));
-  const leftOut = unnamed.length > 0 && `🤔 I didn't get what the ${sums} ${unnamed.length > 1 ? 'were' : 'was'} for. Please send ${unnamed.length > 1 ? 'them' : 'that'} again with a name, like *plumber ${Math.abs(unnamed[0].amount)}*.`;
+  const sums = unnamed.length > 6 ? `${unnamed.length} of the amounts` : `the ${listOf(unnamed.map(e => `*${formatMoney(Math.abs(e.amount), e.currency || ctx.user.currency)}*`))}`;
+  const leftOut = unnamed.length > 0 && `🤔 I didn't get what ${sums} ${unnamed.length > 1 ? 'were' : 'was'} for. Please send ${unnamed.length > 1 ? 'them' : 'that'} again with a name, like *plumber ${Math.abs(unnamed[0].amount)}*.`;
   if (!named.length) return ctx.refuse(leftOut);
   return saveEntries(ctx, named, { source, note: [named.map(isStillOpen).find(Boolean), leftOut].filter(Boolean).join('\n\n') || null });
 }
@@ -229,7 +242,9 @@ async function readText(ctx, input, { heard, mayAsk = !heard } = {}) {
   }
   if (entries?.some(e => e.merchant) && !hasNumber && !looksPrivate(text)) { await askWhoGotIt(ctx, text) || await askIfSpent(ctx, text, entries); return; }
   if (hasNumber) { await ctx.reply(ONLY_A_NUMBER); return; }
-  if (looksPrivate(text)) { ctx.said = 'the message with a code'; await ctx.refuse(HAS_A_SECRET); return; } // none of its words are kept
+  if (hasBalance(text)) { await ctx.refuse(ABOUT_A_BALANCE); return; }
+  if (hasAccountNumber(text) && !hasSecret(text)) { await ctx.reply(ONLY_A_NUMBER); return; }
+  if (looksPrivate(text)) { await leaveSecret(ctx); return; }
   await (findAmount(text) ? ctx.refuse(HINT) : ctx.reply(HINT));
 }
 

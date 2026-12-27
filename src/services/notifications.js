@@ -18,12 +18,16 @@ export function windowIsOpen(user, now = new Date()) {
   return Boolean(user.lastInboundAt) && now - user.lastInboundAt < WINDOW_MS;
 }
 
-/** Queue a notice. The key makes it go out once, however often it is queued. */
-export async function queueNotice(user, { kind, dedupeKey, body, buttons, expiresAt }) {
-  const { count } = await prisma.notice.createMany({
+/**
+ * Queue a notice. The key makes it go out once, however often it is queued.
+ * @param {Promise[]} [marks] - what to store in the same step, so that there is either all of it or nothing
+ */
+export async function queueNotice(user, { kind, dedupeKey, body, buttons, expiresAt }, marks = []) {
+  const notice = prisma.notice.createMany({
     data: [{ userId: user.id, kind, dedupeKey, body, ...(buttons && { buttons }), expiresAt }],
     skipDuplicates: true,
   });
+  const { count } = marks.length ? (await prisma.$transaction([notice, ...marks]))[0] : await notice;
   return count === 1;
 }
 

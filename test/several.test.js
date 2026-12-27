@@ -270,6 +270,19 @@ test('a tip is the number that it is said with, or a part of the price', async (
   }
 });
 
+test('a very long message is read in a moment, so that nobody else has to wait for it', async () => {
+  for (const [piece, answer] of [
+    ['a 5\nput\n', /I didn't get what 500 of the amounts were for/], ['coffee 45, all nice, ', /didn't get that/], ['a 5, put, ', /didn't get that/], ['dinner 640 split with sam\n', /\d+ things at once, and I take up to 20/],
+    ['lent sam 200, coffee 45, ', /\d+ things at once/], ['coffee 45\n', /at once, and I take up to 100/],
+  ]) {
+    const start = performance.now();
+    const [{ text }] = await app.say(user, piece.repeat(4000 / piece.length).trim());
+    assert.match(text, answer, piece);
+    assert.ok(performance.now() - start < 8000, `${piece}: ${Math.round(performance.now() - start)} ms`); // it took minutes
+  }
+  assert.deepEqual(await app.prisma.receipt.findMany(), []);
+});
+
 // ── Amounts in words ─────────────────────────────────────────────────────────
 
 test('an amount in words is read as digits, and a name with a number in it stays', async () => {

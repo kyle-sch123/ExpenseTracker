@@ -207,6 +207,62 @@ test('a slip that cannot be read is kept, and the answer fills it in', async () 
   assert.ok(entry.imageUrl);
 });
 
+test('the photo of a slip that could not be saved does not stay behind', async () => {
+  await app.prisma.$executeRawUnsafe(`ALTER TABLE "Receipt" ADD CONSTRAINT not_now CHECK (merchant <> 'Spar')`);
+  app.state.mayCrash = true;
+  const [answer] = await app.photo(user, slip({ date: day(0), merchant: 'Spar' }));
+  await app.prisma.$executeRawUnsafe('ALTER TABLE "Receipt" DROP CONSTRAINT not_now');
+  assert.match(answer.text, /went wrong/i);
+  assert.equal(app.state.files.size, 0);
+  await app.photo(user, slip({ date: day(0), merchant: 'Spar' }));
+  assert.equal(app.state.files.size, 1);
+  assert.equal((await only()).merchant, 'Spar');
+});
+
+test('what is clearly about something else is no answer about the slip, and the amount after it still is', async () => {
+  const blurred = slip({ date: day(0), readable: false, total: null, merchant: null, items: [], vat: null });
+  for (const [said, answer] of [
+    ['got paid 24000', /\*Salary\*: \*R 24,000\.00\*/], ['received 500 from Sam', /\*Sam\*: \*R 500\.00\*/], ['moved 500 to savings', /Moving money is not spending it/], ['lent Sam 200', /Sam owes you \*R 200\.00\*/],
+    ['rent 8500 monthly', /\*Rent\*: R 8,500\.00 monthly/], ['uber 85 and milk 22', /2 saved/], ['balance bank 9999', /R 9,999\.00/],
+  ]) {
+    user = await app.user();
+    await app.photo(user, blurred);
+    const [first] = await app.say(user, said);
+    assert.match(first.text, answer, said);
+    if (!said.startsWith('balance')) assert.match(first.text, /Your slip still needs its total/, said);
+    const slipOf = () => app.prisma.receipt.findFirst({ where: { userId: user.id, imageUrl: { not: null } } });
+    assert.equal((await slipOf()).total, 0, said);
+    await app.say(user, '120');
+    assert.equal((await slipOf()).total, 120, said);
+  }
+});
+
+test('a lookup leaves the question about the slip open, and a correction is about what came last', async () => {
+  const blurred = slip({ date: day(0), readable: false, total: null, merchant: null, items: [], vat: null });
+  await app.photo(user, blurred);
+  await app.say(user, 'recent');
+  assert.match((await app.say(user, '120 at Spar'))[0].text, /Spar.*R 120\.00/);
+  user = await app.user();
+  await app.photo(user, blurred);
+  await app.say(user, 'got paid 24000');
+  await app.say(user, 'it was 25000');
+  assert.deepEqual((await app.prisma.receipt.findMany({ where: { userId: user.id }, orderBy: { total: 'asc' } })).map(e => e.total), [0, 25000]);
+});
+
+test('what they sent before the question about a slip came is not the answer to it', async () => {
+  const blurred = slip({ date: day(0), readable: false, total: null, merchant: null, items: [], vat: null });
+  const early = body => app.receive(user, { type: 'text', text: { body }, timestamp: String(Math.floor(Date.now() / 1000) - 3) });
+  await app.photo(user, blurred);
+  assert.match((await early('taxi 150'))[0].text, /Your slip still needs its total[\s\S]*\*Taxi\*: \*R 150\.00\*/);
+  assert.deepEqual((await entries()).map(e => [e.merchant, e.total]).sort(), [['Taxi', 150], ['Unknown merchant', 0]]);
+  await app.say(user, '80');
+  assert.deepEqual((await entries()).map(e => e.total).sort((a, b) => a - b), [80, 150]);
+  // Only an amount can be about nothing else.
+  user = await app.user();
+  await app.photo(user, blurred);
+  assert.match((await early('90'))[0].text, /Updated[\s\S]*R 90\.00/);
+});
+
 test('with Gemini down the slip is saved for later', async () => {
   const quota = { status: 429, error: 'quota' };
   const [ask] = await app.photo(user, [quota, quota]);

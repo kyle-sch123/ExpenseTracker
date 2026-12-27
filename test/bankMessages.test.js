@@ -103,6 +103,26 @@ test('what the bank does not say is asked, and what did not go through is not sa
   assert.equal(app.state.aiRequests.length, 0);
 });
 
+test('what an app or a shop confirms is read too, without its balance and its warnings', async () => {
+  await talk(
+    ['You spent R45.00 at SPAR CAPE TOWN. Available: R1 234.56', '✅ *Spar*: *R 45.00*'], ['Your Vodacom airtime purchase of R50 was successful. Balance R52.10', '*Vodacom*: *R 50.00*', 'Airtime'],
+    ['Your payment of R500 to Discovery was successful. Never share your OTP or PIN with anyone.', '*Discovery*: *R 500.00*'], ['Your order of R640 from Checkers Sixty60 is on its way', '*Checkers Sixty60*: *R 640.00*'],
+    ['You bought 1GB data for R85.00. It expires on 5 Jan.', '*1GB data*: *R 85.00*', 'Airtime & data · Today'], ['You have received R250.00 from T MOKOENA. Balance R1 250.00', '💰 *T Mokoena*: *R 250.00*'],
+  );
+  assert.deepEqual(await get('/accounts').then(({ accounts }) => accounts), [], 'nobody asked to keep a balance');
+  assert.equal(app.state.aiRequests.length, 0);
+});
+
+test('a payment that is due becomes a reminder, and what is still owed no expense', async () => {
+  const [year, month] = [new Date().getUTCFullYear() + 1, 'Mar'];
+  await talk(
+    [`African Bank loan 12345678: instalment R1500 due 5 ${month} ${year}. Outstanding balance R24 000.`, '🔔 *African Bank*: R 1,500.00 once'], [`Your ABSA credit card payment of R500 is due on 5 ${month} ${year}`, '*ABSA Credit Card*: R 500.00 once'],
+    [`MTN: Your bill of R599 is due on 1 ${month} ${year}. Pay via the app.`, '*MTN*: R 599.00 once'], [`Outsurance: Your premium of R899.00 is due on 2 ${month} ${year}. Balance R0.00`, '*OUTsurance*: R 899.00 once'],
+  );
+  assert.deepEqual(await entries(), []);
+  assert.equal((await get('/bills')).bills.length, 4);
+});
+
 test('several messages at once, with one that only moved money and one that is not clear', async () => {
   const cash = `FNB:-) R500.00 withdrawn from cheq a/c..123456 using card..1234 @ Engen Rivonia. Avail R4415. ${bankDay(1)} 14:02`;
   await talk([[bought(120, 'Checkers Hyper'), bought(85, 'Kauai'), cash].join('\n'), '2 saved: R 205.00', '*Checkers*: R 120.00', '*Kauai*: R 85.00', 'I left out one that only moved money'], ['undo', 'Removed']);

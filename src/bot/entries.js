@@ -271,14 +271,14 @@ export async function replyWithSlip(ctx, result, extraIds = []) {
     ]);
   }
   if (result.kind === 'unread') return askAboutSlip(ctx, result, extraIds);
-  const { duplicate, bill, alerts, ask, isFromCaption } = result;
+  const { duplicate, bill, alerts, ask, isFromCaption, leftOut } = result;
   const done = ask ? await followCaption(ctx, result.entry, ask).catch(err => {
     if (err instanceof UserError) return { note: err.message };
     throw err;
   }) : {};
   const entry = done.entry || result.entry;
   const card = done.card || entryCard(entry, { user, today, custom });
-  const notes = [isFromCaption && "📸 I can't read slips right now, so this is what you wrote with it. The photo is saved.", done.note, billNote(bill, today), ...alerts];
+  const notes = [isFromCaption && "📸 I can't read slips right now, so this is what you wrote with it. The photo is saved.", LEFT_OUT[leftOut], done.note, billNote(bill, today), ...alerts];
   let buttons = entryButtons(entry);
   let warning;
   if (duplicate) {
@@ -310,20 +310,27 @@ const duplicateButtons = id => [
   { id: `edit:${id}`, title: '✏️ Edit' },
 ];
 
+const LEFT_OUT = {
+  code: '🔒 There was a PIN or a code in what you wrote with it, so I left all of that out.',
+  balance: '🔒 I left your balance out of the note.',
+};
+
 /** The file is safe, but the amount has to come from the sender. */
-async function askAboutSlip(ctx, { entry, reason }, extraIds) {
-  await setSession(ctx.user.phone, 'slip', { id: entry.id });
+async function askAboutSlip(ctx, { entry, reason, leftOut }, extraIds) {
+  await setSession(ctx.user.phone, 'slip', { id: entry.id, askedAt: Date.now() });
   const known = entry.merchant === 'Unknown merchant' ? '' : ` from *${entry.merchant}*`;
-  const id = await ctx.reply(reason === 'busy'
+  const question = reason === 'busy'
     ? "📸 I saved your slip, but I can't read it right now. How much was it, and where?\n_For example: 120 at Spar_"
-    : `📸 I saved your slip${known}, but I can't make out the total. How much was it?\n_For example: ${known ? '120' : '120 at Spar'}_`,
-  [{ id: `undo:${entry.batchId}`, title: '🗑️ Delete it' }]);
+    : `📸 I saved your slip${known}, but I can't make out the total. How much was it?\n_For example: ${known ? '120' : '120 at Spar'}_`;
+  const id = await ctx.reply(paragraphs(question, LEFT_OUT[leftOut]), [{ id: `undo:${entry.batchId}`, title: '🗑️ Delete it' }]);
   await ctx.remember([id, ctx.messageId, ...extraIds], [entry]);
   return id;
 }
 
 /** "120 at Spar", as the answer to the question above. */
 export async function answerSlip(ctx, { id }, text) {
+  const slip = await prisma.receipt.findFirst({ where: { id, userId: ctx.user.id, total: 0 }, select: { id: true } });
+  if (!slip) return false; // deleted, or changed on the dashboard
   const change = parseCorrection(text, { ...ctx, replying: true });
   if (change?.action === 'patch') { await applyPatch(ctx, id, change.patch); return true; }
   const parsed = parseQuickAdd(text, ctx);

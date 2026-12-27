@@ -6,7 +6,7 @@ import { todayIn } from '../utils/dates.js';
 import { cleanName } from '../utils/text.js';
 import { deliverNotices, queueNotice, windowIsOpen } from '../services/notifications.js';
 import {
-  deleteUser, findByAddress, isAdmin, listUsers, markWelcomed, normalizeAddress, setStatus,
+  deleteUser, findByAddress, formerOwner, handOverNumber, isAdmin, listUsers, markWelcomed, normalizeAddress, sameAfterAll, setStatus,
 } from '../services/userService.js';
 import { sendText, sentThisMonth } from '../services/whatsapp.js';
 import { adminHelpText, showAddress, userListText, welcomeText } from './messages.js';
@@ -107,23 +107,43 @@ async function act(ctx, verb, { address, name }) {
 
 /** Buttons under an access request. */
 export async function handleAdminAction(ctx, id) {
-  const [, verb, address] = id.split(':');
-  if (!isAdmin(ctx.user) || !['approve', 'block'].includes(verb) || !address) return false;
-  await act(ctx, verb, { address });
+  const [, verb, address, number] = id.split(':');
+  if (!isAdmin(ctx.user) || !['approve', 'block', 'same', 'other'].includes(verb) || !address) return false;
+  if (verb === 'same') {
+    const user = await sameAfterAll(address, number);
+    await ctx.reply(user ? `✅ ${user.name || showAddress(user)} can go on as before.` : '🤷 That was answered before. Send *users* to see everyone.');
+    return true;
+  }
+  if (verb === 'other') await handOverNumber(address, number);
+  await act(ctx, verb === 'other' ? 'approve' : verb, { address });
   return true;
 }
 
-/** Tell the admin that someone wants access. */
-export async function announceRequest(person) {
-  const admins = await prisma.user.findMany({ where: { role: 'admin', status: 'active', NOT: { id: person.id } } });
-  for (const admin of admins) {
-    await queueNotice(admin, {
-      kind: 'access',
-      dedupeKey: `access:${person.phone}`,
-      body: `👤 *${cleanName(person.name) || 'Someone'}* (${showAddress(person)}) wants to use the bot.\n\nOr send *approve ${person.phone}*.`,
+function requestText(person, former) {
+  const name = `*${cleanName(person.name) || 'Someone'}*`;
+  if (!former) {
+    return {
+      body: `👤 ${name} (${showAddress(person)}) wants to use the bot.\n\nOr send *approve ${person.phone}*.`,
       buttons: [{ id: `adm:approve:${person.phone}`, title: '✅ Approve' }, { id: `adm:block:${person.phone}`, title: '🚫 Block' }],
-      expiresAt: new Date(Date.now() + 30 * 86_400_000),
-    });
+    };
+  }
+  const known = cleanName(former.name) || showAddress(former);
+  return {
+    body: `👤 ${name} writes from the number of *${known}* (${showAddress(former)}), but with another WhatsApp account. Old numbers are given to new people, so I show them nothing of ${known} yet. Who is it?`,
+    buttons: [
+      { id: `adm:same:${person.phone}:${former.phone}`, title: `It is ${known}` }, { id: `adm:other:${person.phone}:${former.phone}`, title: '👤 Somebody new' },
+      { id: `adm:block:${person.phone}`, title: '🚫 Block' },
+    ],
+  };
+}
+
+/** Tell the admin that someone wants access. */
+export async function announceRequest(person, sender) {
+  const [admins, former] = await Promise.all([
+    prisma.user.findMany({ where: { role: 'admin', status: 'active', NOT: { id: person.id } } }), formerOwner(sender),
+  ]);
+  for (const admin of admins) {
+    await queueNotice(admin, { kind: 'access', dedupeKey: `access:${person.phone}`, ...requestText(person, former), expiresAt: new Date(Date.now() + 30 * 86_400_000) });
     await deliverNotices(admin, { urgent: 'access' }).catch(err => console.error('[Admin] Notice failed:', err.message));
   }
 }

@@ -7,7 +7,7 @@ import { UserError } from '../utils/errors.js';
 import { fileTypeOf } from '../utils/fileType.js';
 import { round2 } from '../utils/money.js';
 import { VAT_RATE } from '../config/tax.js';
-import { readCaption } from '../bot/captions.js';
+import { captionForGemini, cleanCaption, readCaption } from '../bot/captions.js';
 import { ownAccounts } from './accounts.js';
 import { customCategories } from './categories.js';
 import { createEntry } from './expenses.js';
@@ -79,6 +79,18 @@ function readPaid({ total, tip = null, items = [] }, said) {
   return { total: round2(bill + added), tip: added, isSaid };
 }
 
+/** Saves what was read. Its file goes when that fails, unless something was saved with it after all. */
+async function createWithFile(uploading, user, input, options) {
+  const filePath = await uploading;
+  try {
+    return await createEntry(user, { ...input, filePath }, options);
+  } catch (err) {
+    const isInUse = filePath && await prisma.receipt.findFirst({ where: { imageUrl: filePath }, select: { id: true } }).catch(() => true);
+    if (filePath && !isInUse) await deleteFiles([filePath]);
+    throw err;
+  }
+}
+
 /**
  * Read and save a slip. When it cannot be read, the file is kept with an empty
  * amount, so nobody has to photograph it again.
@@ -87,7 +99,7 @@ function readPaid({ total, tip = null, items = [] }, said) {
  *   | { kind: 'unread', entry, reason: 'busy'|'no-total' }
  *   | { kind: 'same-file', entry } | { kind: 'statement', preview }>}
  */
-export async function processSlip(user, { buffer, caption, source = 'photo', today = todayIn(user.timezone) }) {
+export async function processSlip(user, { buffer, caption: typed, source = 'photo', today = todayIn(user.timezone) }) {
   const mimeType = fileTypeOf(buffer);
   if (!mimeType) throw new UserError('That file is not a photo or PDF that I can open.', { status: 415 });
   const fileHash = createHash('sha256').update(buffer).digest('hex');
@@ -103,12 +115,13 @@ export async function processSlip(user, { buffer, caption, source = 'photo', tod
     return null;
   });
   const discard = async () => { const path = await uploading; if (path) await deleteFiles([path]); };
+  const { caption, leftOut } = cleanCaption(typed);
   const said = readCaption(caption, { today, custom, accounts });
   const thing = said.thing && said.thing.charAt(0).toUpperCase() + said.thing.slice(1);
 
   let data;
   try {
-    data = await extractReceipt({ base64, mimeType, today, caption, custom });
+    data = await extractReceipt({ base64, mimeType, today, caption: captionForGemini(caption), custom });
     if (data.document_type === 'bank_statement') {
       const { transactions } = await extractStatement({ base64, mimeType, today, custom });
       await discard();
@@ -119,12 +132,12 @@ export async function processSlip(user, { buffer, caption, source = 'photo', tod
     if (!filePath) { await discard(); throw err; }
     // "Petrol 650" says enough without the slip.
     const paid = readPaid({ total: 0 }, said);
-    const { entry, ...result } = await createEntry(user, {
+    const { entry, ...result } = await createWithFile(uploading, user, {
       amount: paid.total * (said.isRefund ? -1 : 1), tip: paid.tip, currency: said.price?.currency, isUnread: !paid.total, merchant: thing || 'Unknown merchant', reviewReasons: paid.total ? [] : ['unread'],
-      filePath, fileType: mimeType, fileHash, ...(said.ask && !paid.total && { note: caption }), ...said.fields,
+      fileType: mimeType, fileHash, ...(said.ask && !paid.total && { note: caption }), ...said.fields,
       ...(said.fields.category && { categoryIsExplicit: true }),
     }, { source, today, findDuplicates: Boolean(paid.total) });
-    return paid.total ? { kind: 'entry', entry, ...result, ask: said.ask, isFromCaption: true } : { kind: 'unread', entry, reason: 'busy' };
+    return paid.total ? { kind: 'entry', entry, ...result, ask: said.ask, isFromCaption: true, leftOut } : { kind: 'unread', entry, reason: 'busy', leftOut };
   }
 
   const isPayslip = data.document_type === 'payslip';
@@ -135,7 +148,7 @@ export async function processSlip(user, { buffer, caption, source = 'photo', tod
   const vatNumber = String(data.vat_number || '').replace(/\D/g, '');
   const returnBy = data.return_days > 0 && data.return_days <= 365 ? addDays(checked.date, data.return_days) : null;
 
-  const result = await createEntry(user, {
+  const result = await createWithFile(uploading, user, {
     type: isPayslip ? 'income' : 'expense',
     amount: total,
     isUnread: !hasTotal,
@@ -155,13 +168,12 @@ export async function processSlip(user, { buffer, caption, source = 'photo', tod
     warrantyUntil: data.warranty_months > 0 && data.warranty_months <= 240 ? addMonths(checked.date, data.warranty_months) : null,
     returnBy: returnBy && returnBy >= today ? returnBy : null,
     reviewReasons: hasTotal ? [...findProblems(data, total, paid), ...(checked.reason ? [checked.reason] : [])] : ['unread'],
-    filePath: await uploading,
     fileType: mimeType,
     fileHash,
     rawJson: JSON.stringify(data),
     ...said.fields,
     ...(said.fields?.category && { categoryIsExplicit: true }),
   }, { source, today, findDuplicates: hasTotal });
-  if (!hasTotal) return { kind: 'unread', entry: result.entry, reason: 'no-total' };
-  return { kind: 'entry', ...result, ask: said.ask };
+  if (!hasTotal) return { kind: 'unread', entry: result.entry, reason: 'no-total', leftOut };
+  return { kind: 'entry', ...result, ask: said.ask, leftOut };
 }

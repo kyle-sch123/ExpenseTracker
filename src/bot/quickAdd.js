@@ -14,6 +14,7 @@ import { categoryLabel, isIncomeCategory, matchCategory } from '../config/catego
 import { spellOut } from './emoji.js';
 import { itemsOf } from './headings.js';
 import { takeNumbers } from './longNumbers.js';
+import { hasPhone, hasSecret } from './secrets.js';
 import { onStoreAccount } from './owed.js';
 import { isCategoryName, nameOfPlace, readPlace } from './places.js';
 
@@ -128,8 +129,6 @@ const REFUND_CUES = /\b(?:refund(?:ed)?|money back|returned|took\s+(?:\p{L}+\s+)
 const SHOP_PAYS_BACK = /^(.+?)\s+(?:has\s+)?(?:(?:paid|gave|sent)\s(?:.*\s)?back\b|(?:repaid|reimbursed)\b)/i;
 const QUESTION = /^(?:what|whats|what's|how|hows|how's|when|where|which|who|whose|why|(?:can|could|should|shall|will|would|may|must|do|does|did|is|are|was|were|have|has)\s+(?:i|we|you|he|she|they|it|my|our|the|there|this)|does|am i|(?:kan|moet|sal|mag)\s+(?:ek|ons|jy|julle)|show me|show my|show all|list|compare|tell me|give me|hoeveel|wat|wanneer|waar)\b|\?\s*$/i;
 
-const SECRET = /\b(?:pin|otp|password|passcode)\b|\bcode\s+is\b|^(?:the\s+)?code\b/i;
-const PHONE = /(?:^|\D)0\d{2}[ -]?\d{3}[ -]?\d{4}(?!\d)|\+27\s?\d/;
 
 // Clearly not spending, whatever number is in it. Nothing is saved for these.
 const NOT_SPENDING = [
@@ -141,8 +140,8 @@ const NOT_SPENDING = [
   // but "goal posts", "limitless data" and "Save the Rhino" are bought or given to
   /^(?:save(?!\s+the\s+(?:rhinos?|children|planet|ocean|whales?|turtles?|elephants?|bees|animals)\b)|saved|saving|budget|goal(?!\s+(?:posts?|keepers?|nets?|kicks?)\b)|limit(?!\s+less\b))\b/i,
   /\b(?:lent|loaned|borrowed|owes?)\b/i, // loans have their own commands
-  SECRET,
-  PHONE,
+  { test: hasSecret },
+  { test: hasPhone },
   /\b(?:is|are|it's|its) now\b|\bprice of\b|\b(?:went|gone|going|goes) up\b|\b(?:a|per) lit(?:re|er)\b/i, // what things cost
   /^test(?:ing)?\b|\btesting$/i,
   /^(?:spend|spent|spending|expenses|total)\b.*\b(?:from|between|since)\b/i, // a question about a period
@@ -164,6 +163,8 @@ const COSTS_OF = '(?:moving|bank|legal|school|medical|funeral|burial|labour|trav
 const WORKED_OUT = new RegExp(`\\d\\s+(?:less|minus)\\s+r?\\s?\\d[\\d.,]*(?:\\s?%|\\s+${DISCOUNT}\\b)|\\btip\\s+(?:(?:of|was|is)\\s+)?\\d[\\d.,]*\\s?%|\\d\\s?%\\s*tip\\b`, 'gi'); // readMoney() works these out
 // Something they tell, or a price of nothing they bought. Even without a second opinion it is asked, and not saved.
 const NOT_BOUGHT = [
+  // "Paid from my account, balance 15234". But "paid the balance 4500" was paid, and "new balance 1200" are shoes.
+  /(?<!\b(?:paid|pay|paying|settled?|cleared)\s+(?:(?:off|the|my|our|their|his|her|remaining|outstanding|final|last)\s+)*)(?<!^new\s+|\s(?<!\b(?:my|your|the)\s)new\s+)\bbalance\s+(?:(?:is|of|now)\s+)*(?:r|zar)?\s?\d/i,
   // "My car loan is 200000", among other things: facts.js reads these when they stand alone.
   /\b(?:loan|bond|mortgage|overdraft|debts?|net\s?worth|worth|goal|target|limit|savings|claim|take[ -]?home)\s+(?:(?:for|on)\s+(?:\S+\s+){1,3})?(?:is|are)\s/i,
   /^(?:(?:my|our|the)\s+)?limits?[\s:]|\bmax(?:imum)?\s+(?:\S*\d\S*\s+)?(?:for|on)\s/i,
@@ -396,11 +397,6 @@ export function looksLikeQuestion(text) {
   return QUESTION.test(String(text).trim());
 }
 
-/** PINs, one-time codes and phone numbers: never an expense, and not for Gemini either. */
-export function looksPrivate(text) {
-  return SECRET.test(text) || PHONE.test(text);
-}
-
 // "huur 8500 elke maand op die 1ste"
 const AFRIKAANS_RHYTHM = [
   [/\b(?:elke|iedere)\s+maand\b|\bmaandeliks\b|\bper\s+maand\b/gi, 'every month'], [/\b(?:elke|iedere)\s+week\b|\bweekliks\b/gi, 'every week'],
@@ -416,8 +412,11 @@ const squeeze = s => s.replace(/\s{2,}/g, ' ').trim();
 const hide = s => s.replace(/\d/g, d => String.fromCharCode(0xe000 + Number(d)));
 const show = s => (s ? s.replace(/[\ue000-\ue009]/g, c => String(c.charCodeAt(0) - 0xe000)) : s);
 const ASIDE = /⟦([^⟧]*)⟧/g;
+// "Petrol 650, 32.5 litres", "electricity 200 for 78.4 units": how much it was. In "coke 2l 32" it belongs to the name.
+const HOW_MUCH = /(\d(?:\s?(?:k|rands?))?)(?:\s*[,(=]\s*|\s+(?:for\s+)?)(\d+(?:[.,]\d+)?\s?(?:l|lt|lit(?:re|er)s?|kwh|units?|kg))(?=\s*\)?\s*(?:$|[,;\n]))\s*\)?/giu;
 /** "Airtime 50 for 0821234567": that number is a note. Its digits are out of sight until parseSegment() takes it out. */
-function setNumbersAside(text) {
+function setNumbersAside(typed) {
+  const text = typed.replace(HOW_MUCH, (_, sum, much) => `${sum} ⟦${hide(much)}⟧`);
   const numbers = takeNumbers(text, note => `⟦${hide(note)}⟧`);
   return numbers && extractAmount(numbers.rest) ? numbers.rest.replace(/\s*[,;:-]\s*(?=⟦)/g, ' ') : text;
 }

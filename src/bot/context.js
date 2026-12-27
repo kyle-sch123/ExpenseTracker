@@ -52,6 +52,8 @@ export async function createContext(user, message = {}) {
     was: null, // the message that this one corrects, when what it did was taken back for that
     last: null, // what the message before this one did, see ctx.done
     replied: false,
+    sentAt,
+    openSlip: null, // the question about a slip without a total that this message did not answer
   };
 
   /** Add queued notices (without buttons) to the end of a reply, to save a message. */
@@ -103,7 +105,7 @@ export async function createContext(user, message = {}) {
   /** What comes after the reply. Notices with their own buttons go out as separate messages. */
   ctx.finish = async () => {
     // Nobody looked at it, or the message only looked something up: "undo" still means what was done before it.
-    const left = open || (ctx.last && !hasChanged() && { step: 'done', data: ctx.last });
+    const left = open || (!hasChanged() && ((ctx.openSlip && { step: 'slip', data: ctx.openSlip }) || (ctx.last && { step: 'done', data: ctx.last })));
     if (left) await keepSession(user.phone, left.step, left.data).catch(err => console.error('[Bot] Could not keep the undo note:', err.message));
     for (const notice of ctx.later || []) {
       await sendButtons(user.phone, notice.body, notice.buttons).catch(async err => {
@@ -115,7 +117,7 @@ export async function createContext(user, message = {}) {
 
   /** Note what this message did, so a following "undo" takes back exactly that (undo.js). */
   // The words are kept too: "it was 3500" sends them again with the new amount (flows.js). `was` is what they said before that.
-  ctx.done = (kind, data = {}) => setSession(user.phone, 'done', { kind, ...data, ...(ctx.said?.length <= MAX_SAID && { said: ctx.said }), ...(ctx.was && { was: ctx.was }) });
+  ctx.done = (kind, data = {}) => setSession(user.phone, 'done', { kind, ...data, ...(ctx.said?.length <= MAX_SAID && { said: ctx.said }), ...(ctx.was && { was: ctx.was }), ...(ctx.openSlip && { openSlip: ctx.openSlip }) });
 
   /**
    * Say why nothing was saved, or what to choose from first. "It was 50" is about this message then, and not about

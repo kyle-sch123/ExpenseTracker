@@ -20,21 +20,48 @@ export function normalizeAddress(value) {
   return /^[A-Z]{2}\.[A-Za-z0-9.]+$/.test(text) ? text : text.replace(/\D/g, '');
 }
 
+const findByNumber = phone => (phone ? prisma.user.findUnique({ where: { phone: normalizeAddress(phone) } }) : null);
+
 /**
  * Find someone by an incoming message. Does not create anyone: the admin
  * decides who gets in. Learns WhatsApp's id, so a person is still recognised
  * after hiding their number.
  */
 export async function findSender({ phone, waUserId }) {
-  let user = waUserId ? await prisma.user.findUnique({ where: { waUserId } }) : null;
-  if (!user && phone) {
-    user = await prisma.user.findUnique({ where: { phone: normalizeAddress(phone) } });
-    if (user && waUserId && !user.waUserId) {
-      user = await prisma.user.update({ where: { id: user.id }, data: { waUserId } });
-    }
-  }
-  if (!user && waUserId) user = await prisma.user.findUnique({ where: { phone: waUserId } });
-  return user;
+  if (!waUserId) return findByNumber(phone);
+  const known = await prisma.user.findUnique({ where: { waUserId } });
+  if (known) return known;
+  const user = await findByNumber(phone);
+  // With another id it is somebody else: networks hand out old numbers again. Whose the admin's is, the server's settings say.
+  if (user && (!user.waUserId || isAdmin(user))) return prisma.user.update({ where: { id: user.id }, data: { waUserId } });
+  return prisma.user.findUnique({ where: { phone: waUserId } });
+}
+
+/** Who had the number before the person that writes from it now, see findSender(). */
+export async function formerOwner({ phone, waUserId }) {
+  const user = waUserId && await findByNumber(phone);
+  return user && user.waUserId && user.waUserId !== waUserId ? user : null;
+}
+
+/** The admin says that it is the same person after all, with a new id. */
+export async function sameAfterAll(address, number) {
+  const [stranger, user] = await Promise.all([findByAddress(address), findByAddress(number)]);
+  if (stranger?.status !== 'pending' || !user || user.id === stranger.id) return null;
+  const [, now] = await prisma.$transaction([
+    prisma.user.delete({ where: { id: stranger.id } }),
+    prisma.user.update({ where: { id: user.id }, data: { waUserId: stranger.waUserId, lastInboundAt: stranger.lastInboundAt } }),
+  ]);
+  return now;
+}
+
+/** The number belongs to somebody else now. Whoever had it is known by their id from here on. */
+export async function handOverNumber(address, number) {
+  const [stranger, user] = await Promise.all([findByAddress(address), findByAddress(number)]);
+  if (!stranger || !user?.waUserId || user.id === stranger.id) return;
+  await prisma.$transaction([
+    prisma.user.update({ where: { id: user.id }, data: { phone: user.waUserId } }),
+    prisma.user.update({ where: { id: stranger.id }, data: { phone: normalizeAddress(number) } }),
+  ]);
 }
 
 export function findByAddress(address) {
@@ -47,8 +74,9 @@ export function getUserByToken(token) {
 }
 
 /** Remember an access request. Returns null when the person is already known. */
-export async function registerPending({ phone, waUserId, name }) {
-  const address = normalizeAddress(phone || waUserId);
+export async function registerPending(sender) {
+  const { phone, waUserId, name } = sender;
+  const address = normalizeAddress((await formerOwner(sender)) ? waUserId : phone || waUserId);
   const { count } = await prisma.user.createMany({
     data: [{ phone: address, waUserId: waUserId || null, name: cleanName(name) || null }], skipDuplicates: true,
   });
@@ -74,12 +102,22 @@ export async function touchInbound(user, at) {
   await prisma.user.update({ where: { id: user.id }, data: { lastInboundAt: at }, select: { id: true } });
 }
 
-/** WhatsApp tells us when someone moves to another number. */
-export async function changeAddress(sender, notice) {
-  const next = normalizeAddress(notice?.wa_id || notice?.new_wa_id);
-  const user = notice?.type === 'user_changed_number' && next ? await findSender(sender) : null;
-  if (!user || await findByAddress(next)) return;
-  await prisma.user.update({ where: { id: user.id }, data: { phone: next } });
+/**
+ * WhatsApp tells us when someone moves to another number. Their id changes with it, and when they hide
+ * their number the new id is all we get.
+ */
+export async function changeAddress({ phone, waUserId }, notice) {
+  if (!['user_changed_number', 'user_changed_user_id'].includes(notice?.type)) return;
+  const next = normalizeAddress(notice.wa_id || notice.new_wa_id || notice.user_id);
+  const before = notice.previous_user_id || waUserId;
+  const user = (before && await findByAddress(before)) || await findByNumber(phone);
+  if (!user || !next || (before && user.waUserId && user.waUserId !== before)) return;
+  const others = await prisma.user.findMany({ where: { NOT: { id: user.id }, OR: [{ phone: next }, ...(notice.user_id ? [{ waUserId: notice.user_id }] : [])] } });
+  if (others.some(o => o.status !== 'pending')) return;
+  await prisma.$transaction([
+    prisma.user.deleteMany({ where: { id: { in: others.map(o => o.id) } } }), // they wrote before this notice came
+    prisma.user.update({ where: { id: user.id }, data: { phone: next, waUserId: notice.user_id || null } }), // without it, the next message tells
+  ]);
   console.log(`[Users] ${user.id} moved to another number.`);
   if (isAdmin(user)) {
     await queueNotice(user, {

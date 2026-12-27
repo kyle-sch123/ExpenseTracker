@@ -147,6 +147,8 @@ const DOES = [
   /^(?:change|edit|fix|correct|update|set)\s+\D+\s+to\s+\S/i,
   /^(?:(?:i|we)\s+)?(?:just\s+)?(?:got|received)\s+(?:paid|my\s+(?:salary|pay|wages?))$|^(?:my\s+)?(?:salary|pay|wages?)\s+(?:came\s+in|is\s+in|landed|arrived)$/i,
 ];
+/** Whether it is about something else than a purchase: money that is moved, lent or there, a trip, a plan. */
+export const isNoPurchase = text => HOLDS.test(text) || DOES.some(rule => rule.test(text)) || isRoute(text) || Boolean(aboutSomebody(text));
 // "Sam bought lunch 120", "Sam paid 90 for petrol": the things behind it are what Sam bought too.
 const THEIRS = only(`${THEY}(?:(?:bought|got|fetched|ordered|covered|treated|sponsored|paid\\s+for)\\s.*\\d.*|paid\\s+\\S*\\d\\S*\\s+for\\s.*)`);
 const PAYS = /^(?:(?:i|we)\s+)?(?:(?:have|just|also)\s+)*(?:(?:re)?paid|settled)\s+(?:off\s+)?.*\d/i;
@@ -448,9 +450,11 @@ class Reader {
     }
   }
 
-  /** It belongs to the part in front of it. */
+  /** It belongs to the part in front of it. Nobody says that much about one thing, and reading it again and again would take minutes. */
   async join({ text, joint }) {
     const added = `${isDetail(text, this.ctx) ? ' ' : joint}${text}`;
+    this.isTooLong = this.last.text.length + added.length > MOST_WORDS;
+    if (this.isTooLong) return;
     const before = this.clauses.pop();
     if (before.expense) this.clauses.push({ ...before, expense: `${before.expense}${added}` });
     else this.add(await readPart(`${before.text}${added}`, this.ctx, this.look), before);
@@ -486,15 +490,16 @@ export async function readClauses(input, ctx, look) {
   const text = splitBehind(said);
   const { today } = ctx;
   const { day, pieces } = sharedDay(text, today);
-  if (pieces.length < 2 || pieces.some(p => p.text.length > MOST_WORDS)) return null;
+  if (pieces.length < 2) return null;
 
   const reader = new Reader(ctx, look);
   for (let i = 0; i < pieces.length; i++) {
     const [piece, next, before] = [pieces[i], pieces[i + 1], reader.last];
+    if (reader.isTooLong || piece.text.length > MOST_WORDS) return null;
     if (!before && isUndo(piece.text)) { reader.add({ kind: 'undo', text: piece.text }, piece); continue; }
     if (before && !next && (ASKS.test(piece.text) || looksLikeQuestion(piece.text))) { reader.add({ kind: 'ask', text: piece.text }, piece); continue; }
     const all = before && saidOfAll(joined(pieces.slice(i)));
-    if (all && (reader.clauses.length > 1 || !all.isBoth) && await reader.addToLast(all.isBoth ? 2 : reader.clauses.length, all.words)) break;
+    if (all && all.words.length <= MOST_WORDS && (reader.clauses.length > 1 || !all.isBoth) && await reader.addToLast(all.isBoth ? 2 : reader.clauses.length, all.words)) break;
     if (text !== said && all) return null;
     // "Sam and Lerato owe me 200 and 300"
     if (before?.kind === 'each' && IS_SUM.test(piece.text)) {
@@ -536,7 +541,7 @@ export async function readClauses(input, ctx, look) {
   }
 
   const { clauses } = reader;
-  if (clauses.some(c => !c.kind)) return null;
+  if (reader.isTooLong || clauses.some(c => !c.kind)) return null;
   // "Must pay the plumber 850 and the gardener 300 on friday": both on friday.
   const plans = clauses.filter(c => PLANS.test(c.text));
   const due = plans.length > 1 && !plans.some(c => c.by === LINE) && findDate(plans.at(-1).text, today, { future: true }).found; // on lines of their own each has its own

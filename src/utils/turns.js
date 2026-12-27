@@ -12,8 +12,21 @@ const current = new AsyncLocalStorage();
 const queues = new Map(); // by person, the last change in line
 let version = 0; // goes up when anything that is remembered changes
 
-/** Answer a message or a web request. What it finds with remember() is looked up once. */
-export const answering = work => current.run({ request: { known: new Map(), changed: false }, turns: [] }, work);
+/**
+ * Answer a message or a web request. What it finds with remember() is looked up once.
+ * @template T
+ * @param {() => T} work
+ * @param {{ onChange?: () => void }} [options] - onChange: called once, before the first change to someone's data
+ * @returns {T}
+ */
+export const answering = (work, { onChange } = {}) => current.run({ request: { known: new Map(), changed: false, onChange }, turns: [] }, work);
+
+function begin(request) {
+  const tell = request?.onChange;
+  if (!tell) return;
+  request.onChange = null;
+  tell();
+}
 
 /** Whether the message or request that is being answered changed anything so far. */
 export const hasChanged = () => Boolean(current.getStore()?.request?.changed);
@@ -30,7 +43,7 @@ export const inTurn = change => async (user, ...args) => {
   const { request, turns = [] } = current.getStore() || {};
   if (turns.includes(id)) return change(user, ...args);
   const turn = (queues.get(id) || Promise.resolve())
-    .then(() => current.run({ request, turns: [...turns, id] }, () => change(user, ...args)));
+    .then(() => { begin(request); return current.run({ request, turns: [...turns, id] }, () => change(user, ...args)); });
   const end = turn.then(() => {}, () => {});
   queues.set(id, end);
   try {

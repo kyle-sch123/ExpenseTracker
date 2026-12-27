@@ -133,7 +133,8 @@ In a household everyone sees what the others share, but only the person who logg
 - Slips are in a private bucket and shown through links that expire. The tables can't be reached through Supabase's public API.
 - `my data` sends you a copy. `delete my data` erases all of it, slips included.
 - Anything else you delete can come back for 7 days, and is then erased with its slips. *Erase these now*, in Settings on the dashboard, does that at once.
-- Photos, voice notes and long sentences go to Google Gemini. On its free plan Google may use them to improve its products, so tell the people you invite.
+- A message is stored only until it is answered, so a restart loses nothing. PINs, passwords and codes that you type are not kept.
+- Photos, voice notes and long sentences go to Google Gemini, but no PINs, codes, account numbers or balances that you type. On its free plan Google may use them to improve its products, so tell the people you invite.
 
 ## Limits of the free plans
 

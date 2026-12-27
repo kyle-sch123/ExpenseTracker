@@ -356,6 +356,32 @@ test('blocked and waiting people are never messaged', async () => {
   assert.equal((await runAt(at('08:00'))).length, 0);
 });
 
+test('a reminder that could not be stored comes with the next ping', async () => {
+  await quiet();
+  await bill();
+  await app.prisma.$executeRaw`ALTER TABLE "Notice" ADD CONSTRAINT "broken" CHECK (false) NOT VALID`;
+  try {
+    assert.equal((await runAt(at('07:30'))).length, 0);
+  } finally {
+    await app.prisma.$executeRaw`ALTER TABLE "Notice" DROP CONSTRAINT "broken"`;
+  }
+  assert.match((await runAt(at('07:35')))[0].text, /Netflix is due on Tue 5 Jan/);
+  assert.equal((await runAt(at('07:40'))).length, 0);
+});
+
+test('a job that was cut off by a restart is done again, one that is done is not', async () => {
+  await quiet();
+  await bill();
+  const id = `day:${user.id}:2027-01-04`;
+  await app.prisma.jobRun.create({ data: { id } });
+  assert.equal((await runAt(at('07:30'))).length, 0, 'another server may still be at it');
+  await app.prisma.$executeRaw`UPDATE "JobRun" SET "createdAt" = now() - interval '11 minutes'`;
+  assert.equal((await runAt(at('07:35'))).length, 1);
+  await app.prisma.$executeRaw`UPDATE "JobRun" SET "createdAt" = now() - interval '11 minutes'`;
+  await app.prisma.notice.deleteMany();
+  assert.equal((await runAt(at('07:40'))).length, 0);
+});
+
 test('one person with broken data does not stop the others', async () => {
   await quiet();
   await bill();
@@ -387,6 +413,14 @@ test('/health writes to the database, at most every 20 seconds', async t => {
   assert.equal((await app.prisma.heartbeat.findUnique({ where: { id: 'health' } })).count, first.pings, 'a flood of pings does not flood the database');
   t.mock.timers.tick(30_000);
   assert.equal((await health()).pings, first.pings + 1);
+});
+
+test('many pings at the same moment share one write', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 300_000 });
+  const before = (await app.prisma.heartbeat.findUnique({ where: { id: 'health' } }))?.count || 0;
+  const answers = await Promise.all(Array.from({ length: 40 }, () => health()));
+  assert.ok(answers.every(a => a.code === 200 && a.pings === before + 1));
+  assert.equal((await app.prisma.heartbeat.findUnique({ where: { id: 'health' } })).count, before + 1);
 });
 
 test('/health answers 503 when the database cannot be written to, /livez stays up', async t => {
@@ -463,7 +497,7 @@ test('what goes wrong after the answer does not make it handle the message again
 });
 
 test('on Render the service pings its own public address', async t => {
-  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() + 1_200_000 });
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() + 900_000 });
   const { startKeepAlive } = await import('../src/services/heartbeat.js');
   const { APP_URL } = process.env;
   process.env.APP_URL = app.base;

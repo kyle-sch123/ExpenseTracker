@@ -16,6 +16,7 @@ const WRITE_EVERY_MS = 20_000; // a flood of pings causes at most three writes a
 const TIMEOUT_MS = 8_000;
 
 let last = null; // { at, count } of the latest write from this process
+let writing = null; // the write that is on its way, for everyone who asks meanwhile
 
 const timeout = ms => new Promise((_, reject) => {
   setTimeout(() => reject(new Error(`no answer from the database within ${ms / 1000}s`)), ms).unref();
@@ -26,9 +27,14 @@ function useOtherConnections() {
   for (let i = 1; i < CONNECTIONS; i++) prisma.$queryRaw`SELECT 1`.catch(() => {}); // the heartbeat tells whether the database is there
 }
 
-/** Write the heartbeat row. Throws when the database cannot be written to. */
+/** Write the heartbeat row, unless that was done just now. Throws when the database cannot be written to. */
 export async function beat() {
   if (last && Date.now() - last.at < WRITE_EVERY_MS) return { ...last, fresh: false };
+  writing ??= write().finally(() => { writing = null; });
+  return writing;
+}
+
+async function write() {
   const now = new Date();
   useOtherConnections();
   const row = await Promise.race([

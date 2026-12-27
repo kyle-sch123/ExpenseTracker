@@ -497,6 +497,28 @@ test('an archive of many slips is complete, and one that is too long is refused'
   assert.match(refused.buffer.toString(), /more than 1.500 slips\. Please choose a shorter period/);
 });
 
+test('an archive says which slips are missing in it', async () => {
+  const add = (merchant, imageUrl) => app.prisma.receipt.create({ data: { userId: user.id, merchant, date: new Date(day(0)), total: 5, homeTotal: 5, category: 'other', imageUrl } });
+  app.state.files.set('there.jpg', { body: jpeg('there'), type: 'image/jpeg' });
+  await add('Spar', 'there.jpg');
+  const whole = unzipSync(new Uint8Array((await download({ format: 'zip' })).buffer));
+  assert.ok(!Object.keys(whole).some(name => /missing/i.test(name)));
+  await add('Checkers', 'gone.jpg');
+  const parts = unzipSync(new Uint8Array((await download({ format: 'zip' })).buffer));
+  assert.equal(Object.keys(parts).filter(name => name.startsWith('slips/')).length, 1);
+  assert.match(strFromU8(parts['MISSING SLIPS.txt']), /^1 of 2 slips could not be read[\s\S]*Checkers {2}5\.00/);
+});
+
+test('"my data" is complete, however much there is', async () => {
+  await app.prisma.receipt.createMany({ data: Array.from({ length: 2000 }, (_, i) => ({ userId: user.id, merchant: `Shop ${i}`, date: new Date(day(0)), total: i, homeTotal: i, category: 'other', rawJson: '{"é":"“”"}' })) });
+  const data = await api('GET', '/me/data');
+  assert.equal(new Set(data.entries.map(e => e.merchant)).size, 2000);
+  assert.equal(data.entries[1999].rawJson, '{"é":"“”"}');
+  assert.equal(data.profile.id, user.id);
+  await app.prisma.receipt.deleteMany();
+  assert.deepEqual((await api('GET', '/me/data')).entries, []);
+});
+
 test('a download link works once and only for a minute', async t => {
   await create();
   const first = await download({ format: 'csv' });

@@ -3,9 +3,11 @@
 import { matchCategory } from '../config/categories.js';
 import { parseCorrection, readDivision } from './corrections.js';
 import { parseFollowUp } from './followUpWords.js';
+import { takeNumbers } from './longNumbers.js';
 import { EVERYONE } from './names.js';
 import { readPlace } from './places.js';
 import { parseQuickAdd, takePrivate } from './quickAdd.js';
+import { hasSecret, looksPrivate, withoutBalance } from './secrets.js';
 import { withPeople } from './withPeople.js';
 
 const BETWEEN = /\s*[,;]\s*|\.\s+|\s+[–-]\s+|\s+(?:and|&|plus)\s+(?=(?:split|shared|claim|half|tip|for\s+(?:work|business))\b|\d\S*\s+tip\b)/gi;
@@ -71,6 +73,23 @@ function readAll(text, context) {
     parts.push(...(read ? [read] : readNote(said, context)));
   }
   return parts;
+}
+
+/**
+ * The words that came with a photo, without what is nobody's business.
+ * @returns {{ caption: string, leftOut: 'code'|'balance'|null }}
+ */
+export function cleanCaption(typed) {
+  const caption = String(typed || '').trim();
+  if (hasSecret(caption)) return { caption: takePrivate(caption).isPrivate ? 'private' : '', leftOut: 'code' };
+  const rest = withoutBalance(caption);
+  return { caption: rest, leftOut: rest === caption ? null : 'balance' };
+}
+
+/** What Gemini may know of it: no phone, account and card numbers, and nothing about codes. */
+export function captionForGemini(caption) {
+  const text = takeNumbers(caption)?.rest ?? caption;
+  return looksPrivate(text) ? '' : text;
 }
 
 /**

@@ -30,5 +30,7 @@ jobs:
             echo "::notice::Add the repository secret APP_URL to switch this on."
             exit 0
           fi
+          host="${APP_URL#*://}"
+          echo "::add-mask::${host%%/*}" # curl names it when it cannot connect
           # A sleeping free service needs about a minute to wake up.
           curl --fail --silent --show-error --max-time 90 --retry 2 --retry-delay 10 --retry-all-errors "${APP_URL%/}/health"

@@ -22,18 +22,25 @@ import { sentThisMonth } from './whatsapp.js';
 const MORNING = 7;
 const SUMMARY_HOUR = 8;
 
-/** Run `job` unless it already ran for this key. A failure is tried again later. */
+/**
+ * Run `job` unless it already ran for this key. When it failed it is done again with the next ping, and when it
+ * was cut off, by a restart for example, after ten minutes. So a job must be able to go over what is already there.
+ */
 async function once(key, job) {
-  const { count } = await prisma.jobRun.createMany({ data: [{ id: key }], skipDuplicates: true });
-  if (!count) return false;
+  const mine = await prisma.$queryRaw`
+    INSERT INTO "JobRun" ("id") VALUES (${key})
+    ON CONFLICT ("id") DO UPDATE SET "createdAt" = now() WHERE NOT "JobRun"."isDone" AND "JobRun"."createdAt" < now() - interval '10 minutes'
+    RETURNING "id"`;
+  if (!mine.length) return false;
   try {
     await job();
-    return true;
   } catch (err) {
     console.error(`[Jobs] ${key} failed:`, err.message);
     await prisma.jobRun.deleteMany({ where: { id: key } });
     return false;
   }
+  await prisma.jobRun.update({ where: { id: key }, data: { isDone: true } });
+  return true;
 }
 
 // ── Daily ────────────────────────────────────────────────────────────────────
@@ -77,17 +84,14 @@ async function remindBills(user, today) {
   if (!user.reminders) return;
   await remindCards(user, today, bills);
 
-  const fresh = [];
-  for (const due of dueSoon(bills, today)) {
-    if (fresh.some(f => f.bill.id === due.bill.id)) continue; // the next date gets its own reminder
-    // One reminder per due date: the day before, or later when that was not possible.
-    const { count } = await prisma.jobRun.createMany({ data: [{ id: `bill:${due.bill.id}:${due.date}` }], skipDuplicates: true });
-    if (count) fresh.push(due);
-  }
+  // One reminder per due date: the day before, or later when that was not possible.
+  const due = dueSoon(bills, today).map(d => ({ ...d, id: `bill:${d.bill.id}:${d.date}` }));
+  const told = await prisma.jobRun.findMany({ where: { id: { in: due.map(d => d.id) } }, select: { id: true } });
+  const fresh = due.filter(d => !told.some(t => t.id === d.id)).filter((d, i, all) => all.findIndex(o => o.bill.id === d.bill.id) === i); // the next date gets its own reminder
   if (!fresh.length) return;
   await queueNotice(user, {
     kind: 'bill', dedupeKey: `bills:${today}`, ...billReminder(fresh, today), expiresAt: fromYmd(addDays([today, fresh.at(-1).date].sort().pop(), 4)),
-  });
+  }, [prisma.jobRun.createMany({ data: fresh.map(d => ({ id: d.id, isDone: true })), skipDuplicates: true })]);
 }
 
 /** Warranties that end in 30 days or a week, and return dates 3 days ahead. */

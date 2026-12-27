@@ -25,6 +25,7 @@ import { dueThen, isWhen, moveBill, newBill, payBills, skipOne } from './bills.j
 import { redo } from './bringBack.js';
 import { PAID_CARD, answerCard } from './cards.js';
 import { IS_NO, IS_OK, IS_YES, chosenButton, sumSaid, withoutDoubt } from './answers.js';
+import { isNoPurchase } from './clauses.js';
 import { leaveNow, ownBudget, runCommand } from './commands.js';
 import { isUndo, parseCorrection, parseNamedChange, readDivision, saysUndo } from './corrections.js';
 import { spellOut } from './emoji.js';
@@ -75,6 +76,16 @@ function isAnotherThing(ctx, text, about) {
   const thing = text.match(/^\D{0,3}\d\S*\s+(?:rands?\s+)?for\s+(?:(?:the|a|an|my|some)\s+)*(\p{L}[^\d]*?)[.!]*$/iu)?.[1];
   const category = thing && (matchCategory(thing, ctx.custom, { exact: true }) || findMerchant(thing, { isName: true })?.category);
   return Boolean(category) && category !== matchCategory(about, ctx.custom) && !about.toLowerCase().includes(thing.toLowerCase());
+}
+
+const STILL_OPEN = '📸 _Your slip still needs its total. Send only the amount for that, like *120*._';
+const CLOCKS_DIFFER_MS = 500; // nobody reads a question and answers it within a second
+
+/** Whether it is about something else than the slip that was asked about. What they sent before the question is, unless it is only an amount. */
+function isAboutElse(ctx, { askedAt }, text) {
+  const entries = parseQuickAdd(text, ctx);
+  if (entries?.some(e => e.type === 'income' || e.recurring) || isNoPurchase(text)) return true;
+  return ctx.sentAt.getTime() + CLOCKS_DIFFER_MS < askedAt && !onlyAmount(ctx, text);
 }
 
 // "300 split with Sam", "640, we shared it"
@@ -167,7 +178,14 @@ const STEPS = {
   },
 
   edit: (ctx, data, text) => answerEdit(ctx, data, text),
-  slip: (ctx, data, text) => answerSlip(ctx, data, text),
+  /** What a slip without a readable total cost: "120", "120 at Spar". "Got paid 24000" is another thing, and the slip still needs its total. */
+  async slip(ctx, data, text) {
+    ctx.openSlip = null;
+    if (!isAboutElse(ctx, data, text) && await answerSlip(ctx, data, text)) return true;
+    ctx.openSlip = data;
+    if (/\d/.test(text) && !looksLikeQuestion(text)) ctx.prefix = STILL_OPEN;
+    return false;
+  },
 
   /** Who shares the cost, equally or as `sum` that they pay together. */
   async split(ctx, { id, ways, sum }, text) {
@@ -357,8 +375,9 @@ export async function continueFlow(ctx, text) {
   const session = await ctx.takeOpen(); // a step that wants another try opens it again
   if (!session) return false;
   if (session.step === 'done') {
-    const { invites, ...done } = session.data;
+    const { invites, openSlip, ...done } = session.data;
     session.data = done;
+    if (openSlip && !ctx.replyTo && extractAmount(text)?.rest === '' && await answerSlip(ctx, openSlip, text)) return true;
     const invited = invites && !ctx.replyTo && (readInvited(invites, text) || (invites.kind === 'balance' && nextBalance(ctx, { kind: 'balance' }, text)));
     if (done.kind === 'none') return invited || false; // they did nothing before that answer
     const { messageId } = session.data;
@@ -414,11 +433,13 @@ export async function continueFlow(ctx, text) {
   ctx.last = last;
   const step = STEPS[session.step];
   const deletesIt = session.step === 'edit' && isUndo(text) && !isUndone; // what they are changing
-  if (!step || (!deletesIt && (LEAVES_FLOW.test(text) || IS_COMMAND.test(text)))) return false;
   const data = session.data || {};
+  if (session.step === 'slip') ctx.openSlip = data;
+  if (!step || (!deletesIt && (LEAVES_FLOW.test(text) || IS_COMMAND.test(text)))) return false;
   const open = session.step !== 'how-much' || data.asked; // a lookup is not a question
   const isAnswer = session.step === 'card' && /^nothing$/i.test(text); // is owed on it
   if (open && CLOSED[session.step] !== null && CLOSES.test(text) && !isAnswer) {
+    ctx.openSlip = null;
     await ctx.reply(CLOSED[session.step] || CLOSED.default);
     return true;
   }

@@ -34,7 +34,7 @@ export async function startApp({ port = 0, copyDatabase = true } = {}) {
   Object.assign(process.env, { META_APP_SECRET: SECRET, VERIFY_TOKEN: 'verify-me', ADMIN_PHONE: '27829999999', APP_URL: 'https://tracker.test' });
   const db = await import('../../src/db.js');
   const { createServer } = await import('../../src/server.js');
-  const { drain } = await import('../../src/routes/whatsapp.js');
+  const { drain } = await import('../../src/bot/inbox.js');
   const { ensureAdmin } = await import('../../src/services/userService.js');
   const { currentRun } = await import('../../src/services/scheduler.js');
   const server = createServer().listen(port, '127.0.0.1');
@@ -73,7 +73,7 @@ export async function startApp({ port = 0, copyDatabase = true } = {}) {
     async receive(user, message, { name = 'Profile Name' } = {}) {
       const from = typeof user === 'string' ? user : user.phone;
       const before = state.sent.length;
-      const full = { id: `wamid.in.${++counter}`, from, timestamp: String(Math.floor(Date.now() / 1000)), ...message };
+      const full = { id: `wamid.in.${++counter}`, from, timestamp: String(Math.ceil(Date.now() / 1000)), ...message };
       app.lastId = full.id;
       const status = await app.webhook({
         object: 'whatsapp_business_account',

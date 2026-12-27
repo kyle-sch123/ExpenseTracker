@@ -2,13 +2,15 @@
 // expense is called. They become its note, and Gemini does not get to see them.
 
 const BANKS = 'fnb|absa|capitec|nedbank|standard\\s+bank|tyme(?:bank)?|investec|bidvest';
-const KIND = 'cell(?:\\s?phone)?|mobile|phone|whatsapp|meter|token|account|acc|acct|card|branch(?:\\s+code)?|policy|member(?:ship)?|reference|ref|order|invoice|id';
+const KIND = 'cell(?:\\s?phone)?|mobile|phone|whatsapp|meter|token|account|acc|acct|card|branch(?:\\s+code)?|policy|loan|contract|member(?:ship)?|reference|ref|order|invoice|id';
 const WHICH = '(?:(?:number|nommer|no|nr|num)\\b\\.?\\s*)?';
 const NUMBERS = [
+  `(?<=\\b(?:${KIND})\\s*(?:number|nommer|no|nr|num)\\b\\.?\\s*(?:is\\s+)?[:#]?\\s*)\\d(?:[ -]?\\d){5,}`, // "acc no 62-8374-65811", also when it is short
   '(?:(?:\\+|00)\\s?27|27|0)[ -]?\\d{2}[ -]?\\d{3}[ -]?\\d{4}', // a phone in South Africa
   '\\+\\d{1,3}[ -]?\\d{2,4}[ -]?\\d{3,4}[ -]?\\d{3,4}',
-  '\\d{4}(?:[ -]\\d{4}){3,4}', // a card, or a token for electricity
-  '\\d{9,20}',
+  '\\d{4}(?:[ .-]\\d{4}){3,4}', // a card, or a token for electricity
+  '\\d{1,3}(?:[ -]\\d{3}){3,5}', // "62 837 465 811": an amount is never that long
+  '(?!(?:19|20)\\d{6}(?!\\d))\\d{8,20}', // and no day: 20261112
   `(?<=\\b(?:meter|token|branch(?:\\s+code)?)\\s*${WHICH}[:#]?\\s*)\\d{5,8}`, // too short to know without that word
 ].join('|');
 // "R 100000000" and "250000000 rand" are amounts all the same.

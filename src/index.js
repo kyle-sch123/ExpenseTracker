@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { createServer } from './server.js';
 import { settings } from './config/settings.js';
 import prisma from './db.js';
-import { drain } from './routes/whatsapp.js';
+import { startInbox } from './bot/inbox.js';
 import { beat, startKeepAlive } from './services/heartbeat.js';
 import { currentRun, startScheduler } from './services/scheduler.js';
 import { ensureBucket } from './services/storage.js';
@@ -24,6 +24,7 @@ ensureAdmin().catch(err => console.error('[System] Could not set up the admin ac
 ensureBucket().catch(err => console.error('[System] Could not check the slip storage:', err.message));
 const stopKeepAlive = startKeepAlive();
 const stopScheduler = startScheduler();
+const stopInbox = startInbox();
 
 let stopping = false;
 async function shutdown(signal) {
@@ -34,8 +35,7 @@ async function shutdown(signal) {
   stopScheduler();
   // Render waits 30 seconds before it kills the process.
   setTimeout(() => process.exit(1), 25_000).unref();
-  await new Promise(resolve => { server.close(resolve); server.closeIdleConnections(); });
-  await drain();
+  await Promise.all([new Promise(resolve => { server.close(resolve); server.closeIdleConnections(); }), stopInbox()]);
   await currentRun();
   await prisma.$disconnect();
   process.exit(0);

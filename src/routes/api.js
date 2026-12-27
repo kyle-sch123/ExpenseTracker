@@ -25,7 +25,7 @@ import { addDebt, claimEntry, deleteDebt, dropShares, knownPeople, openDebts, sp
 import {
   changeCurrency, createEntry, deleteBatch, deleteEntry, deleteTogether, ownEntry, resolveReview, updateEntry, visibleTo,
 } from '../services/expenses.js';
-import { buildPersonalData } from '../services/exporter.js';
+import { sendPersonalData } from '../services/exporter.js';
 import { contribute, createGoal, deleteGoal, listGoals, updateGoal } from '../services/goals.js';
 import {
   createHousehold, getHousehold, joinHousehold, memberName, renameHousehold, renewCode,
@@ -51,11 +51,33 @@ import { createTicket } from './downloads.js';
 import { billJson, entryJson, readFilters, readPage, readPeriod, readTaxYear, removedJson, route } from './helpers.js';
 
 const router = Router();
-const readFile = express.raw({ type: () => true, limit: MAX_FILE_MB * MB });
+const readFile = express.raw({ type: () => true, limit: MAX_FILE_MB * MB, inflate: false }); // see middleware/json.js
+
+const UPLOAD_MS = { stalled: 15_000, longest: 150_000 }; // the longest is for a big photo on a slow phone line
+
+/** Receive a file. A phone that lost its connection must not keep everyone behind it waiting. */
+const receiveFile = (req, res) => new Promise(resolve => {
+  let stalled;
+  const goOn = () => { clearTimeout(stalled); stalled = setTimeout(stop, UPLOAD_MS.stalled); };
+  const finish = problem => {
+    req.off('data', goOn);
+    clearTimeout(stalled);
+    clearTimeout(longest);
+    resolve(problem);
+  };
+  const stop = () => {
+    res.set('Connection', 'close');
+    finish(new UserError('The upload stopped halfway. Please try again.', { status: 408 }));
+  };
+  const longest = setTimeout(stop, UPLOAD_MS.longest);
+  goOn();
+  req.on('data', goOn);
+  readFile(req, res, finish);
+});
 
 /** A route that receives a file. Big ones wait for each other before they are read. */
 const withUpload = handler => (req, res, next) => takeTurns(Number(req.get('content-length')) || MAX_FILE_MB * MB, async () => {
-  const problem = await new Promise(resolve => { readFile(req, res, resolve); });
+  const problem = await receiveFile(req, res);
   if (problem) next(problem);
   else await route(handler)(req, res, next);
 });
@@ -126,7 +148,7 @@ router.delete('/me', route(async req => {
 
 router.get('/me/data', route(async (req, res) => {
   res.set('Content-Disposition', 'attachment; filename="my-expense-data.json"');
-  return buildPersonalData(req.user);
+  await sendPersonalData(req.user, res);
 }));
 
 // ── Overview ─────────────────────────────────────────────────────────────────

@@ -1,12 +1,14 @@
 // Exports: Excel, CSV, PDF, and a zip with the slips themselves.
 
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { Zip, ZipPassThrough } from 'fflate';
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
 import { addDays, formatDay, toYmd, todayIn } from '../utils/dates.js';
 import { toCsv } from '../utils/csv.js';
-import { MB, takeTurns } from '../utils/limiter.js';
+import { MB, createLimiter, takeTurns } from '../utils/limiter.js';
 import { listOf } from '../utils/text.js';
 import { buildXlsx } from '../utils/xlsx.js';
 import { categoryLabel } from '../config/categories.js';
@@ -22,7 +24,13 @@ const MAX_ENTRIES = 20_000;
 const MAX_IN_PDF = 5000; // 100 pages; nobody reads more
 const MAX_SLIPS = 1500;
 const PAGE = 1000;
-const WEIGHT = 8 * MB; // two exports at a time
+const WEIGHT = 8 * MB; // leaves room for slips
+const STALLED_MS = 3 * 60_000; // a download that stands still for so long is broken off
+
+// Two big exports at the same time need more memory than the free server has.
+const oneByOne = createLimiter(1);
+const inLine = job => oneByOne(1, () => takeTurns(WEIGHT, job));
+const zips = createLimiter(2); // each keeps a slip in memory until it is sent
 
 export const MIME = {
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -37,13 +45,13 @@ const tooMany = (max, what, instead = '') => new UserError(
   `That is more than ${max.toLocaleString('en-US')} ${what}. Please choose a shorter period${instead && `, ${instead}`}.`, { status: 413, code: 'TOO_MANY' },
 );
 
+const pageOf = (query, skip) => prisma.receipt.findMany({ ...query, orderBy: [{ date: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }], skip, take: PAGE });
+
 /** Entries, oldest first. Read in pages: one big answer takes several times as much memory. */
 async function loadInPages(query) {
   const entries = [];
   for (;;) {
-    const page = await prisma.receipt.findMany({
-      ...query, orderBy: [{ date: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }], skip: entries.length, take: PAGE,
-    });
+    const page = await pageOf(query, entries.length);
     entries.push(...page);
     if (page.length < PAGE) return entries;
   }
@@ -213,7 +221,7 @@ function fileName(label, extension, { tax, owedBy } = {}) {
  * @param {{ start: Date, end: Date, label: string, kind?: string }} period
  */
 export function buildExport(user, format, period, filters) {
-  return takeTurns(WEIGHT, () => exportEntries(user, format, period, filters));
+  return inLine(() => exportEntries(user, format, period, filters));
 }
 
 // Trips belong with everything, and with what is for work or tax. Not with a report about groceries.
@@ -496,11 +504,26 @@ const roomFor = response => new Promise(resolve => {
   response.on('close', done);
 });
 
+/** A slip from the storage. One hiccup must not leave it out, but when more of them fail nobody waits for each. */
+async function readSlip(url, { isPatient }) {
+  for (const wait of isPatient ? [500, 2000, null] : [null]) {
+    const buffer = await readFile(url).catch(() => null);
+    if (buffer || wait === null) return buffer;
+    await new Promise(resolve => setTimeout(resolve, wait));
+  }
+  return null;
+}
+
+/** The download has begun by the time we know, so the zip itself has to say what is not in it. */
+const missingText = (missing, count) => `${missing.length} of ${count} slips could not be read, so they are NOT in this file.\r\nPlease download it again later. These are missing:\r\n\r\n${missing.join('\r\n')}\r\n`;
+
 /**
  * Stream a zip with every slip and the Excel file. Slips are fetched one at a
  * time, because the free server has little memory.
  */
-export async function streamZip(user, period, filters, response) {
+export const streamZip = (...args) => zips(1, () => writeZip(...args));
+
+async function writeZip(user, period, filters, response) {
   const slips = await prisma.receipt.findMany({
     where: { AND: [buildWhere(user, { ...forWhom(filters), start: period.start, end: period.end }), { imageUrl: { not: null } }] },
     select: { date: true, merchant: true, total: true, slipTotal: true, imageUrl: true },
@@ -524,12 +547,17 @@ export async function streamZip(user, period, filters, response) {
     zip.add(file);
     file.push(buffer, true);
   };
+  response.setTimeout(STALLED_MS, () => response.destroy());
   add(book.filename, book.buffer);
   const used = new Set();
+  const missing = [];
   for (const e of slips) {
     if (failure || response.destroyed) break;
-    const buffer = await readFile(e.imageUrl).catch(() => null);
-    if (!buffer) continue;
+    const buffer = await readSlip(e.imageUrl, { isPatient: missing.length < 3 });
+    if (!buffer) {
+      missing.push(`${toYmd(e.date)}  ${plain(e.merchant)}  ${wholeSlip(e).toFixed(2)}`);
+      continue;
+    }
     const extension = String(e.imageUrl).split('?')[0].split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
     const base = `slips/${toYmd(e.date).slice(0, 7)}/${toYmd(e.date)} ${safeName(e.merchant)} ${wholeSlip(e).toFixed(2)}`;
     let name = `${base}.${extension}`;
@@ -538,18 +566,36 @@ export async function streamZip(user, period, filters, response) {
     add(name, buffer);
     if (response.writableNeedDrain) await roomFor(response);
   }
+  if (missing.length && !response.destroyed) {
+    console.error(`[Export] ${missing.length} of ${slips.length} slips could not be read for a zip.`);
+    add('MISSING SLIPS.txt', Buffer.from(missingText(missing, slips.length)));
+  }
   zip.end();
 }
 
-/** Everything stored about someone, for "my data" (POPIA section 23). */
-export function buildPersonalData(user) {
-  return takeTurns(WEIGHT, () => collectPersonalData(user));
+/**
+ * Send everything stored about someone, for "my data" (POPIA section 23). The entries go page by page: with
+ * what the AI read on each slip they are more than the memory holds.
+ */
+export async function sendPersonalData(user, response) {
+  const about = JSON.stringify(await inLine(() => collectPersonalData(user)));
+  const query = { where: { userId: user.id }, include: { items: true }, omit: { rawJson: false } };
+  async function* parts() {
+    yield `${about.slice(0, -1)},"entries":[`;
+    for (let from = 0, page; !page || page.length === PAGE; from += PAGE) {
+      page = await inLine(() => pageOf(query, from));
+      if (page.length) yield `${from ? ',' : ''}${page.map(e => JSON.stringify(e)).join(',')}`;
+    }
+    yield ']}';
+  }
+  response.setHeader('Content-Type', MIME.json);
+  response.setTimeout(STALLED_MS, () => response.destroy());
+  await pipeline(Readable.from(parts(), { objectMode: false }), response);
 }
 
 async function collectPersonalData(user) {
   const where = { userId: user.id };
-  const [entries, budgets, bills, goals, debts, trips, odometer, categories, rules, accounts, transfers, notices, messages, openQuestion, removed, household] = await Promise.all([
-    loadInPages({ where, include: { items: true }, omit: { rawJson: false } }),
+  const [budgets, bills, goals, debts, trips, odometer, categories, rules, accounts, transfers, notices, messages, openQuestion, removed, household] = await Promise.all([
     prisma.budget.findMany({ where }), prisma.recurring.findMany({ where }),
     prisma.goal.findMany({ where, include: { entries: true } }), prisma.debt.findMany({ where }),
     prisma.trip.findMany({ where }), prisma.odometer.findMany({ where }),
@@ -562,7 +608,7 @@ async function collectPersonalData(user) {
   ]);
   const { dashboardToken, ...profile } = user;
   return {
-    exportedAt: new Date().toISOString(), profile, household, entries, budgets, bills, goals, debts, trips, odometer, categories, rules, accounts, transfers,
+    exportedAt: new Date().toISOString(), profile, household, budgets, bills, goals, debts, trips, odometer, categories, rules, accounts, transfers,
     notices, messages, openQuestion, removed,
   };
 }
