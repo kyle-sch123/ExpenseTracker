@@ -11,6 +11,7 @@ import { findMerchant, merchantKey, normalizeMerchant } from '../config/merchant
 import { isIncomeCategory } from '../config/categories.js';
 import { guessCategory, isValidCategory } from './categories.js';
 import { recentRate } from './fx.js';
+import { keepBill } from './removed.js';
 import { checkRoom } from './room.js';
 
 const UNITS = { weekly: 'week', monthly: 'month', yearly: 'year' };
@@ -156,11 +157,8 @@ export const createRecurring = inTurn(async (user, input, { isNew = false } = {}
 });
 
 /** Put a bill back the way it was. */
-export const restoreRecurring = inTurn(async (user, before) => {
-  const { id, userId, createdAt, homeAmount, ...data } = before;
-  const bill = await ownRecurring(user, id);
-  return prisma.recurring.update({ where: { id: bill.id }, data });
-});
+/** The update that makes a bill what it was before. */
+export const restoreBill = (user, { id, userId, createdAt, homeAmount, ...data }) => prisma.recurring.updateMany({ where: { id, userId: user.id }, data });
 
 export async function ownRecurring(user, id) {
   const bill = await prisma.recurring.findFirst({ where: { id: String(id), userId: user.id } });
@@ -183,10 +181,12 @@ export const updateRecurring = inTurn(async (user, id, input) => {
   return prisma.recurring.update({ where: { id: before.id }, data });
 });
 
+/** @returns {Promise<Object>} the bill, with `kept` to bring it back with (restore.js) */
 export const deleteRecurring = inTurn(async (user, id) => {
   const bill = await ownRecurring(user, id);
-  await prisma.recurring.delete({ where: { id: bill.id } });
-  return bill;
+  const kept = await keepBill(user, bill);
+  await prisma.$transaction([kept.save, prisma.recurring.delete({ where: { id: bill.id } })]);
+  return { ...bill, kept: kept.id };
 });
 
 /** Bills by due date. `homeAmount` is in the person's own currency: use it to add up. */
@@ -463,18 +463,29 @@ export function takeBack(bill, record) {
   return data;
 }
 
-/** The updates that put bills back when these entries or transfers are deleted. */
-export async function undoPayments(entries) {
-  const payments = entries.filter(e => e.recurringId && e.billChange)
-    .sort((a, b) => b.billChange.due.localeCompare(a.billChange.due) || b.date - a.date);
+/** @param {{ recurringId: string, record: Object }[]} payments - to take back, in this order */
+async function changeBack(payments) {
   if (!payments.length) return [];
-  const bills = await prisma.recurring.findMany({ where: { id: { in: payments.map(e => e.recurringId) } } });
+  const bills = await prisma.recurring.findMany({ where: { id: { in: payments.map(p => p.recurringId) } } });
   return bills.flatMap(bill => {
     const data = {};
-    for (const e of payments) if (e.recurringId === bill.id) Object.assign(data, takeBack({ ...bill, ...data }, e.billChange));
+    for (const p of payments) if (p.recurringId === bill.id) Object.assign(data, takeBack({ ...bill, ...data }, p.record));
     return Object.keys(data).length ? [prisma.recurring.update({ where: { id: bill.id }, data })] : [];
   });
 }
+
+const paymentsIn = entries => entries.filter(e => e.recurringId && e.billChange)
+  .sort((a, b) => a.billChange.due.localeCompare(b.billChange.due) || new Date(a.date) - new Date(b.date));
+
+/** The updates that put bills back when these entries or transfers are deleted. */
+export const undoPayments = entries => changeBack(paymentsIn(entries).reverse().map(({ recurringId, billChange }) => ({ recurringId, record: billChange })));
+
+/** The updates that count them again, when they come back. */
+export const redoPayments = entries => changeBack(paymentsIn(entries).map(({ recurringId, billChange: { due, set = {} } }) => ({
+  recurringId,
+  // Taking back that it was taken back.
+  record: { due: set.nextDue?.[0] ?? due, set: Object.fromEntries(Object.entries(set).map(([key, [before, after]]) => [key, [after, before]])) },
+})));
 
 /** Skip one due date without logging anything. A single payment has no next one: it is off the list. */
 export const skipRecurring = inTurn(async (user, id) => {

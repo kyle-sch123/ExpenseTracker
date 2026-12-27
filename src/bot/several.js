@@ -70,14 +70,14 @@ async function run(ctx, { said, last = null, isLookUp = false }, act) {
     if (buttons?.length) Object.assign(done, { buttons, asks: /\?\s*$/m.test(text) && !buttons.some(b => /undo/i.test(b.title)) });
     return 'part'; // in the place of the id of a message
   };
+  const ask = async (text, buttons) => { await tell(text, buttons); done.asks = Boolean(buttons?.length); return 'part'; };
   const own = {
-    ...ctx, said, last, prefix: null,
+    ...ctx, said, last, prefix: null, ask, refuse: ask,
     reply: tell, list: text => tell(text), link: (text, _label, url) => tell(`${text}\n${url}`),
     done: async (kind, { buttons, messageId, ...data } = {}) => {
       done.note = kind === 'failed' ? null : { kind, ...data };
       if (buttons?.length) Object.assign(done, { buttons, asks: true });
     },
-    refuse: async (text, buttons) => { await tell(text, buttons); done.asks = Boolean(buttons?.length); return 'part'; },
     remember: async (_ids, entries) => { done.entries.push(...entries); },
   };
   try {

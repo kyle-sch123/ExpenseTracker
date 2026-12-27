@@ -14,6 +14,7 @@ import { customCategories } from './categories.js';
 import { createEntry, repairExchangeRates } from './expenses.js';
 import { deliverNotices, queueNotice } from './notifications.js';
 import { dueBetween, listRecurring, ownRecurring, rhythm, suggestRecurring, toPay } from './recurring.js';
+import { KEPT_DAYS, eraseRemoved } from './removed.js';
 import { billLine, billReminder, cardReminder, cardStage, cardsToPay, dueSoon } from './reminders.js';
 import { sentThisMonth } from './whatsapp.js';
 
@@ -200,6 +201,7 @@ async function offerRecurring(user, today) {
 export async function cleanUp(now = new Date()) {
   const ago = days => new Date(now - days * 86_400_000);
   const today = toYmd(now);
+  await eraseRemoved({ createdAt: { lt: ago(KEPT_DAYS) } });
   await prisma.$transaction([
     prisma.processedMessage.deleteMany({ where: { createdAt: { lt: ago(14) } } }), // Meta retries for up to 7 days
     prisma.messageRef.deleteMany({ where: { createdAt: { lt: ago(90) } } }),

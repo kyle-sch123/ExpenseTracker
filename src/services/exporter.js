@@ -548,7 +548,7 @@ export function buildPersonalData(user) {
 
 async function collectPersonalData(user) {
   const where = { userId: user.id };
-  const [entries, budgets, bills, goals, debts, trips, odometer, categories, rules, accounts, transfers, notices, messages, openQuestion, household] = await Promise.all([
+  const [entries, budgets, bills, goals, debts, trips, odometer, categories, rules, accounts, transfers, notices, messages, openQuestion, removed, household] = await Promise.all([
     loadInPages({ where, include: { items: true }, omit: { rawJson: false } }),
     prisma.budget.findMany({ where }), prisma.recurring.findMany({ where }),
     prisma.goal.findMany({ where, include: { entries: true } }), prisma.debt.findMany({ where }),
@@ -557,11 +557,12 @@ async function collectPersonalData(user) {
     prisma.account.findMany({ where }), prisma.transfer.findMany({ where }),
     prisma.notice.findMany({ where }), prisma.messageRef.findMany({ where }), // what the bot wrote by itself, and which message was about which entry
     prisma.session.findUnique({ where: { phone: user.phone } }),
+    prisma.removed.findMany({ where, omit: { userId: true } }), // deleted, but it can still come back
     user.householdId && prisma.household.findUnique({ where: { id: user.householdId }, select: { name: true } }),
   ]);
   const { dashboardToken, ...profile } = user;
   return {
     exportedAt: new Date().toISOString(), profile, household, entries, budgets, bills, goals, debts, trips, odometer, categories, rules, accounts, transfers,
-    notices, messages, openQuestion,
+    notices, messages, openQuestion, removed,
   };
 }

@@ -40,11 +40,27 @@ test('a photo of a slip: items, VAT, stored file, one reply', async () => {
   assert.equal(app.state.typing.length, 1);
 });
 
-test('deleting a slip deletes its photo', async () => {
+test('a slip that is deleted can come back for a week, and then its photo goes as well', async () => {
+  const { cleanUp } = await import('../src/services/scheduler.js');
+  const later = days => new Date(Date.now() + days * 86_400_000);
   const [saved] = await app.photo(user, slip({ date: day(0) }));
-  await app.tap(user, button(saved, 'Undo'));
+  const before = await only();
+  const [gone] = await app.tap(user, button(saved, 'Undo'));
   assert.equal((await entries()).length, 0);
+  await cleanUp(later(6));
+  assert.equal(app.state.files.size, 1);
+
+  await app.tap(user, button(gone, 'Bring it back'));
+  const same = ({ updatedAt, ...entry }) => entry;
+  assert.deepEqual(same(await only()), same(before), 'with its lines, its photo and what it says about VAT');
+  await cleanUp(later(30));
+  assert.equal(app.state.files.size, 1, 'it is in use again');
+
+  await app.talk(user, [['undo', 'Remove this one?'], ['[Remove]', 'Removed: ']]);
+  await cleanUp(later(8));
   assert.equal(app.state.files.size, 0);
+  assert.equal(await app.prisma.removed.count(), 0);
+  assert.match((await app.tap(user, button(gone, 'Bring it back')))[0].text, /nothing left of that to bring back/);
 });
 
 test('the same photo twice is not saved twice', async () => {

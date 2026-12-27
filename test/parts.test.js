@@ -162,6 +162,12 @@ test('the photo stays until the last part is gone', async () => {
   assert.equal(app.state.files.size, 1);
   assert.deepEqual((await get(gift.id)).parts, undefined, 'a single part is no division');
   await call('DELETE', `/receipts/${gift.id}`);
+  assert.equal(app.state.files.size, 1, 'both can still come back');
+  const { eraseRemoved } = await import('../src/services/removed.js');
+  const [first, last] = await app.prisma.removed.findMany({ orderBy: { createdAt: 'asc' } });
+  await eraseRemoved({ id: first.id });
+  assert.equal(app.state.files.size, 1);
+  await eraseRemoved({ id: last.id });
   assert.equal(app.state.files.size, 0);
 });
 

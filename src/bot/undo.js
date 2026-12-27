@@ -4,18 +4,23 @@
 
 import { UserError } from '../utils/errors.js';
 import { formatMoney } from '../utils/money.js';
-import { toYmd } from '../utils/dates.js';
+import { formatDay, toYmd } from '../utils/dates.js';
+import { categoryLabel } from '../config/categories.js';
 import { removeBudget, setBudget } from '../services/budgets.js';
 import { deleteAccount, deleteTransfer, listAccounts, restoreBalance, updateAccount, withCards } from '../services/accounts.js';
-import { claimEntry, deleteDebt, dropShares, restoreDebts, restoreShares } from '../services/debts.js';
-import { deleteBatch, deleteEntry, latestEntry, updateEntry } from '../services/expenses.js';
+import { removeCategory } from '../services/categories.js';
+import { claimEntry, deleteDebt, dropShares, restoreDebts, restoreShares, sharesOf } from '../services/debts.js';
+import { deleteEntry, deleteTogether, latestEntry, updateEntry } from '../services/expenses.js';
 import { contribute, deleteGoal } from '../services/goals.js';
 import { joinParts } from '../services/parts.js';
-import { deleteRecurring, restoreRecurring } from '../services/recurring.js';
 import { reopenWith, takeBackPayment } from '../services/repayments.js';
+import { bringBack } from '../services/restore.js';
 import { deleteRule, learnRule } from '../services/rules.js';
 import { deleteTrip } from '../services/trips.js';
-import { accountLine, cardLines, entryCard, entryLine, plural } from './messages.js';
+import { updateUser } from '../services/userService.js';
+import { accountLine, cardLines, entryButtons, entryCard, entryLine, owedText, plural } from './messages.js';
+
+const SHOWN = 10; // of what comes back at once
 
 /** The earlier values of whatever changed, in the form updateEntry() takes. */
 export function restorePatch(before, after) {
@@ -29,24 +34,78 @@ export function restorePatch(before, after) {
   return Object.fromEntries(Object.entries(read(before)).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(now[key])));
 }
 
-/** @param {{ entries: Object[], moved?: number }} removed - as deleteBatch() gives it. Null when there was nothing. */
-export function removedText(ctx, { entries, moved = 0 }) {
-  const moves = moved > 0 && `${moved} ${moved === 1 ? 'transfer' : 'transfers'} between your accounts`;
-  if (!entries.length) return moves ? `🗑️ Removed ${moves}.` : null;
-  return entries.length === 1 && !moves
-    ? `🗑️ Removed: ${entryLine(entries[0], ctx.user, ctx.today, ctx.custom)}`
-    : `🗑️ Removed ${plural(entries.length, 'entry', 'entries')}, ${formatMoney(entries.reduce((n, e) => n + e.homeTotal, 0), ctx.user.currency)} in total${moves ? `, and ${moves}` : ''}.`;
+/** @param {import('../services/expenses.js').Deleted} removed @returns {string|null} null when there was nothing */
+function removedText(ctx, { entries, moved, bills: { gone = [], changed = [], open = [] } = {} }) {
+  const moves = moved > 0 && `${plural(moved, 'transfer')} between your accounts`;
+  const what = !entries.length ? moves && `🗑️ Removed ${moves}.`
+    : entries.length === 1 && !moves ? `🗑️ Removed: ${entryLine(entries[0], ctx.user, ctx.today, ctx.custom)}`
+      : `🗑️ Removed ${plural(entries.length, 'entry', 'entries')}, ${formatMoney(entries.reduce((n, e) => n + e.homeTotal, 0), ctx.user.currency)} in total${moves ? `, and ${moves}` : ''}.`;
+  return [
+    what, ...changed.map(b => `↩️ ${b.merchant} is back as it was.`), ...gone.map(b => `↩️ ${b.merchant} is no longer tracked.`),
+    ...open.map(b => `🔁 ${b.merchant} is due on ${formatDay(b.nextDue, { today: ctx.today })} again.`),
+  ].filter(Boolean).join('\n') || null;
 }
 
-/** Bills are noted as { id }, plus the earlier row in `before` when the bill already existed. */
-async function reverseBills(user, bills) {
-  const lines = [];
-  for (const { id, before } of bills) {
-    lines.push(before
-      ? `↩️ ${(await restoreRecurring(user, before)).merchant} is back as it was.`
-      : `↩️ ${(await deleteRecurring(user, id)).merchant} is no longer tracked.`);
+const backButton = kept => (kept ? [{ id: `back:${kept}`, title: '↩️ Bring it back' }] : undefined);
+
+/** Say what was removed. "Undo" brings it back, and so does the button. */
+export async function replyRemoved(ctx, removed, text = removedText(ctx, removed) || 'That is no longer there.') {
+  const messageId = await ctx.reply(text, backButton(removed.kept));
+  await (removed.kept ? ctx.done('removed', { kept: removed.kept, messageId }) : ctx.done('final'));
+}
+
+/**
+ * What was deleted comes back.
+ * @returns {Promise<Result|null>} null when it is gone for good
+ */
+async function broughtBack(ctx, kept) {
+  const { user, today, custom } = ctx;
+  const back = await bringBack(user, kept).catch(err => { if (isGone(err)) return null; throw err; });
+  if (!back) return null;
+  const { entries, moved, batchId, bills, paid, goal, category, trip } = back;
+  if (goal) return { note: { kind: 'goal', id: goal.id }, text: `↩️ The goal *${goal.name}* is back, with ${formatMoney(goal.saved, user.currency, { decimals: 0 })} of ${formatMoney(goal.target, user.currency, { decimals: 0 })} saved.` };
+  if (category) return { note: { kind: 'category', key: category.name }, text: `↩️ *${categoryLabel(category.name)}* is back, and so is what was in it.` };
+  if (trip) return { note: { kind: 'trip', id: trip.id }, text: `↩️ The trip${trip.destination ? ` to ${trip.destination}` : ''} is back: ${trip.km} km.` };
+  const billLines = [
+    ...bills.map(b => `🔁 ${b.merchant} is on your list of bills again.`),
+    ...paid.map(b => `🔁 Counts as your ${b.merchant} bill again.${b.active ? ` Next one: ${formatDay(b.nextDue, { today })}.` : ''}`),
+  ].join('\n');
+  const added = bills.map(({ id }) => ({ id }));
+  if (!entries.length && !moved) return { note: { kind: 'bills', bills: added }, text: billLines };
+  const note = { kind: 'back', ...(moved ? { batchId } : { ids: entries.map(e => e.id) }), bills: added };
+  if (entries.length === 1 && !moved) {
+    const open = (await sharesOf(user, entries[0].id)).filter(d => !d.settledAt && !d.isClaim);
+    const owed = open.length && `🤝 ${owedText(open, user.currency).replace(/^./, c => c.toUpperCase())} again.`;
+    return { note, entries, buttons: entryButtons(entries[0]).slice(1), text: [entryCard(entries[0], { user, today, custom, title: '↩️ *Back again*' }), owed, billLines].filter(Boolean).join('\n\n') };
   }
-  return lines.join('\n');
+  const lines = [
+    `↩️ *Back again*${entries.length ? `: ${plural(entries.length, 'entry', 'entries')}, ${formatMoney(entries.reduce((n, e) => n + e.homeTotal, 0), user.currency)} in total` : ''}`,
+    ...entries.slice(0, SHOWN).map(e => entryLine(e, user, today, custom)), entries.length > SHOWN && `… and ${entries.length - SHOWN} more`,
+    moved && `🔁 ${plural(moved, 'transfer')} between your accounts`,
+  ].filter(Boolean).join('\n');
+  return { note, entries, text: [lines, billLines].filter(Boolean).join('\n\n') };
+}
+
+/** Say what came of it, and note how to take that back again. */
+async function answer(ctx, { text, note, entries = [], kept, buttons = backButton(kept) }) {
+  const messageId = await ctx.reply(text, buttons);
+  await Promise.all([ctx.remember(messageId, entries), ctx.done(note.kind, { ...note, messageId })]);
+}
+
+/**
+ * Put back what was deleted, and show it.
+ * @param {string|null} [kept] - as the service gave it; otherwise what went last
+ */
+export async function replyBack(ctx, kept = null) {
+  const back = await broughtBack(ctx, kept);
+  await (back ? answer(ctx, back) : ctx.reply("There is nothing left of that to bring back. I keep what you delete for 7 days. Send *recent* to see what is there now."));
+}
+
+/** Take back what one message added. Bills are noted as { id }, plus the earlier row in `before` when the bill already existed. */
+async function removeTogether(ctx, what) {
+  const removed = await deleteTogether(ctx.user, what);
+  const text = removedText(ctx, removed);
+  return text && { text, kept: removed.kept };
 }
 
 /** The money that moved along with an action. Someone may have removed it on the dashboard. */
@@ -56,12 +115,24 @@ async function dropTransfer(user, id) {
 
 const isGone = err => err instanceof UserError && err.code === 'NOT_FOUND';
 
-// How to reverse each kind of action. Returns the reply.
+/**
+ * @typedef {Object} Result - of taking something back
+ * @property {string} text - what to say about it
+ * @property {string} [kept] - what was deleted for it, and can come back
+ * @property {Object} [note] - what "undo" does next, when that is known
+ * @property {Object[]} [entries] - what the message shows
+ * @property {Object[]} [buttons]
+ */
+
+// How to reverse each kind of action. Gives a Result, or only its text; nothing when it is gone already.
 const REVERSE = {
-  async entries(ctx, { batchId, bills = [] }) {
-    const removed = await deleteBatch(ctx.user, batchId);
-    return [removedText(ctx, removed), bills.length && await reverseBills(ctx.user, bills)].filter(Boolean).join('\n') || null;
-  },
+  entries: (ctx, { batchId, bills }) => removeTogether(ctx, { batchId, bills }),
+  bills: (ctx, { bills }) => removeTogether(ctx, { bills }),
+  /** What was deleted comes back... */
+  removed: (ctx, { kept }) => broughtBack(ctx, kept),
+  undone: (ctx, { kept }) => (kept ? broughtBack(ctx, kept) : null),
+  /** ...and goes again. */
+  back: (ctx, { ids, batchId, bills }) => removeTogether(ctx, { ids, batchId, bills }),
   async change(ctx, { id, before, rule, shares }) {
     const { user, today, custom } = ctx;
     const { entry } = await updateEntry(user, id, before, { learn: false, today });
@@ -70,7 +141,6 @@ const REVERSE = {
     else if (rule) await deleteRule(user.id, rule.id);
     return entryCard(entry, { user, today, custom, title: '↩️ *Changed back*' });
   },
-  bills: (ctx, { bills }) => reverseBills(ctx.user, bills),
   async split(ctx, { id, before }) {
     if (before) return restoreShares(ctx.user, id, before).then(() => '↩️ It is shared the way it was before.');
     return (await dropShares(ctx.user, id, { isClaim: false })).length ? '↩️ No longer split. Nobody owes you for it.' : null;
@@ -117,7 +187,8 @@ const REVERSE = {
   async several(ctx, { list }) {
     const lines = [];
     for (const { kind, ...data } of [...list].reverse()) {
-      lines.unshift(await REVERSE[kind](ctx, data).catch(err => { if (isGone(err)) return null; throw err; }));
+      const result = await REVERSE[kind](ctx, data).catch(err => { if (isGone(err)) return null; throw err; });
+      lines.unshift(result?.text ?? result);
     }
     // What is in an account changed again with each thing that was taken back after it.
     const ids = new Set(list.filter(({ kind, before }) => kind === 'balance' && before).map(({ id }) => id));
@@ -126,7 +197,23 @@ const REVERSE = {
     const texts = lines.filter(Boolean).join('\n').split('\n').filter(line => !old.some(name => line.startsWith(`${name}:`)));
     return [...new Set(texts), ...accounts.map(a => accountLine(a, ctx.user.currency))].join('\n') || null;
   },
-  async goal(ctx, { id }) { return `↩️ Removed the goal ${(await deleteGoal(ctx.user, id)).name}.`; },
+  async goal(ctx, { id }) {
+    const { name, kept } = await deleteGoal(ctx.user, id);
+    return { text: `↩️ Removed the goal ${name}.`, kept };
+  },
+  async category(ctx, { key }) {
+    const removed = await removeCategory(ctx.user.id, key);
+    return removed && { text: `↩️ Removed the category ${categoryLabel(key)}.`, kept: removed.kept };
+  },
+  async rule(ctx, { merchant, category }) {
+    await learnRule(ctx.user.id, merchant, category);
+    return `↩️ *${merchant}* is always ${categoryLabel(category)} again.`;
+  },
+  async settings(ctx, { before }) {
+    await updateUser(ctx.user, before);
+    if (!('monthlyIncome' in before)) return '↩️ Set back to what it was.';
+    return `↩️ Your monthly income is ${before.monthlyIncome ? `back at ${formatMoney(before.monthlyIncome, ctx.user.currency, { decimals: 0 })}` : 'not set any more'}.`;
+  },
   async saving(ctx, { id, amount }) {
     const goal = await contribute(ctx.user, id, -amount);
     return `↩️ Taken back. ${goal.name} stands at ${formatMoney(goal.saved, ctx.user.currency, { decimals: 0 })}.`;
@@ -136,43 +223,51 @@ const REVERSE = {
     if (others.length) return `↩️ Those ${others.length + 1} budgets are as they were before.`;
     return before ? `↩️ The budget is back at ${formatMoney(before.amount, ctx.user.currency, { decimals: 0 })}.` : '↩️ Budget removed.';
   },
-  async trip(ctx, { id }) { await deleteTrip(ctx.user, id); return '↩️ Trip removed.'; },
+  trip: async (ctx, { id }) => ({ text: '↩️ Trip removed.', kept: (await deleteTrip(ctx.user, id)).kept }),
   // Things that cannot be brought back, so "undo" does not touch something else.
   final: (_ctx, { text }) => text || "I can't bring that back. Please add it again.",
 };
 
 /**
  * Reverse a noted action.
- * @param {{ quiet?: boolean }} [options] - quiet: say nothing, and return whether it worked
+ * @param {{ quiet?: boolean, isDelete?: boolean }} [options] - quiet: say nothing, and return whether it worked;
+ *   isDelete: they said "delete that", so a following "undo" brings it back
  */
-export async function reverse(ctx, { kind, ...data }, { quiet = false } = {}) {
-  let text = null;
+export async function reverse(ctx, { kind, ...data }, { quiet = false, isDelete = false } = {}) {
+  let result = null;
   try {
-    text = await REVERSE[kind]?.(ctx, data);
+    result = await REVERSE[kind]?.(ctx, data);
   } catch (err) {
     if (!isGone(err)) throw err;
   }
-  if (quiet) return Boolean(text);
-  await ctx.reply(text || 'That is no longer there.');
+  if (quiet) return Boolean(result);
+  if (!result) await ctx.reply('That is no longer there.');
+  else {
+    // Another "undo" is about what came before it. "Undo undo" does it again, and so does the button.
+    const { text = result, kept, note = isDelete && kept ? { kind: 'removed', kept } : { kind: 'undone', kept, said: data.said }, ...rest } = result;
+    await answer(ctx, { text, note, kept, ...rest });
+  }
   return true;
 }
 
 /** Someone said "undo" (or "delete that") straight after an action. */
 export async function undoLast(ctx, note, text) {
-  if (note.kind === 'failed') return askWhatToUndo(ctx); // nothing came of the last message
+  const isDelete = !/^undo/i.test(text);
+  // Nothing came of the last message, or that one took something away, and they want something else to go as well.
+  if (['failed', 'asked', 'undone'].includes(note.kind) || (note.kind === 'removed' && isDelete)) return askWhatToUndo(ctx);
   // "Delete that" after a change means the expense, not the change.
-  if (note.kind === 'change' && !/^undo/i.test(text)) {
-    await ctx.reply(removedText(ctx, { entries: [await deleteEntry(ctx.user, note.id)] }));
-    return ctx.done('final');
-  }
-  return reverse(ctx, note);
+  if (note.kind === 'change' && isDelete) return replyRemoved(ctx, await deleteEntry(ctx.user, note.id));
+  return reverse(ctx, note, { isDelete });
 }
 
 /** No idea what "undo" is about: show the newest expense and ask. */
 export async function askWhatToUndo(ctx) {
   const entry = await latestEntry(ctx.user);
   if (!entry) return ctx.reply('There is nothing recent to undo. Reply *undo* to one of my messages to remove an older expense.');
-  return ctx.reply(`Remove this one?\n${entryLine(entry, ctx.user, ctx.today, ctx.custom)}`, [
-    { id: `ed:${entry.id}:delete`, title: '🗑️ Remove' }, { id: `edit:${entry.id}`, title: '✏️ Edit instead' },
-  ]);
+  return askToDelete(ctx, entry, 'Remove');
 }
+
+/** Names and amounts are easily mixed up, so this shows which one it is first. */
+export const askToDelete = (ctx, entry, word = 'Delete') => ctx.ask(`${word} this one?\n${entryLine(entry, ctx.user, ctx.today, ctx.custom)}`, [
+  { id: `ed:${entry.id}:delete`, title: `🗑️ ${word}`, also: '(?:delete|remove|scrap|drop)(?: (?:it|that|this))?(?: one)?', isYes: true }, { id: `edit:${entry.id}`, title: '✏️ Edit instead' },
+]);

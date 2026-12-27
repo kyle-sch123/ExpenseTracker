@@ -8,8 +8,8 @@ Made for South Africa (rand, SARS tax years, VAT, local shops and banks). Runs o
 
 | | For example |
 |---|---|
-| **Log** an expense by text, voice note, photo or PDF | `R250 petrol at Engen yesterday, card` |
-| **Fix** it by just saying so | `it was 50` · `change coffee to 50` · `category fuel` · `undo` |
+| **Log** an expense by text, voice note, photo or PDF | `R250 petrol at Engen yesterday, card` · `coffee 45, taxi 30 and Sam paid me 200` |
+| **Fix** it by just saying so | `it was 50` · `change coffee to 50` · `category fuel` · `undo` · `bring back lunch` |
 | **Ask** in your own words | `how much did I spend on fuel last month?` |
 | **Budget**, with a warning at 80% and 100% | `budget groceries 3000` |
 | **Never miss a bill**: monthly, once, or in parts | `bill netflix 199 monthly` · `remind me to pay the plumber 850 on friday` · `laptop 4800 in 10x` · `paid half the rent` |
@@ -64,7 +64,7 @@ createdb -O tracker tracker_test && createdb -O tracker tracker_demo_test
 
 npm install && npx prisma generate
 npm run demo     # the whole app with sample data; open the address it prints
-npm test         # about 1,100 tests, about 30 seconds
+npm test         # about 1,300 tests, about 30 seconds
 ```
 
 To run it for real, copy `.env.example` to `.env`, fill it in, then `npm run build && npm start`.
@@ -130,6 +130,7 @@ In a household everyone sees what the others share, but only the person who logg
 - Messages count only when Meta signed them. Without `META_APP_SECRET`, a live server refuses all messages.
 - Slips are in a private bucket and shown through links that expire. The tables can't be reached through Supabase's public API.
 - `my data` sends you a copy. `delete my data` erases all of it, slips included.
+- Anything else you delete can come back for 7 days, and is then erased with its slips. *Erase these now*, in Settings on the dashboard, does that at once.
 - Photos, voice notes and long sentences go to Google Gemini. On its free plan Google may use them to improve its products, so tell the people you invite.
 
 ## Limits of the free plans

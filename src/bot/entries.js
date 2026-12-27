@@ -5,7 +5,7 @@ import { nanoid } from 'nanoid';
 import prisma from '../db.js';
 import { UserError } from '../utils/errors.js';
 import { formatMoney, round2 } from '../utils/money.js';
-import { cut, listOf } from '../utils/text.js';
+import { cut } from '../utils/text.js';
 import { addDays, extractDate, formatDay, fromYmd, readDeadline, relativeDay, todayIn, toYmd } from '../utils/dates.js';
 import {
   EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryEmoji, categoryLabel, matchCategory,
@@ -13,7 +13,7 @@ import {
 import {
   createEntries, deleteBatch, deleteEntry, latestEntry, ownEntry, payInFull, resolveReview, updateEntry,
 } from '../services/expenses.js';
-import { askWhatToUndo, removedText, restorePatch, reverse } from './undo.js';
+import { askWhatToUndo, replyBack, replyRemoved, restorePatch, reverse } from './undo.js';
 import { listAccounts, withCards } from '../services/accounts.js';
 import { asListed, claimEntry, dropShares, firstName, lastClaimant, nameKey, shareEntry, sharesOf, splitEntry } from '../services/debts.js';
 import { getHousehold, memberName } from '../services/household.js';
@@ -25,7 +25,7 @@ import { merchantKey, normalizeMerchant } from '../config/merchants.js';
 import { inOwnMoney } from './amounts.js';
 import { isUndo, parseCorrection, readPlace, readPromises, shopName } from './corrections.js';
 import { firstDueDate, extractAmount, parseQuickAdd } from './quickAdd.js';
-import { REVIEW_TEXT, accountLine, asSlip, batchCard, billNote, cardLines, dividedCard, entryAmount, entryButtons, entryCard, entryLine, strayNote } from './messages.js';
+import { REVIEW_TEXT, accountLine, asSlip, batchCard, billNote, cardLines, dividedCard, entryAmount, entryButtons, entryCard, entryLine, owedText, strayNote } from './messages.js';
 
 const paragraphs = (...parts) => parts.flat().filter(Boolean).join('\n\n');
 
@@ -303,17 +303,6 @@ export async function answerSlip(ctx, { id }, text) {
   return true;
 }
 
-/** "Sam and Alex each owe you R 100", "Acme owes you R 75 and Bob R 112.50". Of a refund: "you owe Sam and Alex R 50 each" */
-function owedText(shares, currency) {
-  const sum = ({ amount }) => `*${formatMoney(Math.abs(amount), currency)}*`;
-  const isEqual = shares.every(s => s.amount === shares[0].amount);
-  if (shares[0].amount < 0) {
-    return `you owe ${isEqual ? `${listOf(shares.map(s => s.person))} ${sum(shares[0])}${shares.length > 1 ? ' each' : ''}` : listOf(shares.map(s => `${s.person} ${sum(s)}`))}`;
-  }
-  if (isEqual) return `${listOf(shares.map(s => s.person))} ${shares.length === 1 ? 'owes' : 'each owe'} you ${sum(shares[0])}`;
-  return listOf(shares.map((s, i) => `${s.person} ${i ? '' : 'owes you '}${sum(s)}`));
-}
-
 /** A note for "undo". Shares that were there before come back then, to the cent. */
 const splitDone = (ctx, entry, before) => ctx.done('split', { id: entry.id, ...(before.some(d => !d.isClaim && !d.settledAt) && { before }) });
 const splitText = (ctx, shares) => `🤝 Split: ${owedText(shares, ctx.user.currency)}. Send *owed* to see who owes what.`;
@@ -450,9 +439,10 @@ export async function repliedEntries(ctx) {
 export async function justNow(ctx) {
   const [replied, ...more] = await repliedEntries(ctx) || [];
   if (replied) return more.length || replied.type !== 'expense' ? null : replied;
-  if (ctx.replyTo || (ctx.last && !['entries', 'split', 'change'].includes(ctx.last.kind))) return null;
+  const last = ctx.last?.kind === 'undone' ? null : ctx.last;
+  if (ctx.replyTo || (last && !['entries', 'split', 'change', 'back'].includes(last.kind))) return null;
   const entry = await latestEntry(ctx.user);
-  return entry?.type === 'expense' && Date.now() - entry.createdAt < (ctx.last ? 24 * 60 : 10) * 60_000 ? entry : null;
+  return entry?.type === 'expense' && Date.now() - entry.createdAt < (last ? 24 * 60 : 10) * 60_000 ? entry : null;
 }
 
 /**
@@ -524,7 +514,7 @@ export async function tryCorrection(ctx, text) {
     return true;
   }
   if (change.action === 'undo') {
-    if (replied) await replyRemoved(ctx, replied.length === 1 ? { entries: [await deleteEntry(user, replied[0].id)] } : await deleteBatch(user, replied[0].batchId));
+    if (replied) await replyRemoved(ctx, replied.length === 1 ? await deleteEntry(user, replied[0].id) : await deleteBatch(user, replied[0].batchId));
     else if (ctx.replyTo) await ctx.reply(unknownMessage);
     else await askWhatToUndo(ctx);
     return true;
@@ -626,11 +616,6 @@ async function applyPatch(ctx, id, patch, { learn } = {}) {
   ]);
 }
 
-async function replyRemoved(ctx, removed) {
-  await ctx.reply(removedText(ctx, removed));
-  await ctx.done('final');
-}
-
 /** Make a bill of an entry, which counts as its latest payment. */
 async function billFrom(ctx, entry, recurring) {
   const paidOn = toYmd(entry.date);
@@ -721,14 +706,14 @@ async function answerMenu(ctx, entry, text) {
   const isNew = parseQuickAdd(text, ctx)?.some(e => e.merchant);
   const change = field?.action === 'ask' ? field : parseCorrection(text, { ...ctx, replying: !isNew });
   if (change?.action !== 'undo') return Boolean(change) && applyChange(ctx, entry, change, text);
-  await replyRemoved(ctx, { entries: [await deleteEntry(ctx.user, entry.id)] });
+  await replyRemoved(ctx, await deleteEntry(ctx.user, entry.id));
   return true;
 }
 
 async function chooseEdit(ctx, id, field) {
   const { user } = ctx;
   const entry = await ownEntry(user, id);
-  if (field === 'delete') return replyRemoved(ctx, { entries: [await deleteEntry(user, id)] });
+  if (field === 'delete') return replyRemoved(ctx, await deleteEntry(user, id));
   if (field === 'business') return applyPatch(ctx, id, { isBusiness: !entry.isBusiness });
   if (field === 'private') return applyPatch(ctx, id, { isPrivate: Boolean(entry.householdId) });
   if (field === 'repeat') return repeatEntry(ctx, entry, { frequency: 'monthly' });
@@ -752,8 +737,10 @@ export async function answerEdit(ctx, { id, field }, text) {
   const isNew = (parseQuickAdd(text, ctx) || []).some(e => e.merchant && !e.unsure);
   if (isNew && (field === 'payment' || (field === 'category' && !/^(?:r|[$€£])?\s?\d/i.test(text)))) return false; // "200 gifts" is a part of it
   if (isNew && field === 'shop') {
-    await openEdit(ctx, { id, field });
-    await ctx.reply(`Is *${cut(text, 100)}* the new name, or a new expense?`, [{ id: cut(`as:${id}:shop: ${text}`, 256), title: '✏️ The new name' }, { id: cut(`log:${text}`, 256), title: '➕ A new expense' }]);
+    await ctx.ask(`Is *${cut(text, 100)}* the new name, or a new expense?`, [
+      { id: cut(`as:${id}:shop: ${text}`, 256), title: '✏️ The new name', also: '(?:the |its |a )?(?:new )?name' },
+      { id: cut(`log:${text}`, 256), title: '➕ A new expense', also: '(?:no )?(?:an? )?(?:new|another)(?: (?:one|expense))?|expense' },
+    ]);
     return true;
   }
   const patches = {
@@ -826,6 +813,12 @@ export async function showReview(ctx, intro) {
   return ctx.remember(id, [entry]);
 }
 
+/** What the last message did, also while a question is open. */
+async function lastDone(user) {
+  const session = await getSession(user.phone);
+  return session?.step === 'done' ? session.data : session?.data?.last;
+}
+
 /** Handle a tapped button or menu row about an entry. Returns false if it is not one. */
 export async function handleEntryAction(ctx, id) {
   const { user } = ctx;
@@ -833,13 +826,12 @@ export async function handleEntryAction(ctx, id) {
   try {
     switch (action) {
       case 'undo': {
-        const removed = await deleteBatch(user, a);
-        await (removed.entries.length || removed.moved ? replyRemoved(ctx, removed) : ctx.reply(goneText));
-        return true;
+        const note = await lastDone(user);
+        // With what else that message did, such as making a bill of it.
+        return reverse(ctx, note?.kind === 'entries' && note.batchId === a ? note : { kind: 'entries', batchId: a });
       }
       case 'revert': {
-        const session = await getSession(user.phone);
-        const note = session?.step === 'done' ? session.data : session?.data.last;
+        const note = await lastDone(user);
         if (note?.kind === 'change' && note.id === a) {
           await clearSession(user.phone);
           return reverse(ctx, note);
@@ -879,11 +871,17 @@ export async function handleEntryAction(ctx, id) {
         await ctx.reply(bill ? billNote(bill, ctx.today) : '👍 That bill is already sorted.');
         return true;
       }
-      case 'ok': await resolveReview(user, a, 'ok'); await showReview(ctx, '👍 Marked as right.'); return true;
-      case 'rev': await deleteEntry(user, b); await showReview(ctx, '🗑️ Removed.'); return true;
+      case 'ok': await resolveReview(user, a); await showReview(ctx, '👍 Marked as right.'); return true;
+      case 'back': await replyBack(ctx, a); return true;
+      case 'rev': {
+        const { kept } = await deleteEntry(user, b);
+        await showReview(ctx, '🗑️ Removed.');
+        if (kept) await ctx.done('removed', { kept });
+        return true;
+      }
       case 'dup':
-        await resolveReview(user, b, a === 'del' ? 'delete' : 'keep');
-        await ctx.reply(a === 'del' ? '🗑️ Removed the duplicate.' : '👍 Kept both.');
+        if (a === 'del') await replyRemoved(ctx, await deleteEntry(user, b), '🗑️ Removed the duplicate.');
+        else { await resolveReview(user, b); await ctx.reply('👍 Kept both.'); }
         return true;
       case 'past': {
         const rule = await prisma.merchantRule.findFirst({ where: { id: a, userId: user.id } });

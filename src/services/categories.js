@@ -5,6 +5,7 @@ import {
   EXPENSE_CATEGORIES, INCOME_CATEGORIES, builtInCategory, categoryLabel, isIncomeCategory, matchCategory,
 } from '../config/categories.js';
 import { findMerchant } from '../config/merchants.js';
+import { keep } from './removed.js';
 
 const PALETTE = ['#f59e0b', '#10b981', '#6366f1', '#ec4899', '#14b8a6', '#f43f5e', '#84cc16', '#8b5cf6'];
 
@@ -70,13 +71,21 @@ export const removeCategory = inTurn(async (userId, name, moveTo = 'other') => {
   const existing = (await customCategories(userId)).find(c => c.name === key);
   if (!existing) return null;
   if (moveTo === key || !(await isValidCategory(userId, moveTo))) moveTo = 'other';
+  const where = { userId, category: key };
+  const [entries, bills, merchantRule, budget] = await Promise.all([
+    prisma.receipt.findMany({ where, select: { id: true } }), prisma.recurring.findMany({ where, select: { id: true } }),
+    prisma.merchantRule.findMany({ where }), prisma.budget.findMany({ where }),
+  ]);
+  const were = (model, rows) => ({ model, ids: rows.map(r => r.id), data: { category: key }, now: { category: moveTo } });
+  const kept = keep(userId, { category: [existing], merchantRule, budget }, { was: [were('receipt', entries), were('recurring', bills)] });
   const [moved] = await prisma.$transaction([
-    prisma.receipt.updateMany({ where: { userId, category: key }, data: { category: moveTo } }),
-    prisma.recurring.updateMany({ where: { userId, category: key }, data: { category: moveTo } }),
-    prisma.merchantRule.deleteMany({ where: { userId, category: key } }),
-    prisma.budget.deleteMany({ where: { userId, category: key } }),
+    prisma.receipt.updateMany({ where, data: { category: moveTo } }),
+    prisma.recurring.updateMany({ where, data: { category: moveTo } }),
+    prisma.merchantRule.deleteMany({ where }),
+    prisma.budget.deleteMany({ where }),
     prisma.category.delete({ where: { id: existing.id } }),
+    kept.save,
   ]);
   forget();
-  return { key, moved: moved.count, movedTo: moveTo };
+  return { key, moved: moved.count, movedTo: moveTo, kept: kept.id };
 });

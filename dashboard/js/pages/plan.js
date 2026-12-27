@@ -2,6 +2,7 @@
 
 import { h, icon, replace } from '../dom.js';
 import { api } from '../api.js';
+import { confirmDelete } from '../deleted.js';
 import { app, category, categoriesOf } from '../store.js';
 import { aboutHome, billText, currencyOptions, isOnce, money, parseAmount, plural, rands, rhythm } from '../format.js';
 import { dueText, formatDay, monthName, shiftMonth } from '../dates.js';
@@ -191,10 +192,10 @@ function bills(url) {
         h('div', { class: 'row' }, actions,
           !isDone && h('button', { type: 'button', class: 'btn', onclick: () => billForm(b) }, icon('edit', { size: 16 }), 'Change'),
           h('button', {
-            type: 'button', class: 'btn btn-danger-quiet', onclick: () => confirmDialog({
+            type: 'button', class: 'btn btn-danger-quiet', onclick: () => confirmDelete({
               title: `Delete the bill ${b.merchant}?`, text: `${b.merchant} (${money(b.amount, b.currency)} ${rhythm(b).toLowerCase()}) is no longer tracked and you get no reminders for it. Payments you already logged stay.`,
-              confirm: 'Delete bill', work: () => api(`/bills/${b.id}`, { method: 'DELETE' }),
-            }).then(ok => { if (ok) { toast(`Deleted ${b.merchant}.`); reload(); } }),
+              confirm: 'Delete bill',
+            }, `/bills/${b.id}`, `Deleted ${b.merchant}.`, reload),
           }, icon('trash', { size: 16 }), 'Delete…')))));
   }
 
@@ -291,10 +292,10 @@ function goals(url) {
         g.saved > 0 && h('button', { type: 'button', class: 'btn', text: 'Take out', onclick: () => moveMoney(g, -1) }),
         h('span', { class: 'pair push' }, h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Change the goal ${g.name}`, onclick: () => goalForm(g) }, icon('edit', { size: 18 })),
         h('button', {
-          type: 'button', class: 'icon-btn', 'aria-label': `Delete the goal ${g.name}`, onclick: () => confirmDialog({
+          type: 'button', class: 'icon-btn', 'aria-label': `Delete the goal ${g.name}`, onclick: () => confirmDelete({
             title: `Delete the goal ${g.name}?`, text: `The goal and its record of ${money(g.saved)} saved are removed. This only removes the tracking; no money moves.`,
-            confirm: 'Delete goal', work: () => api(`/goals/${g.id}`, { method: 'DELETE' }),
-          }).then(ok => { if (ok) { toast(`Deleted ${g.name}.`); reload(); } }),
+            confirm: 'Delete goal',
+          }, `/goals/${g.id}`, `Deleted ${g.name}.`, reload),
         }, icon('trash', { size: 18 })))))))];
   }, { skeleton: () => skeletonRows(4) });
   reload().then(() => openIfAsked(url, () => goalForm()));

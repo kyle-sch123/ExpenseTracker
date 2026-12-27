@@ -2,6 +2,7 @@
 
 import { h, icon, replace } from '../dom.js';
 import { api, ApiError } from '../api.js';
+import { confirmDelete } from '../deleted.js';
 import { app } from '../store.js';
 import { money, moneyShort, parseAmount, plural } from '../format.js';
 import { diffDays, formatDay, taxYearOf } from '../dates.js';
@@ -9,7 +10,7 @@ import { link, navigate } from '../router.js';
 import { periodLabel, periodPicker, periodQuery, readPeriod, setPeriod } from '../period.js';
 import { dotChart } from '../charts.js';
 import { download } from '../download.js';
-import { actionButton, busy, checkbox, confirmDialog, empty, field, formAlert, formDialog, loadInto, notice, skeletonRows, toast } from '../ui.js';
+import { actionButton, busy, checkbox, empty, field, formAlert, formDialog, loadInto, notice, skeletonRows, toast } from '../ui.js';
 
 const TABS = [['downloads', 'Downloads'], ['tax', 'Tax year'], ['logbook', 'Logbook'], ['prices', 'Prices']];
 const RENDER = { downloads, tax, logbook, prices };
@@ -200,10 +201,10 @@ function logbook(url) {
               h('td', { class: 'nowrap', text: formatDay(t.date, { today: app.today }) }), h('td', { text: t.origin || '–' }), h('td', { text: t.destination || '–' }), h('td', { text: t.reason || '–' }),
               h('td', { text: t.isBusiness ? 'Business' : 'Private' }), h('td', { class: 'right num', text: `${t.km.toLocaleString('en-US')} km` }),
               h('td', { class: 'right' }, h('button', {
-                type: 'button', class: 'icon-btn', 'aria-label': `Remove the trip of ${formatDay(t.date)} to ${t.destination || 'somewhere'}`, onclick: () => confirmDialog({
+                type: 'button', class: 'icon-btn', 'aria-label': `Remove the trip of ${formatDay(t.date)} to ${t.destination || 'somewhere'}`, onclick: () => confirmDelete({
                   title: `Remove the trip of ${formatDay(t.date)}?`, text: `${t.km} km${t.destination ? ` to ${t.destination}` : ''} is taken out of the logbook.`,
-                  confirm: 'Remove trip', work: () => api(`/trips/${t.id}`, { method: 'DELETE' }),
-                }).then(ok => { if (ok) { toast('Trip removed.'); reload(); } }),
+                  confirm: 'Remove trip',
+                }, `/trips/${t.id}`, 'Trip removed.', reload),
               }, icon('trash', { size: 18 }))))))))
           : empty({ title: 'No trips in this tax year', text: 'Log each business trip with its distance, where it went and why. That is what SARS asks for in a logbook.', actions: [h('button', { type: 'button', class: 'btn btn-primary', text: 'Add a trip', onclick: () => tripForm() })] })),
       data.readings.length > 0 && h('section', { class: 'card stack-sm' }, h('h2', { class: 'card-title', text: 'Odometer readings' }),

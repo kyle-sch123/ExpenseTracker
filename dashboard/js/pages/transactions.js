@@ -3,6 +3,7 @@
 
 import { h, icon, replace } from '../dom.js';
 import { api } from '../api.js';
+import { undoDelete } from '../deleted.js';
 import { app, category, categoriesOf, loadProfile, memberName } from '../store.js';
 import { billText, currencyOptions, money, parseAmount as parseMoney, plural } from '../format.js';
 import { formatDay, relativeDay } from '../dates.js';
@@ -291,7 +292,7 @@ function renderBulk(entries) {
   if (!box) return;
   if (!entries.length) { replace(box); return; }
   const ids = entries.map(e => e.id);
-  const done = (text, changed) => { toast(changed === ids.length ? text : `${text} ${ids.length - changed} could not be changed.`); refreshList(); loadProfile().catch(() => {}); };
+  const done = (text, changed, more) => { toast(changed === ids.length ? text : `${text} ${ids.length - changed} could not be changed.`, more); refreshList(); loadProfile().catch(() => {}); };
   const toCheck = entries.filter(e => e.needsReview).length;
   replace(box, h('div', { class: 'bulk', role: 'region', 'aria-label': 'Selected entries' },
     h('strong', { text: `${ids.length} selected` }),
@@ -305,9 +306,12 @@ function renderBulk(entries) {
         type: 'button', class: 'btn btn-danger-quiet', text: 'Delete…',
         onclick: () => confirmDialog({
           title: `Delete ${plural(ids.length, 'entry', 'entries')}?`,
-          text: `${entries.slice(0, 3).map(e => `${e.merchant} (${money(e.total, e.currency)})`).join(', ')}${ids.length > 3 ? ` and ${ids.length - 3} more` : ''} will be removed for good, together with their slips. This cannot be undone.`,
+          text: `${entries.slice(0, 3).map(e => `${e.merchant} (${money(e.total, e.currency)})`).join(', ')}${ids.length > 3 ? ` and ${ids.length - 3} more` : ''} will be deleted, together with their slips. You can bring them back for 7 days, in Settings.`,
           confirm: `Delete ${plural(ids.length, 'entry', 'entries')}`,
-          work: async () => { const { changed } = await api('/receipts/bulk', { method: 'POST', body: { ids, action: 'delete' } }); done(`${plural(changed, 'entry', 'entries')} deleted.`, changed); },
+          work: async () => {
+            const { changed, kept } = await api('/receipts/bulk', { method: 'POST', body: { ids, action: 'delete' } });
+            done(`${plural(changed, 'entry', 'entries')} deleted.`, changed, undoDelete(kept, refreshAll));
+          },
         }),
       }))));
 }

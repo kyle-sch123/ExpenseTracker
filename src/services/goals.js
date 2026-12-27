@@ -9,6 +9,7 @@ import { fromYmd, isYmd, toYmd } from '../utils/dates.js';
 import { inTurn } from '../utils/turns.js';
 import { oneLine } from '../utils/text.js';
 import { normalizeMerchant } from '../config/merchants.js';
+import { keep } from './removed.js';
 import { checkRoom } from './room.js';
 
 function clean({ name, target, deadline }) {
@@ -84,10 +85,12 @@ export const updateGoal = inTurn(async (user, id, input) => {
   return prisma.goal.update({ where: { id: goal.id }, data });
 });
 
+/** @returns {Promise<Object>} the goal, with `kept` to bring it back with (restore.js) */
 export const deleteGoal = inTurn(async (user, id) => {
   const goal = await ownGoal(user, id);
-  await prisma.goal.delete({ where: { id: goal.id } });
-  return goal;
+  const kept = keep(user.id, { goal: [goal], goalEntry: await prisma.goalEntry.findMany({ where: { goalId: goal.id } }) });
+  await prisma.$transaction([kept.save, prisma.goal.delete({ where: { id: goal.id } })]);
+  return { ...goal, kept: kept.id };
 });
 
 /** Add to a goal, or take out with a negative amount. */

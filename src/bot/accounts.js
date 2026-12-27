@@ -187,7 +187,7 @@ async function addAccount(ctx, text) {
 async function dropAccount(ctx, name) {
   const account = tidy(name) && findAccount(await ownAccounts(ctx.user), tidy(name));
   if (!account) return false;
-  return ctx.reply(`Remove the account *${account.name}*? What you logged stays.`, [{ id: `acct:del:${account.id}`, title: '🗑️ Remove it' }, { id: 'cmd:balance', title: 'Keep it' }]);
+  return ctx.ask(`Remove the account *${account.name}*? What you logged stays.`, [{ id: `acct:del:${account.id}`, title: '🗑️ Remove it', isYes: true }, { id: 'never-mind', title: 'Keep it', isNo: true }]);
 }
 
 // ── Moving money ─────────────────────────────────────────────────────────────

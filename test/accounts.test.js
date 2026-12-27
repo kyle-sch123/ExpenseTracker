@@ -222,7 +222,8 @@ test('a bank statement: withdrawals and transfers move money, the rest is spent 
   await call('POST', '/import/commit', { rows: second.rows.filter(r => r.include), accountId: savings.id });
   assert.equal((await balances())['Holiday savings'], 412);
 
-  assert.deepEqual(await call('DELETE', `/batches/${batchId}`), { removed: 3, moved: 3 });
+  const { kept, ...gone } = await call('DELETE', `/batches/${batchId}`);
+  assert.deepEqual(gone, { removed: 3, moved: 3 });
   assert.deepEqual(await balances(), { Cheque: 9600, Cash: 0, 'Holiday savings': 412, Visa: -3000 });
 });
 
@@ -345,6 +346,10 @@ test('chat: a statement says what only moves, and undo takes that back too', asy
   assert.match((await app.say(user, 'yes'))[0].text, /Saved 1 transaction and 1 transfer between your accounts/);
   assert.deepEqual(await balances(), { Cheque: 9480, Savings: 400 });
   assert.match((await app.say(user, 'undo'))[0].text, /Removed 1 entry, R 120\.00 in total, and 1 transfer between your accounts/);
+  assert.deepEqual(await balances(), { Cheque: 10000, Savings: 0 });
+  assert.match((await app.say(user, 'undo undo'))[0].text, /Back again\*: 1 entry, R 120\.00 in total[^]*🔁 1 transfer between your accounts/);
+  assert.deepEqual(await balances(), { Cheque: 9480, Savings: 400 });
+  assert.match((await app.say(user, 'undo'))[0].text, /Removed 1 entry, R 120\.00 in total, and 1 transfer/);
   assert.deepEqual(await balances(), { Cheque: 10000, Savings: 0 });
   await send([`${day(0)},-400.00,TRANSFER TO SAVINGS`]);
   assert.match((await app.say(user, 'yes'))[0].text, /✅ Saved 1 transfer between your accounts/);

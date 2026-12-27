@@ -17,7 +17,7 @@ import {
 } from '../services/analytics.js';
 import { budgetName, budgetStatus, describeBudget, removeBudget, setBudget } from '../services/budgets.js';
 import { addCategory, listCategories, removeCategory } from '../services/categories.js';
-import { clearSession, setSession } from '../services/conversationState.js';
+import { setSession } from '../services/conversationState.js';
 import { listAccounts, together } from '../services/accounts.js';
 import { isCalled, nameKey, openDebts } from '../services/debts.js';
 import { changeCurrency } from '../services/expenses.js';
@@ -37,12 +37,14 @@ import { goalDeadline, nameOfPlace, readName } from './corrections.js';
 import { extractAmount, takePrivate } from './quickAdd.js';
 import { ACCOUNT_COMMANDS, moved, showAccounts } from './accounts.js';
 import { BILL_COMMANDS, stopBill } from './bills.js';
+import { BACK_COMMANDS } from './bringBack.js';
 import { CARD_COMMANDS } from './cards.js';
 import { findNamed, notTheirsNote, showReview } from './entries.js';
 import { HELP, HELP_MENU, HELP_TOPIC_MENU, accountLine, clean, entryLine, helpAbout, money, plural } from './messages.js';
 import { EVERYONE, FULL_NAME, PARTNER } from './names.js';
 import { PEOPLE_COMMANDS } from './people.js';
 import { SHARING_COMMANDS } from './sharing.js';
+import { askToDelete, replyRemoved } from './undo.js';
 
 const bar = percent => '▓'.repeat(Math.min(10, Math.max(0, Math.round(percent / 10)))) + '░'.repeat(10 - Math.min(10, Math.max(0, Math.round(percent / 10))));
 
@@ -341,8 +343,8 @@ async function dropBudget(ctx, text) {
   if (fitting.length > 1) return ctx.reply(`Which one: ${fitting.map(b => `*remove budget ${b.label.toLowerCase()}*`).join(' or ')}?`);
   const [match] = fitting;
   if (!match) return ctx.reply('I could not find that budget. Send *budgets* to see them.');
-  await removeBudget(ctx.user, match.id);
-  await ctx.done('final', { text: `Send *budget ${match.label.toLowerCase()} ${match.amount}* to set it again.` });
+  const { carryFrom, carried } = await removeBudget(ctx.user, match.id);
+  await ctx.done('budget', { id: match.id, before: { category: match.category, amount: match.amount, rollover: match.rollover, shared: match.shared, carry: { carryFrom, carried } } });
   return ctx.reply(`🗑️ Removed the budget for ${match.label}.`);
 }
 
@@ -363,9 +365,7 @@ async function deleteByName(ctx, said) {
     const answer = `🤔 I can't find ${what}, so nothing was removed. Send *recent* to see the latest ones.`;
     return named.amount ? ctx.refuse(answer) : ctx.reply(answer); // "it was 54" can then be about that amount
   }
-  return ctx.reply(`Delete this one?\n${entryLine(entry, ctx.user, ctx.today, ctx.custom)}`, [
-    { id: `ed:${entry.id}:delete`, title: '🗑️ Delete' }, { id: `edit:${entry.id}`, title: '✏️ Edit instead' },
-  ]);
+  return askToDelete(ctx, entry);
 }
 
 // ── Goals ────────────────────────────────────────────────────────────────────
@@ -450,9 +450,7 @@ async function save(ctx, text, sign = 1, loose = false) {
 async function dropGoal(ctx, name) {
   const found = await findGoal(ctx.user, name);
   if (!found) return ctx.reply('I could not find that goal. Send *goals* to see them.');
-  await deleteGoal(ctx.user, found.id);
-  await ctx.done('final');
-  return ctx.reply(`🗑️ Removed the goal ${found.name}.`);
+  return replyRemoved(ctx, await deleteGoal(ctx.user, found.id), `🗑️ Removed the goal ${found.name}.`);
 }
 
 // ── Travel ───────────────────────────────────────────────────────────────────
@@ -662,14 +660,14 @@ async function showCategories(ctx) {
 async function newCategory(ctx, text) {
   const emoji = text.match(/\p{Extended_Pictographic}(?:\ufe0f|\u200d\p{Extended_Pictographic})*/u)?.[0];
   const created = await addCategory(ctx.user.id, text.replace(emoji || '', ''), { emoji });
+  await ctx.done('category', { key: created.name });
   return ctx.reply(`${created.emoji} Added *${categoryLabel(created.name)}*. Use it like this: *${categoryLabel(created.name).toLowerCase()} 200*`);
 }
 
 async function dropCategory(ctx, name) {
   const removed = await removeCategory(ctx.user.id, name);
-  return ctx.reply(removed
-    ? `🗑️ Removed ${categoryLabel(removed.key)}.${removed.moved ? ` ${plural(removed.moved, 'expense')} moved to Other.` : ''}`
-    : 'You can only remove categories you added yourself. Send *categories* to see them.');
+  if (!removed) return ctx.reply('You can only remove categories you added yourself. Send *categories* to see them.');
+  return replyRemoved(ctx, removed, `🗑️ Removed ${categoryLabel(removed.key)}.${removed.moved ? ` ${plural(removed.moved, 'expense')} moved to Other.` : ''}`);
 }
 
 async function addRule(ctx, merchant, name) {
@@ -693,6 +691,7 @@ async function forget(ctx, name) {
   const rule = (await listRules(ctx.user.id)).find(r => r.match === merchantKey(name));
   if (!rule) return false;
   await deleteRule(ctx.user.id, rule.id);
+  await ctx.done('rule', { merchant: rule.merchant, category: rule.category });
   return ctx.reply(`👍 Forgot the rule for ${rule.merchant}.`);
 }
 
@@ -719,11 +718,11 @@ async function askToLeave(ctx) {
   const home = await getHousehold(ctx.user);
   if (!home) return ctx.reply('👪 You are not in a household. Start one with *create household*.');
   const isLast = home.members.length === 1;
-  return ctx.reply([
+  return ctx.ask([
     `Leave *${home.name}*?`,
     isLast ? 'You are the last one in it, so this closes it. Your expenses and its budgets stay with you.'
       : 'You no longer see what the others share. Your own expenses go with you and become private. The shared budgets stay with the others.',
-  ].join('\n'), [{ id: `leave:${home.id}`, title: '👋 Leave' }, { id: 'leave:no', title: 'Stay' }]);
+  ].join('\n'), [{ id: `leave:${home.id}`, title: '👋 Leave', isYes: true }, { id: 'leave:no', title: 'Stay', isNo: true }]);
 }
 
 /** The answer to that question. An old button is not about a household they joined since. */
@@ -797,6 +796,14 @@ Reminders: *${user.reminders ? 'on' : 'off'}* (*${user.reminders ? 'stop' : 'sta
 
 const NOT_A_NAME = /^(?:later|maybe|back|now|soon|today|tonight|tomorrow|please|pls|when|if|asap|on|at|after|before|in|a|an|the|crazy|old|stupid|lazy)\b|\b(?:later|please|back|asap|tomorrow|tonight)$/i;
 
+/** Change something about themselves, so that "undo" sets it back. */
+async function setSetting(ctx, data) {
+  const before = Object.fromEntries(Object.keys(data).map(key => [key, ctx.user[key]]));
+  const user = await updateUser(ctx.user, data);
+  await ctx.done('settings', { before });
+  return user;
+}
+
 /** @param {{ only?: boolean }} [options] - only: nothing else may be said, as in "I earn 25000 a month" */
 async function setIncome(ctx, text, { only = false } = {}) {
   const every = PER_MONTH.find(([pattern]) => pattern.test(text));
@@ -805,7 +812,7 @@ async function setIncome(ctx, text, { only = false } = {}) {
   const own = await inOwnMoney(ctx, said);
   const perMonth = every?.[1] || 1;
   const amount = perMonth === 1 ? own.amount : Math.round(own.amount * perMonth);
-  await updateUser(ctx.user, { monthlyIncome: amount });
+  await setSetting(ctx, { monthlyIncome: amount });
   ctx.user.monthlyIncome = amount;
   const note = [own.note, perMonth !== 1 && `That is ${money(ctx, own.amount, 0)} ${every[2]}.`].filter(Boolean).join(' ');
   return ctx.reply(`💰 Monthly income set to *${money(ctx, amount, 0)}*.${note ? ` ${note}` : ''} Send *left* to see what you can still spend.`);
@@ -967,32 +974,34 @@ const COMMANDS = [
   [new RegExp(`^${CHANGE}\\s+(?:my\\s+|the\\s+)?(?:(?:monthly|expected)\\s+)*income\\s+to\\s+(\\S*\\d.*)$`, 'i'), (ctx, m) => setIncome(ctx, m[1])],
   [/^i\s+(?:earn|make|get paid|take home)\s+(\S*\d.*)$/i, (ctx, m) => setIncome(ctx, m[1], { only: true })],
   [/^(?:set\s+|change\s+)?currency\s+(?:to\s+)?([a-z]{3})$/i, async (ctx, m) => {
+    const before = ctx.user.currency;
     const user = await changeCurrency(ctx.user, m[1]);
+    await ctx.done('final', { text: `Send *currency ${before}* to go back.` });
     return ctx.reply(`💱 Everything is now shown in *${user.currency}*, converted at the rate on each day.\nYour income, budgets, goals and what people owe went over at today's rate, so give them a look: *budgets*, *goals*, *settings*.`);
   }],
   [/^(?:set\s+)?time ?zone\s+([a-z]+\/[a-z_/-]+)$/i, async (ctx, m) => {
     try { new Intl.DateTimeFormat('en', { timeZone: m[1] }); } catch { return ctx.reply('I don\'t know that time zone. Use a name such as *Africa/Johannesburg*.'); }
-    await updateUser(ctx.user, { timezone: m[1] });
+    await setSetting(ctx, { timezone: m[1] });
     return ctx.reply(`🕐 Time zone set to *${m[1]}*.`);
   }],
   [onOrOff('(?:weekly\\s+|monthly\\s+)?summar(?:y|ies)'), async (ctx, m) => {
     const on = !m[1] && !m[2];
-    await updateUser(ctx.user, { summaries: on });
+    await setSetting(ctx, { summaries: on });
     return ctx.reply(on ? '📊 Summaries are on: every Monday and on the 1st.' : '🔕 No more summaries. Send *start summary* to get them back.');
   }],
   [onOrOff('reminders?'), async (ctx, m) => {
     const on = !m[1] && !m[2];
-    await updateUser(ctx.user, { reminders: on });
+    await setSetting(ctx, { reminders: on });
     return ctx.reply(on ? '🔔 Reminders are on.' : '🔕 No more reminders. Send *start reminders* to get them back.');
   }],
   [/^stop$/i, async ctx => {
-    await updateUser(ctx.user, { reminders: false, summaries: false });
+    await setSetting(ctx, { reminders: false, summaries: false });
     return ctx.reply('🔕 I will only answer when you write to me. Send *start summary* or *start reminders* to change that.');
   }],
   // Only a name fits here: "call me on 082…" and "call me later" are not one.
   [new RegExp(`^(?:my name is|call me|(?:change|set)\\s+my\\s+name\\s+to)\\s+(${FULL_NAME})$`, 'iu'), async (ctx, m) => {
     if (/^call me\b/i.test(m[0]) && NOT_A_NAME.test(m[1])) return false;
-    const { name } = await updateUser(ctx.user, { name: cut(m[1], 40) });
+    const { name } = await setSetting(ctx, { name: cut(m[1], 40) });
     return ctx.reply(`👋 Nice to meet you, ${name}.`);
   }],
   [/^(?:export\s+)?(?:my data|all my data)$/i, myData],
@@ -1007,11 +1016,7 @@ const COMMANDS = [
     await setSession(ctx.user.phone, 'expense');
     return ctx.reply("💸 What did you spend? Send it in one go, like *lunch at Nando's 120 card*, or just the amount.");
   }],
-  [/^cancel$/i, async ctx => {
-    await clearSession(ctx.user.phone);
-    return ctx.reply('👍 Cancelled.');
-  }],
-
+  ...BACK_COMMANDS,
   [/^(?:remove|delete|undo)\s+(.+)$/i, (ctx, m) => deleteByName(ctx, m[1])],
   [/^(?:stop|cancel|unsubscribe(?:\s+from)?)\s+(.+)$/i, async (ctx, m) => (await stopBill(ctx, m[1])) || ctx.reply(`I don't track a bill called "${nameOfPlace(m[1])}". Send *bills* to see them.`)],
 

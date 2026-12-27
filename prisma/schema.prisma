@@ -42,6 +42,7 @@ model User {
   messageRefs MessageRef[]
   accounts    Account[]
   transfers   Transfer[]
+  removed     Removed[]
 
   @@index([householdId])
 }
@@ -341,6 +342,20 @@ model Transfer {
   @@index([userId, date])
   @@index([fromId])
   @@index([toId])
+}
+
+// What someone deleted, as it was: the rows with all that hung on them. Kept for a
+// few days so that it can come back, and then erased together with its slips.
+model Removed {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  data      Json
+  files     String[] @default([]) // slips, which stay in storage until this row goes
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
 }
 
 // Travel logbook, with the fields SARS asks for on each business trip

@@ -6,6 +6,7 @@ import { cleanName } from '../utils/text.js';
 import { inTurn } from '../utils/turns.js';
 import { deleteFiles } from './storage.js';
 import { leaveHousehold } from './household.js';
+import { eraseRemoved } from './removed.js';
 import { queueNotice } from './notifications.js';
 
 const STRANGERS_PER_MONTH = 50;
@@ -98,6 +99,7 @@ export const resetToken = user => updateUser(user, { dashboardToken: randomUUID(
 /** Erase someone and everything stored about them, slips included. */
 export const deleteUser = inTurn(async (user) => {
   if (user.householdId) await leaveHousehold(user);
+  await eraseRemoved({ userId: user.id }); // with the slips that are still there for it
   const [slips, bills] = await Promise.all([
     prisma.receipt.findMany({ where: { userId: user.id, imageUrl: { not: null } }, select: { imageUrl: true } }),
     prisma.recurring.findMany({ where: { userId: user.id }, select: { id: true } }),

@@ -884,3 +884,23 @@ test('every example in the help is something the bot understands', async () => {
   }
   assert.deepEqual(lost, []);
 });
+
+test('a question with buttons can be answered in words', async () => {
+  const talk = (...lines) => app.talk(user, lines);
+  await talk(['lunch 120']);
+  for (const no of ['no', 'keep it', 'no wait', 'leave it', 'cancel']) await talk(['delete lunch', 'Delete this one?'], [no, 'OK, I left it as it is']);
+  for (const yes of ['yes', 'yes please', 'delete it', 'remove', 'ja']) await talk(['delete lunch', 'Delete this one?'], [yes, 'Removed: 🍽️ *Lunch*'], ['undo', 'Back again']);
+
+  await talk(['balance savings 500'], ['remove account savings', 'Remove the account *Savings*?'], ['no', 'I left it as it is'], ['remove account savings'], ['yes', 'Removed the account Savings']);
+  await talk(['bill gym 450 on the 5th'], ['cancel gym 300', 'Stop tracking *Gym*'], ['keep it', 'I left it as it is'], ['cancel gym 300'], ['stop it', 'Stopped tracking Gym']);
+  await talk(['create household Home'], ['leave household', 'Leave *Home*?'], ['no', 'Nothing changed'], ['leave household'], ['yes', 'You left *Home*']);
+
+  // Another amount while it asks what the first one was for.
+  await talk(['income 25000', 'Where did the *R 25,000.00* come from?'], ['income 30000', 'Where did the *R 30,000.00* come from?'], ['salary', '*Salary*: *R 30,000.00*']);
+});
+
+test('which bills were paid can be answered in words', async () => {
+  const soon = days => new Date(Date.now() + 2 * 3_600_000 + days * 86_400_000).toISOString().slice(0, 10);
+  await app.talk(user, [[`bill gym 450 monthly from ${soon(1)}`, '*Gym*'], ['paid', 'Do you mean this one?'], ['yes', '*Gym*: *R 450.00*', 'Counts as your Gym bill']]);
+  await app.talk(user, [[`bill rent 5000 monthly from ${soon(2)}`, '*Rent*'], [`bill water 300 monthly from ${soon(3)}`, '*Water*'], ['paid all my bills', 'Did you pay all of these?'], ['yes', '2 saved: R 5,300.00']]);
+});

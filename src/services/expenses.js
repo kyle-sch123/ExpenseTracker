@@ -16,11 +16,11 @@ import { customCategories, guessCategory, isValidCategory } from './categories.j
 import { findRule, findRules, learnRule } from './rules.js';
 import { getRate, recentRate } from './fx.js';
 import { chooseAccount, followPayment, loanFor, ownAccounts } from './accounts.js';
-import { deleteFiles } from './storage.js';
 import { checkRoom } from './room.js';
-import { activeBills, checkOpen, isLatestPayment, matchBill, ownRecurring, planPayment, takeBack, undoPayments } from './recurring.js';
+import { activeBills, checkOpen, isLatestPayment, matchBill, ownRecurring, planPayment, restoreBill, takeBack, undoPayments } from './recurring.js';
 import { NO_RATE, countShares, readClaim, rescaleDebts, sharesOf } from './debts.js';
 import { budgetAlerts, ownBudgets } from './budgets.js';
+import { dropSlips, eraseRemoved, keepEntries } from './removed.js';
 
 const MAX_AMOUNT = 100_000_000;
 const GENERIC_MERCHANTS = new Set(['manual expense', 'unknown merchant', 'income', 'expense']);
@@ -528,11 +528,7 @@ export const payInFull = inTurn(async (user, id) => {
 });
 
 /** Settle a flagged entry: "ok" and "keep" clear the flag, "delete" removes it. */
-export const resolveReview = inTurn(async (user, id, action) => {
-  if (action === 'delete') {
-    await deleteEntry(user, id);
-    return null;
-  }
+export const resolveReview = inTurn(async (user, id) => {
   const entry = await ownEntry(user, id);
   return prisma.receipt.update({
     where: { id: entry.id },
@@ -543,37 +539,60 @@ export const resolveReview = inTurn(async (user, id, action) => {
 
 // ── Delete ───────────────────────────────────────────────────────────────────
 
-async function removeAll(entries, transfers = []) {
+/**
+ * Delete entries and transfers, with their shares, and give back what they paid of a bill.
+ * @param {{ id: string, before?: Object }[]} bills - go as well, or become what they were before
+ * @returns {Promise<Deleted>}
+ */
+async function removeAll(user, entries, transfers = [], bills = []) {
   const ids = entries.map(e => e.id);
   // Nobody owes a share of something that did not happen.
   const shares = { receiptId: { in: ids }, settledAt: null };
-  const [hasShares, bills] = await Promise.all([prisma.debt.count({ where: shares }), undoPayments([...entries, ...transfers])]);
-  await prisma.$transaction([
+  const [hasShares, payments, known] = await Promise.all([
+    prisma.debt.count({ where: shares }), undoPayments([...entries, ...transfers]),
+    bills.length ? prisma.recurring.findMany({ where: { userId: user.id, id: { in: bills.map(b => b.id) } } }) : [],
+  ]);
+  const earlier = new Map(bills.filter(b => b.before).map(b => [b.id, b.before]));
+  const [changed, gone] = [known.filter(b => earlier.has(b.id)), known.filter(b => !earlier.has(b.id))];
+  const kept = await keepEntries(user, entries, transfers, { gone, changed });
+  const done = await prisma.$transaction([
+    ...payments,
+    ...(kept ? [kept.save] : []),
     ...(hasShares ? [prisma.debt.deleteMany({ where: shares })] : []),
-    ...bills,
     prisma.receipt.deleteMany({ where: { id: { in: ids } } }),
     ...(transfers.length ? [prisma.transfer.deleteMany({ where: { id: { in: transfers.map(t => t.id) } } })] : []),
+    ...(gone.length ? [prisma.recurring.deleteMany({ where: { id: { in: gone.map(b => b.id) } } })] : []),
+    ...changed.map(b => restoreBill(user, earlier.get(b.id))),
   ]);
-  // A slip divided over categories has its photo with every part, so it goes with the last one.
-  const files = [...new Set(entries.map(e => e.imageUrl).filter(Boolean))];
-  const inUse = files.length ? await prisma.receipt.findMany({ where: { imageUrl: { in: files } }, select: { imageUrl: true } }) : [];
-  await deleteFiles(files.filter(file => !inUse.some(e => e.imageUrl === file)));
+  if (!kept) await dropSlips(entries);
+  const open = done.slice(0, payments.length).filter(bill => bill.active && !known.some(b => b.id === bill.id));
+  return { entries, moved: transfers.length, bills: { gone, changed, open }, kept: kept?.id };
 }
 
-export const deleteEntry = inTurn(async (user, id) => {
-  const entry = await ownEntry(user, id);
-  await removeAll([entry]);
-  return entry;
-});
+/**
+ * What was deleted: `kept` is what bringBack() needs to undo that.
+ * @typedef {{ entries: Object[], moved: number, bills?: { gone: Object[], changed: Object[], open: Object[] }, kept?: string }} Deleted
+ *   bills: that went too, that are what they were before, and that have to be paid again
+ */
 
-/** Delete everything logged by one message or one import. */
-export const deleteBatch = inTurn(async (user, batchId) => {
-  if (!batchId) return { entries: [], moved: 0 };
-  const where = { userId: user.id, batchId: String(batchId) };
-  const [entries, transfers] = await Promise.all([prisma.receipt.findMany({ where }), prisma.transfer.findMany({ where })]);
-  if (entries.length || transfers.length) await removeAll(entries, transfers);
-  return { entries, moved: transfers.length };
+/** @returns {Promise<Deleted>} */
+export const deleteEntry = inTurn(async (user, id) => removeAll(user, [await ownEntry(user, id)]));
+
+/**
+ * Delete what belongs together, such as everything one message or one import added. What is gone already is left out.
+ * @param {{ batchId?: string, ids?: string[], bills?: { id: string, before?: Object }[] }} what - ids: of entries;
+ *   bills: they go as well, or become what they were before
+ * @returns {Promise<Deleted>}
+ */
+export const deleteTogether = inTurn(async (user, { batchId, ids, bills = [] }) => {
+  const where = { userId: user.id, ...(ids ? { id: { in: ids.map(String) } } : { batchId: String(batchId) }) };
+  const [entries, transfers] = await Promise.all([
+    ids || batchId ? prisma.receipt.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] }) : [],
+    batchId ? prisma.transfer.findMany({ where }) : [],
+  ]);
+  return entries.length || transfers.length || bills.length ? removeAll(user, entries, transfers, bills) : { entries, moved: 0 };
 });
+export const deleteBatch = (user, batchId) => deleteTogether(user, { batchId });
 
 /** The entry someone most likely means by "undo" or "it was 50". */
 export function latestEntry(user, { withinHours = 24 } = {}) {
@@ -658,6 +677,7 @@ export const changeCurrency = inTurn(async (user, currency) => {
     prisma.$executeRaw`UPDATE "Receipt" SET "homeTotal" = "total" WHERE "userId" = ${user.id} AND "currency" = ${code}`,
   ]);
   forget();
+  await eraseRemoved(own); // in the old currency, so it cannot come back
   await repairExchangeRates([updated]);
   if (owed.length) {
     await prisma.$executeRaw`

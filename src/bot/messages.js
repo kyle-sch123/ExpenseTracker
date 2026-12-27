@@ -113,6 +113,17 @@ export function entryButtons(entry, { isPart = false } = {}) {
   ];
 }
 
+/** "Sam and Alex each owe you R 100", "Acme owes you R 75 and Bob R 112.50". Of a refund: "you owe Sam and Alex R 50 each" */
+export function owedText(shares, currency) {
+  const sum = ({ amount }) => `*${formatMoney(Math.abs(amount), currency)}*`;
+  const isEqual = shares.every(s => s.amount === shares[0].amount);
+  if (shares[0].amount < 0) {
+    return `you owe ${isEqual ? `${listOf(shares.map(s => s.person))} ${sum(shares[0])}${shares.length > 1 ? ' each' : ''}` : listOf(shares.map(s => `${s.person} ${sum(s)}`))}`;
+  }
+  if (isEqual) return `${listOf(shares.map(s => s.person))} ${shares.length === 1 ? 'owes' : 'each owe'} you ${sum(shares[0])}`;
+  return listOf(shares.map((s, i) => `${s.person} ${i ? '' : 'owes you '}${sum(s)}`));
+}
+
 const MAX_LINES = 12;
 const SHOWN_OF_MANY = 10;
 
@@ -209,6 +220,7 @@ const HELP_TOPICS = [
   ['fix', /^(?:fix(?:ing)?|corrections?|changes?|mistakes?|undo|edit(?:ing)?)$/, '✏️ Fix something', 'Undo, change, divide a slip', `✏️ *Fix something*
 
 *undo*: takes back the last thing
+*bring it back*: what you deleted in the last 7 days. *deleted* shows the list
 *it was 50*, *category fuel*, *paid cash*, *that was yesterday*
 *wrong amount*, *it was not groceries*: and I ask what it should be
 *#holiday* adds a tag, *for work* marks it as business

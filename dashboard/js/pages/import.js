@@ -3,6 +3,7 @@
 
 import { h, icon, replace } from '../dom.js';
 import { api } from '../api.js';
+import { undoDelete } from '../deleted.js';
 import { app, categoriesOf } from '../store.js';
 import { money, plural } from '../format.js';
 import { formatDay } from '../dates.js';
@@ -24,9 +25,9 @@ function undoImport(batch, onChange) {
     text: `Everything from the import on ${formatDay(batch.date)} will be removed, including entries you changed since. Nothing else is touched.`,
     confirm: 'Undo the import',
     work: async () => {
-      await api(`/batches/${encodeURIComponent(batch.batchId)}`, { method: 'DELETE' });
+      const { kept: copy } = await api(`/batches/${encodeURIComponent(batch.batchId)}`, { method: 'DELETE' });
       device.remove(LAST);
-      toast(`Removed the ${entriesAndMoves(batch)} of that import.`);
+      toast(`Removed the ${entriesAndMoves(batch)} of that import.`, undoDelete(copy, onChange));
       onChange();
     },
   });

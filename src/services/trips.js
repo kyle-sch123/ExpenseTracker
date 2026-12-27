@@ -8,6 +8,7 @@ import { fromYmd, isYmd, taxYearOf, taxYearRange, todayIn, toYmd } from '../util
 import { inTurn } from '../utils/turns.js';
 import { oneLine } from '../utils/text.js';
 import { isRateKnown, ratePerKm } from '../config/tax.js';
+import { keep } from './removed.js';
 import { checkRoom } from './room.js';
 
 const text = (value, max = 120) => oneLine(value, max) || null;
@@ -46,9 +47,13 @@ export function lastTripTo(user, place) {
   return prisma.trip.findFirst({ where: { userId: user.id, OR: [{ destination: same }, { destination: null, reason: same }] }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] });
 }
 
+/** @returns {Promise<Object>} the trip, with `kept` to bring it back with (restore.js) */
 export const deleteTrip = inTurn(async (user, id) => {
-  const { count } = await prisma.trip.deleteMany({ where: { id: String(id), userId: user.id } });
-  if (!count) throw new UserError('That trip was not found.', { status: 404, code: 'NOT_FOUND' });
+  const trip = await prisma.trip.findFirst({ where: { id: String(id), userId: user.id } });
+  if (!trip) throw new UserError('That trip was not found.', { status: 404, code: 'NOT_FOUND' });
+  const kept = keep(user.id, { trip: [trip] });
+  await prisma.$transaction([kept.save, prisma.trip.delete({ where: { id: trip.id } })]);
+  return { ...trip, kept: kept.id };
 });
 
 export const recordOdometer = inTurn(async (user, reading, date = todayIn(user.timezone)) => {

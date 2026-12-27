@@ -23,7 +23,7 @@ import { budgetStatus, removeBudget, setBudget } from '../services/budgets.js';
 import { addCategory, listCategories, removeCategory } from '../services/categories.js';
 import { addDebt, claimEntry, deleteDebt, dropShares, knownPeople, openDebts, splitEntry } from '../services/debts.js';
 import {
-  changeCurrency, createEntry, deleteBatch, deleteEntry, ownEntry, resolveReview, updateEntry, visibleTo,
+  changeCurrency, createEntry, deleteBatch, deleteEntry, deleteTogether, ownEntry, resolveReview, updateEntry, visibleTo,
 } from '../services/expenses.js';
 import { buildPersonalData } from '../services/exporter.js';
 import { contribute, createGoal, deleteGoal, listGoals, updateGoal } from '../services/goals.js';
@@ -37,7 +37,9 @@ import {
   answerSuggestion, createRecurring, deleteRecurring, listRecurring, monthlyCost, ownRecurring,
   skipRecurring, suggestRecurring, toPay, updateRecurring,
 } from '../services/recurring.js';
+import { KEPT_DAYS, eraseNow, listRemoved } from '../services/removed.js';
 import { confirmPayment, denyPayment, openQuestions, owedAtHome, repayAtHome, settleWith } from '../services/repayments.js';
+import { bringBack } from '../services/restore.js';
 import { applyRuleToPast, deleteRule, learnRule, listRules } from '../services/rules.js';
 import { SLIP_TYPES, processSlip } from '../services/slips.js';
 import { signedUrl } from '../services/storage.js';
@@ -45,7 +47,7 @@ import { taxYearOverview } from '../services/tax.js';
 import { addTrip, deleteTrip, logbook, recordOdometer } from '../services/trips.js';
 import { checkDailyLimit, deleteUser, isAdmin, resetToken, updateUser } from '../services/userService.js';
 import { createTicket } from './downloads.js';
-import { billJson, entryJson, readFilters, readPage, readPeriod, readTaxYear, route } from './helpers.js';
+import { billJson, entryJson, readFilters, readPage, readPeriod, readTaxYear, removedJson, route } from './helpers.js';
 
 const router = Router();
 const readFile = express.raw({ type: () => true, limit: MAX_FILE_MB * MB });
@@ -249,11 +251,14 @@ router.post('/receipts/upload', withUpload(async (req, res) => {
 router.post('/receipts/bulk', route(async req => {
   const { ids, action, patch } = req.body || {};
   if (!Array.isArray(ids) || !ids.length || ids.length > 500) throw new UserError('Please choose up to 500 entries.');
+  if (action === 'delete') {
+    const { entries, kept } = await deleteTogether(req.user, { ids });
+    return { changed: entries.length, kept };
+  }
   let changed = 0;
   for (const id of ids) {
     try {
-      if (action === 'delete') await deleteEntry(req.user, id);
-      else if (action === 'reviewed') await resolveReview(req.user, id, 'ok');
+      if (action === 'reviewed') await resolveReview(req.user, id);
       else {
         const { category, paymentMethod, isBusiness, taxCategory, isPrivate, addTags, date } = patch || {};
         await updateEntry(req.user, id, { category, paymentMethod, isBusiness, taxCategory, isPrivate, addTags, date }, { learn: false, today: today(req) });
@@ -289,7 +294,7 @@ router.patch('/receipts/:id', route(async req => {
   return outcome(req, await updateEntry(req.user, req.params.id, patch, { learn: learn !== false, today: today(req) }));
 }));
 
-router.delete('/receipts/:id', route(async req => { await deleteEntry(req.user, req.params.id); }));
+router.delete('/receipts/:id', route(async req => ({ kept: (await deleteEntry(req.user, req.params.id)).kept })));
 
 /** A link to the slip that works for ten minutes. */
 router.get('/receipts/:id/file', route(async req => {
@@ -302,8 +307,8 @@ router.get('/receipts/:id/file', route(async req => {
 router.post('/receipts/:id/resolve', route(async req => {
   const { action } = req.body || {};
   if (!['ok', 'keep', 'delete'].includes(action)) throw new UserError('Please choose what to do with it.');
-  const entry = await resolveReview(req.user, req.params.id, action);
-  return { entry: entry && entryJson(entry, req.user) };
+  if (action === 'delete') return { entry: null, kept: (await deleteEntry(req.user, req.params.id)).kept };
+  return { entry: entryJson(await resolveReview(req.user, req.params.id), req.user) };
 }));
 
 /** Divide a slip over categories, and make it one entry again. */
@@ -332,9 +337,16 @@ router.delete('/receipts/:id/claim', route(async req => {
 }));
 
 router.delete('/batches/:id', route(async req => {
-  const { entries, moved } = await deleteBatch(req.user, req.params.id);
-  return { removed: entries.length, moved };
+  const { entries, moved, kept } = await deleteBatch(req.user, req.params.id);
+  return { removed: entries.length, moved, kept };
 }));
+
+// ── Deleted, but not erased yet ──────────────────────────────────────────────
+
+router.get('/removed', route(async req => ({ days: KEPT_DAYS, removed: (await listRemoved(req.user)).map(removedJson) })));
+router.post('/removed/:id/restore', route(async req => removedJson(await bringBack(req.user, req.params.id))));
+router.delete('/removed', route(async req => ({ erased: await eraseNow(req.user) })));
+router.delete('/removed/:id', route(async req => ({ erased: await eraseNow(req.user, req.params.id) })));
 
 // ── Budgets ──────────────────────────────────────────────────────────────────
 
@@ -374,7 +386,7 @@ router.post('/bills/suggestions', route(async req => {
   return billJson(bill);
 }));
 router.patch('/bills/:id', route(async req => billJson(await updateRecurring(req.user, req.params.id, req.body || {}))));
-router.delete('/bills/:id', route(async req => { await deleteRecurring(req.user, req.params.id); }));
+router.delete('/bills/:id', route(async req => ({ kept: (await deleteRecurring(req.user, req.params.id)).kept })));
 router.post('/bills/:id/skip', route(async req => billJson(await skipRecurring(req.user, req.params.id))));
 router.post('/bills/:id/pay', route(async req => {
   const bill = await ownRecurring(req.user, req.params.id);
@@ -424,7 +436,7 @@ const oneGoal = async (req, id) => goalJson((await listGoals(req.user, today(req
 router.get('/goals', route(async req => ({ goals: (await listGoals(req.user, today(req))).map(goalJson) })));
 router.post('/goals', route(async (req, res) => { res.status(201); return oneGoal(req, (await createGoal(req.user, req.body || {})).id); }));
 router.patch('/goals/:id', route(async req => oneGoal(req, (await updateGoal(req.user, req.params.id, req.body || {})).id)));
-router.delete('/goals/:id', route(async req => { await deleteGoal(req.user, req.params.id); }));
+router.delete('/goals/:id', route(async req => ({ kept: (await deleteGoal(req.user, req.params.id)).kept })));
 router.post('/goals/:id/entries', route(async req => {
   const { justCompleted, id } = await contribute(req.user, req.params.id, req.body?.amount);
   return { ...await oneGoal(req, id), justCompleted };
@@ -481,7 +493,7 @@ router.get('/trips', route(async req => {
   };
 }));
 router.post('/trips', route(async (req, res) => { res.status(201); return addTrip(req.user, req.body || {}); }));
-router.delete('/trips/:id', route(async req => { await deleteTrip(req.user, req.params.id); }));
+router.delete('/trips/:id', route(async req => ({ kept: (await deleteTrip(req.user, req.params.id)).kept })));
 router.post('/odometer', route(req => recordOdometer(req.user, req.body?.reading, req.body?.date || undefined)));
 
 // ── Categories and rules ─────────────────────────────────────────────────────

@@ -19,6 +19,7 @@ import { deleteUser } from '../services/userService.js';
 import { handleAccountAction } from './accounts.js';
 import { handleAdminAction } from './admin.js';
 import { isWhen, moveBill, newBill, payBills, skipOne } from './bills.js';
+import { redo } from './bringBack.js';
 import { PAID_CARD, answerCard } from './cards.js';
 import { IS_NO, IS_YES, chosenButton } from './answers.js';
 import { answerTripPurpose, isRoute, leaveNow, ownBudget, runCommand } from './commands.js';
@@ -28,7 +29,7 @@ import { changeByName } from './named.js';
 import { plural } from './messages.js';
 import { canBeName } from './names.js';
 import { answerLender, gotBack, notGotBack, paidByOther, shareSaid } from './people.js';
-import { reverse, undoLast } from './undo.js';
+import { replyRemoved, reverse, undoLast } from './undo.js';
 import { extractAmount, findAmount, looksLikeQuestion, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
 
 // These always mean the command, even while the bot is waiting for an answer.
@@ -37,7 +38,7 @@ const LEAVES_FLOW = /^(?:\/?(?:help|menu|hi|hello|summary|recent|bills?|budgets?
 const IS_COMMAND = /^(?:(?:please\s+)?remind\s+(?:me|us)|don'?t\s+forget|reminders?|(?:show|export|search|delete)\s+\S|(?:bill|budget|balance|goal)\s+\S.*\d)/i;
 // While a question is open these only close it. ("stop" by itself otherwise stops the summaries.)
 const CLOSES = /^(?:cancel|no|nope|no thanks|never ?mind|nothing|stop|skip|forget it|i (?:don'?t|do not) know|dunno|idk|no idea|not sure|nee|los dit|los maar|ek weet nie)[.!]*$/i;
-const CLOSED = { default: '👍 OK, nothing saved.', import: null, wipe: '👍 Nothing was erased.', edit: '👍 OK, I left it as it is.', slip: '👍 OK, I left it as it is.', split: '👍 OK, not split.', claim: '👍 OK, no claim.', lender: '👍 OK, I left it.', sum: '👍 OK, I left it.', which: '👍 OK, I left it as it is.', 'bill-day': '👍 OK, the date stays as it is.', bill: '👍 OK, I left it.', card: '👍 OK, I left it.' };
+const CLOSED = { default: '👍 OK, nothing saved.', asked: '👍 OK, I left it as it is.', import: null, wipe: '👍 Nothing was erased.', edit: '👍 OK, I left it as it is.', slip: '👍 OK, I left it as it is.', split: '👍 OK, not split.', claim: '👍 OK, no claim.', lender: '👍 OK, I left it.', sum: '👍 OK, I left it.', which: '👍 OK, I left it as it is.', 'bill-day': '👍 OK, the date stays as it is.', bill: '👍 OK, I left it.', card: '👍 OK, I left it.' };
 
 /** "60", "R60" or "it was 60": an amount and nothing else. */
 function onlyAmount(ctx, text) {
@@ -87,7 +88,7 @@ const STEPS = {
     if (hidden.isPrivate && !hidden.rest) return again({ isPrivate: true });
     if (looksLikeQuestion(text)) { await setSession(ctx.user.phone, 'what-for', pending); return false; }
     if (!/\p{L}/u.test(text)) return again({}); // "0" is not a name
-    if (extractAmount(text) && parseQuickAdd(text, ctx)?.every(e => e.merchant)) return false; // a new expense
+    if (extractAmount(text) && parseQuickAdd(text, ctx)) return false; // a new expense, or another amount
     const parsed = parseQuickAdd(`R${Math.abs(pending.amount)} ${text}`, ctx);
     if (parsed?.length !== 1 || !parsed[0].merchant) return false;
     const [entry] = parsed;
@@ -208,11 +209,12 @@ async function sameWithAmount(ctx, note, text) {
 /** The answer to a question that came with buttons, when it is typed. A string is what to read in its place. */
 async function answerTyped(ctx, { kind, buttons, messageId }, text) {
   if (!buttons || (ctx.replyTo && ctx.replyTo !== messageId)) return false;
-  const button = chosenButton(buttons, text, { isWaiting: kind === 'failed' });
+  const isWaiting = ['failed', 'asked'].includes(kind);
+  const button = chosenButton(buttons, text, { isWaiting });
   if (button?.id.startsWith('say:')) return button.id.slice(4);
   if (button) return handleAction(ctx, button.id);
-  if (kind !== 'failed' || !CLOSES.test(text)) return false;
-  await ctx.reply(CLOSED.default);
+  if (!isWaiting || !(CLOSES.test(text) || IS_NO.test(text))) return false;
+  await ctx.reply(CLOSED[kind] || CLOSED.default);
   return true;
 }
 
@@ -227,14 +229,18 @@ export async function continueFlow(ctx, text) {
   if (session.step === 'done') {
     const { messageId } = session.data;
     ctx.last = session.data;
+    const again = session.data.kind === 'undone' && await redo(ctx, session.data, text);
+    if (again) return again;
+    const chosen = session.data.kind === 'asked' && await answerTyped(ctx, session.data, text); // "delete it" is a yes here
+    if (chosen) return chosen;
     if (isUndo(text) && !(ctx.replyTo && ctx.replyTo !== messageId)) {
       await undoLast(ctx, session.data, text);
       return true;
     }
     const answered = await answerTyped(ctx, session.data, text);
     if (answered) return answered;
-    const again = await sameWithAmount(ctx, session.data, text);
-    if (again) return again;
+    const other = await sameWithAmount(ctx, session.data, text);
+    if (other) return other;
     // "Make it private" after a budget is about that budget.
     if (session.data.kind === 'budget' && !ctx.replyTo && parseCorrection(text, ctx)?.patch?.isPrivate) {
       await ownBudget(ctx, session.data);
@@ -247,8 +253,8 @@ export async function continueFlow(ctx, text) {
     if (failed && !ctx.replyTo && await answerTripPurpose(ctx, session.data.said, text)) return true;
     if ((failed || session.data.kind === 'several' || REDO.has(session.data.kind)) && session.data.said && !ctx.replyTo && !isPayment && !isRoute(text) && ['patch', 'ask'].includes(parseCorrection(text, ctx)?.action)) {
       await setSession(ctx.user.phone, 'done', session.data);
-      const again = failed ? 'Nothing was saved, so please send all of it again.' : 'Send *undo*, and then all of it again the right way.';
-      await ctx.reply(`Do you mean *${session.data.said}*? ${again}\n_To change an expense, reply to the message about it._`);
+      const how = failed ? 'Nothing was saved, so please send all of it again.' : 'Send *undo*, and then all of it again the right way.';
+      await ctx.reply(`Do you mean *${session.data.said}*? ${how}\n_To change an expense, reply to the message about it._`);
       return true;
     }
     return false;
@@ -331,7 +337,7 @@ async function handleBill(ctx, action, id) {
   const { user, today } = ctx;
   if (action === 'del') {
     const bill = await deleteRecurring(user, id);
-    return ctx.reply(`↩️ ${bill.merchant} is no longer tracked. Past payments stay.`);
+    return replyRemoved(ctx, bill, `↩️ ${bill.merchant} is no longer tracked. Past payments stay.`);
   }
   const bill = await ownRecurring(user, id);
   if (action === 'day') {
@@ -441,7 +447,7 @@ export async function handleAction(ctx, id) {
       }
       case 'leave': await leaveNow(ctx, action); return true;
       case 'never-mind': await ctx.reply('👍 OK, I left it as it is.'); return true;
-      case 'trip': await deleteTrip(ctx.user, value); await ctx.reply('↩️ Trip removed.'); return true;
+      case 'trip': await replyRemoved(ctx, await deleteTrip(ctx.user, value), '↩️ Trip removed.'); return true;
       case 'wipe': {
         // Only while the question is open, so an old button cannot erase anything.
         const session = await takeSession(ctx.user.phone);

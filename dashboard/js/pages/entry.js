@@ -2,6 +2,7 @@
 
 import { h, icon, replace, uid } from '../dom.js';
 import { api } from '../api.js';
+import { undoDelete } from '../deleted.js';
 import { app, category, categoriesOf, memberName } from '../store.js';
 import { billText, currencyOptions, money, owedText, parseAmount, plural } from '../format.js';
 import { formatDay } from '../dates.js';
@@ -33,6 +34,15 @@ export async function openEntry(id, { onClose, onChange }) {
   let dirty = () => false;
   const dialog = openDialog({ title: first.merchant, size: 'wide', body, onClose, isDirty: () => dirty() });
   const changed = () => { onChange(); };
+  /** Ask, delete, and offer to bring it back. */
+  const remove = async (options, path, request, text) => {
+    let kept;
+    if (!await confirmDialog({ ...options, work: async () => { ({ kept } = await api(path, request)); } })) return;
+    dirty = () => false;
+    dialog.close();
+    toast(text, undoDelete(kept, changed));
+    changed();
+  };
 
   const show = (entry, { justDivided = false } = {}) => {
     const about = h('p', { class: 'small muted', text: `Logged from ${SOURCES[entry.source] || entry.source} on ${formatDay(entry.createdAt.slice(0, 10))}.` });
@@ -54,17 +64,16 @@ export async function openEntry(id, { onClose, onChange }) {
     });
     dirty = form.isDirty;
     replace(side,
-      entry.needsReview && reviewBox(entry, { dialog, changed }),
+      entry.needsReview && reviewBox(entry, { dialog, changed, remove }),
       entry.parts && notice('info', h('span', { text: `This is one part of a slip of ${money(entry.slipTotal, entry.currency)}. The shop, date and payment method change for all its parts.` })),
       form.el, parts, splitBox(entry, changed), about);
     replace(dialog.foot,
       h('button', {
-        type: 'button', class: 'btn btn-danger-quiet', onclick: () => confirmDialog({
+        type: 'button', class: 'btn btn-danger-quiet', onclick: () => remove({
           title: `Delete ${entry.merchant}, ${money(entry.total, entry.currency)}?`,
-          text: `The entry from ${formatDay(entry.date)} will be removed for good${entry.hasFile && !entry.parts ? ', together with its slip' : ''}. ${entry.parts ? 'The other parts of this slip stay. ' : ''}This cannot be undone.`,
+          text: `The entry from ${formatDay(entry.date)} will be deleted${entry.hasFile && !entry.parts ? ', together with its slip' : ''}. ${entry.parts ? 'The other parts of this slip stay. ' : ''}You can bring it back for 7 days, in Settings.`,
           confirm: 'Delete entry',
-          work: () => api(`/receipts/${entry.id}`, { method: 'DELETE' }),
-        }).then(ok => { if (ok) { dirty = () => false; dialog.close(); toast(`Deleted ${entry.merchant}.`); changed(); } }),
+        }, `/receipts/${entry.id}`, { method: 'DELETE' }, `Deleted ${entry.merchant}.`),
       }, icon('trash', { size: 18 }), 'Delete…'),
       h('span', { class: 'grow' }),
       h('button', { type: 'button', class: 'btn', text: 'Cancel', onclick: () => { dirty = () => false; dialog.close(); } }),
@@ -127,7 +136,7 @@ function slipViewer(entry) {
 
 // ── Things to check ──────────────────────────────────────────────────────────
 
-function reviewBox(entry, { dialog, changed }) {
+function reviewBox(entry, { dialog, changed, remove }) {
   const resolve = async (action, text) => {
     await api(`/receipts/${entry.id}/resolve`, { method: 'POST', body: { action } });
     dialog.close();
@@ -164,12 +173,11 @@ function reviewBox(entry, { dialog, changed }) {
         actionButton('Keep both', () => resolve('keep', 'Kept both.')),
         h('a', { class: 'btn', href: entryLink(other.id), dataset: { entry: other.id }, text: 'Open the earlier one' }),
         h('button', {
-          type: 'button', class: 'btn btn-danger-quiet', text: 'Delete this one…', onclick: () => confirmDialog({
+          type: 'button', class: 'btn btn-danger-quiet', text: 'Delete this one…', onclick: () => remove({
             title: `Delete this ${entry.merchant}, ${money(entry.total, entry.currency)}?`,
-            text: `This entry${entry.hasFile ? ' and its slip' : ''} will be removed for good. The one logged earlier stays.`,
+            text: `This entry${entry.hasFile ? ' and its slip' : ''} will be deleted. The one logged earlier stays.`,
             confirm: 'Delete this one',
-            work: () => api(`/receipts/${entry.id}/resolve`, { method: 'POST', body: { action: 'delete' } }),
-          }).then(ok => { if (ok) { dialog.close(); toast('Deleted the duplicate.'); changed(); } }),
+          }, `/receipts/${entry.id}/resolve`, { method: 'POST', body: { action: 'delete' } }, 'Deleted the duplicate.'),
         })))));
   }
   return h('div', { class: 'stack' }, parts);

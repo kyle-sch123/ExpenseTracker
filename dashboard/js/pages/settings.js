@@ -4,8 +4,10 @@ import { h, icon, replace } from '../dom.js';
 import { api, lock } from '../api.js';
 import { setToken } from '../session.js';
 import { device } from '../storage.js';
+import { formatDay, relativeDay } from '../dates.js';
+import { bringBack, undoDelete } from '../deleted.js';
 import { app, categoriesOf, category, loadProfile, setProfile } from '../store.js';
-import { CURRENCIES, money, parseAmount, plural } from '../format.js';
+import { CURRENCIES, listOf, money, parseAmount, plural } from '../format.js';
 import { actionButton, checkbox, confirmDialog, copyText, field, formAlert, formDialog, loadInto, notice, segmented, skeletonRows, toast, toastError, wireForm } from '../ui.js';
 
 export function show(root, url, { fresh }) {
@@ -13,7 +15,7 @@ export function show(root, url, { fresh }) {
   // Drawn again after a change of currency, which shows in several sections.
   const draw = () => replace(root,
     h('div', { class: 'page-head' }, h('div', null, h('h1', { class: 'page-title', text: 'Settings' }))),
-    h('div', { class: 'settings stack-lg' }, profile(), currency(draw), messages(), household(), categories(), rules(), appearance(), data()));
+    h('div', { class: 'settings stack-lg' }, profile(), currency(draw), messages(), household(), categories(), rules(), deleted(draw), appearance(), data()));
   draw();
   if (url.hash) requestAnimationFrame(() => document.getElementById(url.hash.slice(1))?.scrollIntoView());
 }
@@ -179,7 +181,8 @@ function categories() {
       submit: async () => {
         const result = await api(`/categories/${encodeURIComponent(c.key)}`, { method: 'DELETE', query: { moveTo: moveTo.value } });
         app.categories = result.categories;
-        toast(`${c.label} deleted. ${plural(result.moved, 'entry', 'entries')} moved to ${category(result.movedTo).label}.`);
+        toast(`${c.label} deleted. ${plural(result.moved, 'entry', 'entries')} moved to ${category(result.movedTo).label}.`,
+          undoDelete(result.kept, () => loadProfile().then(draw)));
         draw();
       },
     });
@@ -211,6 +214,44 @@ function rules() {
   }, { skeleton: () => skeletonRows(2) });
   reload();
   return section('rules', 'Shop rules', 'What the bot has learned: which category a shop belongs to.', box);
+}
+
+// ── Recently deleted ─────────────────────────────────────────────────────────
+
+/** @returns {[string, string, string]} an emoji, what it was, and more about it */
+function describeDeleted({ entries, count, total, moved, bills, goal, category: label, trip }) {
+  if (goal) return ['🐖', goal, 'Savings goal'];
+  if (label) return ['🏷️', label, 'Category. What was filed under it goes back to it.'];
+  if (trip) return ['🚗', trip.destination ? `Trip to ${trip.destination}` : 'Trip', `${trip.km.toLocaleString('en-US')} km on ${formatDay(trip.date, { today: app.today })}`];
+  if (count === 1) return [category(entries[0].category).emoji, `${entries[0].merchant}, ${money(entries[0].total, entries[0].currency)}`, `From ${formatDay(entries[0].date, { today: app.today })}`];
+  if (count) return ['📦', `${plural(count, 'entry', 'entries')}, ${money(total)}`, listOf([...entries.map(e => e.merchant), ...(count > entries.length ? [`${count - entries.length} more`] : [])])];
+  if (bills.length) return ['🔁', listOf(bills), bills.length === 1 ? 'Bill' : 'Bills'];
+  return ['🔁', plural(moved, 'move'), 'Between your accounts'];
+}
+
+function deleted(redraw) {
+  const box = h('div');
+  const localDay = iso => new Intl.DateTimeFormat('en-CA', { timeZone: app.me.timezone }).format(new Date(iso)); // 2026-12-27
+  const back = async id => { await bringBack(id); await loadProfile(); redraw(); };
+  const reload = () => loadInto(box, () => api('/removed'), ({ removed, days }) => (removed.length
+    ? h('div', { class: 'stack' },
+      h('ul', { class: 'list' }, removed.map(r => {
+        const [emoji, title, about] = describeDeleted(r);
+        return h('li', { class: 'list-row' },
+          h('span', { class: 'emoji', 'aria-hidden': 'true', text: emoji }),
+          h('span', { class: 'list-main' }, h('span', { class: 'list-title', text: title }), h('span', { class: 'list-sub', text: `${about} · deleted ${relativeDay(localDay(r.removedAt), app.today).toLowerCase()}` })),
+          actionButton('Bring back', () => back(r.id), { title: `Bring back ${title}` }));
+      })),
+      h('div', { class: 'row' }, h('button', {
+        type: 'button', class: 'btn btn-danger-quiet', text: 'Erase these now…', onclick: () => confirmDialog({
+          title: `Erase ${removed.length === 1 ? 'it' : `all ${removed.length}`} for good?`, confirm: 'Erase for good',
+          text: `Without this it happens by itself, ${days} days after you deleted something. Slips go as well. This cannot be undone.`,
+          work: () => api('/removed', { method: 'DELETE' }),
+        }).then(ok => { if (ok) { toast('Erased for good.'); reload(); } }),
+      })))
+    : h('p', { class: 'muted', text: `Nothing was deleted in the last ${days} days.` })), { skeleton: () => skeletonRows(2) });
+  reload();
+  return section('deleted', 'Recently deleted', 'Kept for 7 days in case you want it back, and then erased together with its slips.', box);
 }
 
 // ── Look ─────────────────────────────────────────────────────────────────────

@@ -224,11 +224,11 @@ async function paidReminded(ctx, { amount, isLoose = false, isAll = false, ...pa
     return true;
   }
   const titles = due.map(d => cut(`✅ ${d.bill.merchant}`, 20));
-  const all = { id: `bills:paid:${due.map(d => d.bill.id.slice(-8)).join(',')}`, title: due.length === 2 ? '✅ Both' : `✅ All ${due.length}` };
+  const all = { id: `bills:paid:${due.map(d => d.bill.id.slice(-8)).join(',')}`, title: due.length === 2 ? '✅ Both' : `✅ All ${due.length}`, also: '(?:both|all)(?: of (?:them|it))?|everything' };
   const each = due.length === 2 && new Set(titles).size === 2 ? due.map((d, i) => ({ id: `bill:paid:${d.bill.id}`, title: titles[i] })) : [{ id: 'cmd:bills', title: 'Show bills' }];
   const total = formatMoney(round2(due.reduce((n, d) => n + d.amount, 0)), due[0].bill.currency);
   const sameMoney = due.every(d => d.bill.currency === due[0].bill.currency);
-  await ctx.reply(`Which did you pay?\n${due.map(d => billLine(d, ctx.today)).join('\n')}${sameMoney ? `\nTogether: ${total}` : ''}\n\n_Or send it like *paid ${due[0].bill.merchant.toLowerCase()}*._`, [...each, all]);
+  await ctx.ask(`Which did you pay?\n${due.map(d => billLine(d, ctx.today)).join('\n')}${sameMoney ? `\nTogether: ${total}` : ''}\n\n_Or send it like *paid ${due[0].bill.merchant.toLowerCase()}*._`, [...each, all]);
   return true;
 }
 
@@ -238,7 +238,7 @@ async function whichBill(ctx) {
   if (!bills.length) return false;
   // The only one that is late or due now is likely the one, so that is one tap.
   const [now, ...others] = dueBetween(bills, ctx.today, addDays(ctx.today, 2));
-  if (now && !others.length) return ctx.reply(`Do you mean this one?\n${billLine(now, ctx.today)}`, [{ id: `bill:paid:${now.bill.id}`, title: '✅ Paid' }, { id: 'cmd:bills', title: 'Show bills' }]);
+  if (now && !others.length) return ctx.ask(`Do you mean this one?\n${billLine(now, ctx.today)}`, [{ id: `bill:paid:${now.bill.id}`, title: '✅ Paid', isYes: true }, { id: 'cmd:bills', title: 'Show bills' }]);
   return ctx.reply(`Which bill did you pay? Send it like *paid ${bills[0].merchant.toLowerCase()}*.`, [{ id: 'cmd:bills', title: 'Show bills' }]);
 }
 
@@ -267,7 +267,7 @@ async function gotPaid(ctx, text) {
   if (expected.length > 1) {
     const titles = new Set(expected.map(b => cut(b.merchant, 20)));
     if (expected.length > 3 || titles.size < expected.length) return ctx.reply(`Which one came in? Send it like *paid ${expected[0].merchant.toLowerCase()}*.`, [{ id: 'cmd:bills', title: 'Show bills' }]);
-    return ctx.reply('Which one came in?', expected.map(b => ({ id: `bill:paid:${b.id}`, title: cut(b.merchant, 20) })));
+    return ctx.ask('Which one came in?', expected.map(b => ({ id: `bill:paid:${b.id}`, title: cut(b.merchant, 20) })));
   }
   const [bill] = expected;
   if (bill) {
@@ -296,8 +296,8 @@ async function paidAll(ctx) {
   if (due.length > MOST_IN_BUTTON) return ctx.reply(`That is ${due.length} bills, which is more than I can tick off at once. Please send them by name, like *paid ${due[0].bill.merchant.toLowerCase()}*.`);
   const sameMoney = due.every(d => d.bill.currency === due[0].bill.currency);
   const total = sameMoney ? formatMoney(round2(due.reduce((n, d) => n + d.amount, 0)), due[0].bill.currency) : money(ctx, due.reduce((n, d) => n + d.homeAmount, 0));
-  return ctx.reply(`Did you pay all of these? Together: *${total}*\n${due.map(d => billLine(d, today)).join('\n')}\n\n_Not all of them? Send them by name, like *paid ${due[0].bill.merchant.toLowerCase()}*._`, [
-    { id: `bills:paid:${due.map(d => d.bill.id.slice(-8)).join(',')}`, title: due.length === 1 ? '✅ Yes, paid' : `✅ Yes, all ${due.length}` }, { id: 'cmd:bills', title: 'Show bills' },
+  return ctx.ask(`Did you pay all of these? Together: *${total}*\n${due.map(d => billLine(d, today)).join('\n')}\n\n_Not all of them? Send them by name, like *paid ${due[0].bill.merchant.toLowerCase()}*._`, [
+    { id: `bills:paid:${due.map(d => d.bill.id.slice(-8)).join(',')}`, title: due.length === 1 ? '✅ Yes, paid' : `✅ Yes, all ${due.length}`, also: 'all(?: of them)?|everything|both', isYes: true }, { id: 'cmd:bills', title: 'Show bills' },
   ]);
 }
 
@@ -392,8 +392,8 @@ export async function stopBill(ctx, name) {
   if (!bill) return false;
   // "cancel gym membership 300" may also be a fee that was paid, so it asks first.
   if (amount) {
-    return ctx.reply(`Stop tracking *${bill.merchant}* (${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)})?\nIf the ${money(ctx, amount.amount)} is something you paid, send it like *${bill.merchant.toLowerCase()} fee ${amount.amount}*.`, [
-      { id: `cmd:stop ${bill.merchant}`.slice(0, 200), title: '🛑 Stop it' }, { id: 'cmd:bills', title: 'Keep it' },
+    return ctx.ask(`Stop tracking *${bill.merchant}* (${formatMoney(bill.amount, bill.currency)} ${rhythm(bill)})?\nIf the ${money(ctx, amount.amount)} is something you paid, send it like *${bill.merchant.toLowerCase()} fee ${amount.amount}*.`, [
+      { id: `cmd:stop ${bill.merchant}`.slice(0, 200), title: '🛑 Stop it', isYes: true }, { id: 'never-mind', title: 'Keep it', isNo: true },
     ]);
   }
   if (isOnce(bill)) return skipOne(ctx, bill);

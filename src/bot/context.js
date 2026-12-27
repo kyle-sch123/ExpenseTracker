@@ -115,6 +115,13 @@ export async function createContext(user, message = {}) {
     await Promise.all([(ctx.said || buttons) && ctx.done('failed', buttons && { buttons }).catch(() => {}), ctx.reply(text, buttons)]);
   };
 
+  /** Ask before something is done. "Yes", "no" and what is on a button can be typed too, see answers.js. */
+  ctx.ask = async (text, buttons) => {
+    ctx.last = null;
+    const [id] = await Promise.all([ctx.reply(text, buttons), ctx.done('asked', { buttons })]);
+    return id;
+  };
+
   /** Remember which entries a message was about, so a reply to it can change them. */
   ctx.remember = async (messageIds, entries) => {
     const messages = [].concat(messageIds).filter(Boolean);

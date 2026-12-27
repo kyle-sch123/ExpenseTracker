@@ -51,9 +51,11 @@ export const setBudget = inTurn(async (user, { category, amount, rollover, share
   return { ...saved, earlier };
 });
 
+/** @returns {Promise<Object>} the budget, as it was */
 export const removeBudget = inTurn(async (user, id) => {
-  const { count } = await prisma.budget.deleteMany({ where: { id: String(id), ...ownedBy(user) } });
-  if (!count) throw new UserError('That budget was not found.', { status: 404, code: 'NOT_FOUND' });
+  const budget = await prisma.budget.findFirst({ where: { id: String(id), ...ownedBy(user) } });
+  if (!budget) throw new UserError('That budget was not found.', { status: 404, code: 'NOT_FOUND' });
+  return prisma.budget.delete({ where: { id: budget.id } });
 });
 
 /** Spending per month and category, for the budgets' owner. */

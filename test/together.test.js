@@ -253,6 +253,8 @@ test('undo still takes back the last change after only looking something up', as
   // What changed something in the meantime is not a look.
   await say('taxi 30');
   await say('stop reminders');
+  assert.match(await say('undo'), /Set back to what it was/);
   assert.match(await say('undo'), /Remove this one\?/);
   assert.equal(await app.prisma.receipt.count(), 2);
+  assert.equal((await app.prisma.user.findUnique({ where: { id: user.id } })).reminders, true);
 });
