@@ -88,7 +88,8 @@ test('several budgets in one message are each set, and undo takes all of them ba
   assert.match(await say('budget transport 500, groceries 3000'), /2 budgets set/);
   await say('undo');
   assert.deepEqual(await budgets(), [['transport', 400]], 'one that was there goes back to what it was');
-  assert.match(await say('budget transport and fuel 2000'), /don't have a category called "transport and fuel"/);
+  assert.match(await say('budget transport and fuel 2000'), /A budget is for one category, and transport and fuel can be \*Transport\* or \*Fuel\*/);
+  assert.match(await say('budget transport and nonsense 2000'), /don't have a category called "transport and nonsense"/);
   assert.match(await say('budget personal care 300'), /Budget set[^]*Personal care/);
 });
 

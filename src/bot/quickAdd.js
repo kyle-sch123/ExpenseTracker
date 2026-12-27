@@ -153,6 +153,9 @@ const UNSURE_CUES = [
   /\b(?:withdrew|withdrawal|withdraw|drew|took out|atm)\b(?!\s+(?:fees?|charges?)\b)/i, // moving money is not spending it
   /\b(?:job|quote|quotation)\b/i, // money in or money out?
   /\b(?:less|minus|twice(?! an? (?:week|month|year)))\b|\bis always\b/i,
+  // "My car loan is 200000", among other things: facts.js reads these when they stand alone.
+  /\b(?:loan|bond|mortgage|overdraft|debts?|net\s?worth|worth|goal|target|limit|savings|claim|take[ -]?home)\s+(?:is|are)\s/i,
+  /\s(?:earns|makes|(?:takes|brings)\s+home)\s+\S*\d|['’]s?\s+(?:salary|income|pay|wages?)\s+is\s/i,
   new RegExp(`(?<!\\b${COSTS_OF}\\s+)\\bcosts\\b`, 'i'),
   // "Half of 900", "double what it was". "Half chicken 90" and "double burger 120" are just names.
   /\b(?:double|half)(?![- ]yearly)(?=\s*(?:$|[,.;]|r?\s?\d)|\s+(?:of|the|that|this|what|it|is|was|my|for|from|to|by|with|on)\b)/i,

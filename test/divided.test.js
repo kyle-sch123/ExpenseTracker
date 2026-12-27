@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { heard, startApp } from './helpers/app.js';
 
 const app = await startApp();
+const { addDays, todayIn } = await import('../src/utils/dates.js');
 
 let user;
 beforeEach(async () => {
@@ -167,4 +168,8 @@ test('an expense and what it was, in one message', async () => {
     await talk([text, '*Checkers*, R 350.00 divided', 'Groceries: *R 200.00*', 'Pets: *R 150.00*'], ['undo', 'Removed 2 entries, R 350.00 in total']);
     assert.deepEqual(await parts(), {}, `undo ${text}`);
   }
+  // How and when it was paid goes for every part.
+  await talk(['checkers 350 split into groceries 200 and pets 150 yesterday on card', '*Checkers*, R 350.00 (Yesterday) divided']);
+  const yesterday = addDays(todayIn('Africa/Johannesburg'), -1);
+  assert.deepEqual((await get('/receipts')).entries.map(e => [e.paymentMethod, e.date.slice(0, 10)]), Array(2).fill(['Card', yesterday]));
 });

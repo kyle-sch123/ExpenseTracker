@@ -523,7 +523,8 @@ export const BILL_COMMANDS = [
   [/^(?:how\s+much|what)\s+(?:are|is|do)\s+(?:all\s+)?(?:my|our|the)\s+(debit\s+orders?|debietorders?|subscriptions?|subs|bills|recurring\s+payments)(?:\s+(?:cost(?:ing)?|come\s+to|add\s+up\s+to|in\s+total|altogether|together|me|us|a\s+month|per\s+month|monthly|each\s+month|every\s+month))*\??$/i, (ctx, m) => costPerMonth(ctx, m[1])],
   [/^(?:total|sum)\s+(?:of\s+)?(?:all\s+)?(?:my\s+|our\s+)?(debit\s+orders?|subscriptions?|subs|bills)(?:\s+(?:a|per)\s+month)?\??$/i, (ctx, m) => costPerMonth(ctx, m[1])],
   [/^(?:show\s+)?(?:me\s+)?(?:my\s+|the\s+)?(?:upcoming\s+)?(?:bills?|subscriptions?|subs|recurring|debit orders?|reminders?)$/i, showBills],
-  [/^(?:add\s+)?(?:a\s+)?(?:bill|subscription|debit order|recurring)\s*:?\s+(.+)$/i, (ctx, m) => addBill(ctx, m[1])],
+  // "Bill at Nando's 450" was a meal.
+  [/^(?:add\s+)?(?:a\s+)?(?:bill|subscription|debit order|recurring)\s*:?\s+(?!at\s)(.+)$/i, (ctx, m) => addBill(ctx, m[1])],
   [/^(?:(?:(?:what|which)(?:'?s|\s+is|\s+are|\s+bills?)?\b.*?|how\s+much\b.*?)\b(?:due|(?:(?:still\s+)?(?:have|need)|left)\s+to\s+pay|must\s+(?:i|we)(?:\s+still)?\s+pay|coming\s+up)|upcoming|due)\b(?:\s+(?:is|are|still|this|next|in|the|coming|for|week|month|today|tomorrow|now|soon|\d+|days))*\??$/i, showBills],
   // "I must pay the plumber 850 on friday" is a plan.
   [/^(?:(?:i|we)\s+)?(?:still\s+)?(?:must|(?:have|need)\s+to|should)\s+(?:still\s+)?pay\s+(?:for\s+)?(?:the\s+|my\s+)?(.+?)[.!]*$/i, (ctx, m) => newBill(ctx, m[1], { once: true })],

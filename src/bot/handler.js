@@ -24,6 +24,7 @@ import { runCommand } from './commands.js';
 import { createContext } from './context.js';
 import { isAboutLast } from './corrections.js';
 import { askWhatFor, repliedEntries, replyWithSlip, saveEntries, tryCorrection } from './entries.js';
+import { tryFact } from './facts.js';
 import { continueFlow, handleAction, offerImport } from './flows.js';
 import { tryCashBack, tryDiscount, tryFollowUp, tryReturned } from './followUps.js';
 import { takeNumbers } from './longNumbers.js';
@@ -148,7 +149,7 @@ async function followRules(ctx, input, how = {}) {
   if (!followed && (ctx.replyTo || isAboutLast(text, ctx)) && await tryCorrection(ctx, text)) return null;
   if (!followed && (await tryReturned(ctx, text) || await runCommand(ctx, text))) return null;
   // These two can say what to read in its place.
-  const instead = followed || (followed === null && await tryFollowUp(ctx, text)) || await tryCorrection(ctx, text) || await changeByName(ctx, text);
+  const instead = followed || (followed === null && await tryFollowUp(ctx, text)) || await tryCorrection(ctx, text) || await changeByName(ctx, text) || await tryFact(ctx, text);
   if (instead) return instead === true ? null : followRules(ctx, instead, how);
 
   const entries = parseQuickAdd(input, ctx);

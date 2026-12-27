@@ -22,6 +22,7 @@ import { readName } from './corrections.js';
 import { claimFor, findNamed, saveEntries, shareNote } from './entries.js';
 import { changeByName } from './named.js';
 import { inSentence } from './names.js';
+import { inPlainWords } from './plainWords.js';
 import { parseQuickAdd, readMoney } from './quickAdd.js';
 import { askWhatToUndo, undoLast } from './undo.js';
 
@@ -71,9 +72,12 @@ function lookUp(ctx) {
  * @property {Object|null} question - what is still open, and has to be typed
  */
 
+/** What one part did and said, before it does anything. */
+const nothing = said => ({ said, isLookUp: false, texts: [], note: null, entries: [], buttons: null, asks: false, question: null });
+
 /** Runs `act` with a context that keeps what it would have sent. */
 async function run(ctx, { said, last = null, isLookUp = false }, act) {
-  const done = { said, isLookUp, texts: [], note: null, entries: [], buttons: null, asks: false, question: null };
+  const done = { ...nothing(said), isLookUp };
   const tell = async (text, buttons) => {
     done.texts.push(text);
     if (buttons?.length) Object.assign(done, { buttons, asks: /\?\s*$/m.test(text) && !buttons.some(b => /undo/i.test(b.title)) });
@@ -136,6 +140,8 @@ async function lookSomethingUp(ctx, text) {
   const query = parseQuestion(text, ctx);
   return query ? ctx.reply(await answerQuestion(ctx.user, query, ctx)) : false;
 }
+
+const IS_BUDGET = /^(?:(?:set|new|add|my)\s+)*budgets?\s/i;
 
 /** Does what one part says. False when it is no command, but an expense. */
 async function act(ctx, clause, source) {
@@ -249,9 +255,18 @@ export async function severalThings(ctx, text, { source = 'text' } = {}) {
     return saved;
   };
 
+  const isUnsure = clause => !clause.isOurs && parseQuickAdd(clause.text, ctx).some(e => e.unsure);
+  const notRead = (at, said, done = nothing(said)) => parts.push({ at, ...done, texts: [`🤔 I didn't get *${said}*. Please send that by itself.`] });
+
   try {
     for (const [at, clause] of clauses.entries()) {
-      if (clause.kind === 'plain') { plain.push({ ...clause, at }); continue; }
+      if (clause.kind === 'plain') {
+        // "Drew 500 cash, bank charged 12": in plain words it may be clear after all.
+        const said = special && isUnsure(clause) ? [inPlainWords(clause.text)].find(text => parseQuickAdd(text, ctx)?.every(e => e.merchant && !e.unsure)) : clause.text;
+        if (said) plain.push({ ...clause, text: said, at });
+        else notRead(at, clause.text);
+        continue;
+      }
       if (clause.kind === 'claim') {
         // Whoever paid back the last time, or else that is asked.
         const claimFrom = await lastClaimant(ctx.user);
@@ -260,16 +275,15 @@ export async function severalThings(ctx, text, { source = 'text' } = {}) {
         if (entry) parts.push({ at, ...await run(ctx, { said: clause.text }, own => claimFor(own, entry, {})) });
         continue;
       }
-      // What is in an account now, or what they want to know, comes after what was said before it.
-      if (['holds', 'ask'].includes(clause.kind)) await savePlain();
+      // What is in an account now, how much of a budget is used, or what they want to know: all of it after what was said before it.
+      if (['holds', 'ask'].includes(clause.kind) || IS_BUDGET.test(clause.text)) await savePlain();
       const done = await run(ctx, { said: clause.text, last: clause.kind === 'undo' ? ctx.last : null, isLookUp: clause.kind === 'ask' }, own => act(own, clause, source));
       if (done.isRead) parts.push({ at, ...done });
       else if (parseQuickAdd(clause.text, ctx)?.every(e => e.merchant)) plain.push({ ...clause, at });
-      else parts.push({ at, ...done, texts: [`🤔 I didn't get *${clause.text}*. Please send that by itself.`] });
+      else notRead(at, clause.text, done);
     }
     if (!parts.length) { // expenses after all
-      const isUnsure = !clauses.some(c => c.isOurs) && plain.some(c => parseQuickAdd(c.text, ctx).some(e => e.unsure));
-      if (isUnsure) return false;
+      if (!clauses.some(c => c.isOurs) && plain.some(isUnsure)) return false;
       await saveEntries(ctx, plain.flatMap(read), { source });
       return true;
     }

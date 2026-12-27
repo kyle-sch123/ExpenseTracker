@@ -14,7 +14,7 @@ const RHYTHM = '(monthly|weekly|yearly|annual|annually|every\\s+(?:month|week|ye
 const EVERY = { week: ' weekly', year: ' yearly', annu: ' yearly' };
 const everySo = word => EVERY[String(word || '').toLowerCase().replace(/^every\s+/, '').slice(0, 4)] || '';
 
-const SUM = '(?:(?:r|zar|us\\$|[$€£])\\s?)?\\d[\\d.,]*k?(?:\\s\\d{3}(?!\\d))*';
+export const SUM = '(?:(?:r|zar|us\\$|[$€£])\\s?)?\\d[\\d.,]*k?(?:\\s\\d{3}(?!\\d))*';
 const NAME_FIRST = new RegExp(`^(\\p{L}[^\\d]*?)[\\s:=-]+(${SUM}(?![\\p{L}\\d]).*)$`, 'iu');
 const SUM_FIRST = new RegExp(`^(${SUM})\\s+(?:(?:to|from|for)\\s+)?(\\p{L}[\\p{L}' -]*)$`, 'iu');
 /** "Sam 200 for tickets", "200 to Sam": ["Sam", "200 for tickets"] */
@@ -52,14 +52,20 @@ const HEADINGS = [
 ].map(([words, say, together = ON_LINES]) => ({ heading: new RegExp(`^(?:${words})(?:\\s*(?::\\s*|\\n\\s*)|\\s+are\\s+)(?=\\S)`, 'iu'), say, together }));
 
 // Without anything in between: "goal holiday 10000, car 50000". Only when each of them has its own amount.
-const isBig = item => (item.match(/\d[\d.,\s]*k?/gi) || []).some(sum => /k$/i.test(sum) || Number(sum.replace(/[.,]\d{1,2}$|\D/g, '')) >= 1000);
+const isAtLeast = (item, least) => (item.match(/\d[\d.,\s]*k?/gi) || []).some(sum => /k$/i.test(sum) || Number(sum.replace(/[.,]\d{1,2}$|\D/g, '')) >= least);
 const isBought = item => /\b(?:taxi|uber|bolt|parking|toll)\b/i.test(item) || ['dining', 'groceries', 'gas', 'airtime'].includes(matchCategory(item.replace(/\s*(?:[r$€£]\s?)?\d[\d.,\s]*k?/gi, ' ').trim()));
 const INLINE = [
   [/^(?:(?:new|set|add|my)\s+)*goals\s+(?=\p{L})/iu, item => `goal ${item}`],
   // "Goal holiday 10000, coffee 45" is a goal and an expense.
-  [/^(?:(?:new|set|add|my)\s+)*goal\s+(?=\p{L})/iu, (item, i, _, isApart) => (i === 0 || isBig(item) || !(isApart || isBought(item)) ? `goal ${item}` : item)],
+  [/^(?:(?:new|set|add|my)\s+)*goal\s+(?!(?:is|are)\s)(?=\p{L})/iu, (item, i, _, isApart) => (i === 0 || isAtLeast(item, 1000) || !(isApart || isBought(item)) ? `goal ${item}` : item)],
   [/^(?:(?:new|set|add|my)\s+)*bills\s+(?=\p{L})/iu, item => item, billsOf],
 ];
+// "Coffee 45, budget groceries 3000 and goal holiday 10000": such a word begins something of its own, and not another purchase.
+const BEGINS = '(?:(?:set|add|new|my|a)\\s+)*(?:(?:budgets?|goals?)\\s[^,;]*\\d|bills?\\s[^,;]*\\d[^,;]*\\b(?:monthly|weekly|yearly|every|each|\\d{1,2}(?:st|nd|rd|th))\\b)';
+const BEFORE_IT = new RegExp(`(?:\\s*[,;]\\s*(?:(?:and|also|then|plus)\\s+)?|\\.\\s+|\\s+(?:and|also|then|plus)\\s+)(?=${BEGINS})`, 'giu');
+// "Budget groceries 3000, coffee 45", "budget groceries 3000, Sam owes me 200": the second is no limit.
+const BUDGET = /^(?:(?:new|set|add|my)\s+)*budget\s+(?=\p{L})[^\n]*$/iu;
+const isNoLimit = item => (isBought(item) && !isAtLeast(item, 100)) || /\b(?:owes?|lent|paid|spent|bought|got|received|remind)\b/i.test(item);
 // "Sam 200 and Lerato 300 owe me"
 const OWE_ME = /^(.*\d.*?)[\s,]+(?:(?:all|both|each|still)\s+)*owes?\s+(?:me|us)(?:\s+money)?$/isu;
 
@@ -122,8 +128,13 @@ function pairUp(text) {
  * @returns {string} the same text when no heading goes for each of them
  */
 export function spreadOut(typed) {
-  if (typed.length > MAX_LENGTH || !/[\n:,]|\sand\s/i.test(typed)) return typed;
+  if (typed.length > MAX_LENGTH || !/[\n:,;.]|\s(?:and|also|then|plus)\s/i.test(typed)) return typed;
+  const own = typed.split(BEFORE_IT);
+  if (own.length > 1 && own.every(part => /\d/.test(part))) return own.map(spreadOut).join('\n');
   const text = pairUp(typed);
+  const limits = BUDGET.test(text) ? itemsOf(text) : [];
+  const others = limits.slice(1).filter(isNoLimit);
+  if (others.length) return [limits.filter(item => !others.includes(item)).join(', '), ...others].join('\n');
   const spread = below(text);
   if (spread) return spread;
   for (const [head, say, together = ON_LINES] of INLINE) {

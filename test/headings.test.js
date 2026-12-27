@@ -4,9 +4,10 @@
 import { test, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { heard, startApp } from './helpers/app.js';
+import { stored } from './helpers/stored.js';
 
 const app = await startApp();
-const { addDays, todayIn, toYmd } = await import('../src/utils/dates.js');
+const { addDays, todayIn } = await import('../src/utils/dates.js');
 
 let user;
 const newUser = async () => { await app.reset(); user = await app.user({ name: 'Thabo Nkosi' }); };
@@ -18,33 +19,12 @@ after(() => app.stop());
 
 const talk = (...lines) => app.talk(user, lines);
 const today = todayIn('Africa/Johannesburg');
-const inOrder = { orderBy: { createdAt: 'asc' } };
-
-/** All that is stored, in short: "Coffee 45 dining", "bill Rent 8500 monthly", "budget gas 1500", "goal Car 50000", "Sam 200 open". */
-async function stored() {
-  const { prisma } = app;
-  const [entries, bills, budgets, goals, debts, trips] = await Promise.all([
-    prisma.receipt.findMany(inOrder), prisma.recurring.findMany({ where: { active: true }, ...inOrder }), prisma.budget.findMany(inOrder),
-    prisma.goal.findMany(inOrder), prisma.debt.findMany(inOrder), prisma.trip.findMany(inOrder),
-  ]);
-  return [
-    ...entries.map(e => [
-      e.type === 'income' && 'income', e.merchant, e.total, e.category, toYmd(e.date) !== today && toYmd(e.date), e.paymentMethod, e.isBusiness && 'for work', e.note && `"${e.note}"`,
-    ]),
-    ...bills.map(b => ['bill', b.merchant, b.amount, b.remaining === 1 ? 'once' : b.frequency]),
-    ...budgets.map(b => ['budget', b.category, b.amount]),
-    ...goals.map(g => ['goal', g.name, g.target]),
-    ...debts.map(d => [d.person, d.amount, 'open']),
-    ...trips.map(t => ['trip', t.km, t.destination]),
-  ].map(words => words.filter(word => word || word === 0).join(' '));
-}
-
 /** Sends each message to somebody new, and compares what is stored afterwards. */
 async function each(list) {
   for (const [message, ...expected] of list) {
     await newUser();
     await app.say(user, message);
-    assert.deepEqual(await stored(), expected, message);
+    assert.deepEqual(await stored(app.prisma, today), expected, message);
     assert.equal(app.state.aiRequests.length, 0, `${message} went to the AI`);
   }
 }
@@ -102,6 +82,9 @@ test('goals, budgets, bills, income and debts can be a list too', async () => {
     ['goal holiday 10000\nbudget groceries 3000\ncoffee 45', 'Coffee 45 dining', 'budget groceries 3000', 'goal Holiday 10000'],
     ['my debit orders are netflix 199, gym 499', 'bill Netflix 199 monthly', 'bill Gym 499 monthly'],
     ['monthly bills:\nrent 8500\nnetflix 199', 'bill Rent 8500 monthly', 'bill Netflix 199 monthly'],
+    ['weekly bills:\ngardener 350\npool 200 monthly', 'bill Gardener 350 weekly', 'bill Pool 200 monthly'],
+    ['yearly subscriptions: disney 1200, licence 650', 'bill Disney+ 1200 yearly', 'bill Licence 650 yearly'],
+    ['goals:\nholiday 10000\nbudget groceries 3000', 'budget groceries 3000', 'goal Holiday 10000'], // it says itself what it is
     ['bills:\nrent 8500 due 1st\nwater and lights 1200 due 5th\ninsurance 850 25th', 'bill Rent 8500 monthly', 'bill Water and Lights 1200 monthly', 'bill Insurance 850 monthly'],
     ['paid:\nrent 8500\nnetflix 199', 'Rent 8500 home', 'Netflix 199 subscriptions'],
     ['people who owe me: sam 200, lerato 300', 'Sam 200 open', 'Lerato 300 open'],
@@ -112,9 +95,35 @@ test('goals, budgets, bills, income and debts can be a list too', async () => {
   ]);
 });
 
+test('a budget, a goal or a bill among purchases, in any order', async () => {
+  await each([
+    ['coffee 45, budget groceries 3000', 'Coffee 45 dining', 'budget groceries 3000'],
+    ['budget groceries 3000, coffee 45', 'Coffee 45 dining', 'budget groceries 3000'],
+    ['coffee 45 and budget groceries 3000 and goal holiday 10000', 'Coffee 45 dining', 'budget groceries 3000', 'goal Holiday 10000'],
+    ['petrol 600. goal holiday 10000', 'Petrol 600 gas', 'goal Holiday 10000'],
+    ['coffee 45, bill netflix 199 monthly', 'Coffee 45 dining', 'bill Netflix 199 monthly'],
+    ['budget groceries 3000, sam owes me 200', 'budget groceries 3000', 'Sam 200 open'],
+    // These belong to the budget.
+    ['budget groceries 3000, petrol 1500', 'budget groceries 3000', 'budget gas 1500'],
+    ['budget groceries 3000 and eating out 500', 'budget groceries 3000', 'budget dining 500'],
+    ['budget water and lights 1200', 'budget utilities 1200'],
+    ['budget groceries 3000 and water and lights 1200 and petrol 1500', 'budget groceries 3000', 'budget utilities 1200', 'budget gas 1500'],
+    // And this was paid.
+    ['bill at nandos 450, coffee 45', 'Nando\'s 450 dining "bill"', 'Coffee 45 dining'],
+  ]);
+  await newUser();
+  await talk(['budget rent and rates 9000', 'can be *Home* or *Utilities*'], ['[🏠 Home]', 'Budget set']);
+  assert.deepEqual(await stored(app.prisma, today), ['budget home 9000']);
+  // What was bought before it counts, and is told once.
+  await newUser();
+  const [{ text }] = await app.say(user, 'water bill 450, budget water 500');
+  assert.match(text, /R 450\.00[\s\S]*Budget set[\s\S]*90% of R 500 used/);
+  assert.equal(text.match(/% of/g).length, 1);
+});
+
 test('a budget for something without a category is asked about, and none of the list is set', async () => {
   await talk(['budgets\nfood 3000\nkids 500\npetrol 2000', /I set none of these yet:\n• \*food\* can be \*Groceries\* or \*Eating out\*\.\n• There is no category called \*kids\*/]);
-  assert.deepEqual(await stored(), []);
+  assert.deepEqual(await stored(app.prisma, today), []);
 });
 
 test('"bills:" with a list can be what was paid, or what comes back every month', async () => {
@@ -125,29 +134,29 @@ test('"bills:" with a list can be what was paid, or what comes back every month'
   for (const [answer, expected] of [['[Every month]', monthly], ['every month', monthly], ['[I paid them]', paid], ['paid', paid], ['no', []]]) {
     await newUser();
     await talk([list, ...question], [answer, '']);
-    assert.deepEqual(await stored(), expected, answer);
+    assert.deepEqual(await stored(app.prisma, today), expected, answer);
   }
 });
 
 test('one question asks when several things must be paid', async () => {
   await talk(['must pay\nrent 8500\nplumber 900\ngardener 300', 'When must *Rent*, *Plumber* and *Gardener* be paid?'], ['friday', '*Rent*', '*Plumber*', '*Gardener*']);
-  assert.deepEqual(await stored(), ['bill Rent 8500 once', 'bill Plumber 900 once', 'bill Gardener 300 once']);
+  assert.deepEqual(await stored(app.prisma, today), ['bill Rent 8500 once', 'bill Plumber 900 once', 'bill Gardener 300 once']);
   await talk(['undo', 'Rent is no longer tracked', 'Gardener is no longer tracked']);
-  assert.deepEqual(await stored(), []);
+  assert.deepEqual(await stored(app.prisma, today), []);
   await newUser();
   await talk(['must pay\nrent 8500\nplumber 900 on friday', 'When must *Rent* be paid?', '*Plumber*: R 900.00 once']);
   await newUser();
   await talk(['must pay\nrent 8500\nplumber 900', 'When must *Rent* and *Plumber*'], ['coffee 45', '✅ *Coffee*']);
-  assert.deepEqual(await stored(), ['Coffee 45 dining'], 'it can be left open');
+  assert.deepEqual(await stored(app.prisma, today), ['Coffee 45 dining'], 'it can be left open');
 });
 
 test('several expenses are deleted by their names, after a question', async () => {
   for (const words of ['delete coffee and lunch', 'delete coffee, lunch', 'delete coffee 45 and lunch 120', 'delete\ncoffee 45\nlunch 120', 'delete the coffee and the lunch']) {
     await newUser();
     await talk(['coffee 45', '✅'], ['petrol 600', '✅'], ['lunch 120', '✅'], [words, 'Remove these 2?', '*Coffee*: R 45.00', '*Lunch*: R 120.00'], ['[Remove both]', 'Removed 2 entries, R 165.00 in total']);
-    assert.deepEqual(await stored(), ['Petrol 600 gas'], words);
+    assert.deepEqual(await stored(app.prisma, today), ['Petrol 600 gas'], words);
     await talk(['undo', 'Back again', 'R 165.00 in total']);
-    assert.equal((await stored()).length, 3, `undo ${words}`);
+    assert.equal((await stored(app.prisma, today)).length, 3, `undo ${words}`);
   }
 });
 
@@ -157,7 +166,7 @@ test('names with "and" in them, names that are not there, and a slip that was di
   await talk(['coffee 45', '✅'], ['delete:\n- coffee\n- sushi', 'Delete this one?', '*Coffee*', "I can't find *sushi*"], ['delete sushi and wine', "can't find", 'sushi and wine']);
   await newUser();
   await talk(['checkers 350', '✅'], ['divide it: groceries 200, pets 150', '➗'], ['coffee 45', '✅'], ['delete checkers and coffee', 'Remove these 2?', '*Checkers*: R 350.00'], ['[Remove both]', 'R 395.00 in total']);
-  assert.deepEqual(await stored(), [], 'with all of its parts');
+  assert.deepEqual(await stored(app.prisma, today), [], 'with all of its parts');
   await newUser();
   await talk(['coffee 45', '✅'], ['bill netflix 199 on the 5th', '🔁'], ['delete coffee and netflix', 'Delete this one?', '*Coffee*', 'Netflix is a bill: *stop netflix*']);
 });
@@ -168,16 +177,16 @@ test('what somebody else at home logged stays, and the answer says so', async ()
   const naledi = await app.user({ name: 'Naledi Dube', householdId: home.id });
   await app.say(user, 'coffee 45');
   await app.talk(naledi, [['lunch 120', '✅'], ['delete coffee and lunch', 'Delete this one?', '*Lunch*', 'Thabo Nkosi logged this one', '*Coffee*'], ['[Delete]', 'Removed']]);
-  assert.deepEqual(await stored(), ['Coffee 45 dining']);
+  assert.deepEqual(await stored(app.prisma, today), ['Coffee 45 dining']);
 });
 
 test('two bills stop at once, and undo brings both back', async () => {
   for (const words of ['cancel netflix and gym', 'stop netflix, gym', 'delete netflix and gym']) {
     await newUser();
     await talk(['bill netflix 199 on the 5th', '🔁'], ['bill gym 499 on the 1st', '🔁'], [words, 'Stopped tracking Netflix', 'Stopped tracking Gym']);
-    assert.deepEqual(await stored(), [], words);
+    assert.deepEqual(await stored(app.prisma, today), [], words);
     await talk(['undo', 'Netflix is back', 'Gym is back']);
-    assert.equal((await stored()).length, 2, `undo ${words}`);
+    assert.equal((await stored(app.prisma, today)).length, 2, `undo ${words}`);
   }
 });
 
@@ -231,16 +240,16 @@ test('a shop is never a person, and what has "card" or "tap" in its name was not
 
 test('what somebody usually spends is no expense and no bill: it can become a limit', async () => {
   await talk(['my expenses are around 5000 a month', 'I saved nothing', '*R 5,000 a month* your limit for everything together'], ['[Yes, set it]', 'Budget set']);
-  assert.deepEqual(await stored(), ['budget total 5000']);
+  assert.deepEqual(await stored(app.prisma, today), ['budget total 5000']);
   await newUser();
   await talk(['we spend about 1200 a week on food', 'your limit for *Eating out*'], ['yes', 'Budget set', 'I turned R 1,200 a week into this']);
-  assert.deepEqual(await stored(), ['budget dining 5200']);
+  assert.deepEqual(await stored(app.prisma, today), ['budget dining 5200']);
   await newUser();
   await talk(['petrol is about 2000 a month', 'your limit for *Fuel*'], ["it's a monthly bill", '*Petrol*: R 2,000.00 monthly']);
-  assert.deepEqual(await stored(), ['bill Petrol 2000 monthly']);
+  assert.deepEqual(await stored(app.prisma, today), ['bill Petrol 2000 monthly']);
   await newUser();
   await talk(['i usually spend 3000 on groceries a month', 'your limit for *Groceries*'], ['no', 'left it as it is']);
-  assert.deepEqual(await stored(), []);
+  assert.deepEqual(await stored(app.prisma, today), []);
   await each([
     ['my gym costs 450 a month', 'bill Gym 450 monthly'],
     ['netflix is 199 a month', 'bill Netflix 199 monthly'],

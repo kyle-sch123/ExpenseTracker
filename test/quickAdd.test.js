@@ -386,6 +386,7 @@ const PHRASES = [
   ['checkers 450 incl 100 airtime', { amount: 450, parts: [{ amount: 100, category: 'airtime' }] }],
   ['checkers 450, of which 100 was for mom', { amount: 450, merchant: 'Checkers', note: 'of which 100 was for mom', parts: undefined }],
   ['dinner 500 including drinks 150', { amount: 500, merchant: 'Dinner', parts: undefined }],
+  ['dinner 500 of which 600 was for pets', { parts: undefined, unsure: true }], // more than the whole
   ['lunch 120 incl tip 20', { amount: 120, tip: 20 }],
 
   // Words from the shops and streets here, and a slip of the finger

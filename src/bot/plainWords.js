@@ -2,6 +2,7 @@
 // rest of the bot reads. Only what is clear from its shape. Other sentences go to Gemini (see handler.js).
 
 import { inOneWord } from '../config/merchants.js';
+import { introduced } from './aboutMe.js';
 import { spreadOut } from './headings.js';
 import { plainNumbers } from './plainNumbers.js';
 import { withPeople } from './withPeople.js';
@@ -175,6 +176,8 @@ function inShort(typed) {
 export function inPlainWords(typed) {
   if (typed.length > MAX_LENGTH) return typed;
   const text = plainNumbers(spreadOut(typed.split('\n').map(inOneWord).join('\n')));
+  const facts = introduced(text);
+  if (facts) return facts;
   if (ONLY_HELLO.test(text)) return 'hi';
   if (ONLY_THANKS.test(text) || ONLY_PRAISE.test(text)) return 'thanks';
   const things = text.split('\n').map(line => THINGS.reduce((said, [words, thing]) => said.replace(words, thing), line).replace(/\s{2,}/g, ' ').trim()).join('\n').trim() || text;

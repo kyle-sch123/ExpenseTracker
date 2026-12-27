@@ -6,6 +6,7 @@ import { matchCategory } from '../config/categories.js';
 import { findMerchant } from '../config/merchants.js';
 import { extractDate, findDate } from '../utils/dates.js';
 import { round2 } from '../utils/money.js';
+import { isWhen } from './bills.js';
 import { isUndo, readDivision } from './corrections.js';
 import { FULL_NAME, I, PAID, PERSON, SUM, THEY, canBeName, people } from './names.js';
 import { extractAmount, isAside, looksLikeQuestion, parseQuickAdd, paymentMethod, readMoney, saysDivision, takeSource, tidyMessage } from './quickAdd.js';
@@ -126,8 +127,12 @@ const GOES_ON = [
 
 const HOLDS = /^(?:(?:my|the)\s+)?(?:\S+\s+)?balance\s.*\d|^(?:i|we)(?:\s+have|'ve\s+got|\s+have\s+got)\s+\S*\d\S*\s+(?:left\s+)?(?:(?:in|on)\s|cash\b)/i;
 const PLANS = /^(?:(?:(?:i|we)\s+)?(?:still\s+)?(?:must|have\s+to|need\s+to|should)\s+(?:still\s+)?pay|(?:please\s+)?remind\s+me\s+to\s+pay)\s.*\d/i;
+// "I earn 25000 a month", "I spend 4000 a month on groceries", "rent is due on friday"
+const TOLD = /^(?:(?:i|we)\s+(?:earn|spend)\s.*\d.*\b(?:a|per|each|every)\s+month\b|(?:i|we)\s+(?:want|would\s+like|need|plan|hope)\s+to\s+save\s.*\d|(?:(?:my|our)\s+)(?:\S+\s+)?(?:income|salary|pay|wages?)\s+(?:is|=)\s+\S*\d|limits:\s)/i;
+const IS_DUE = /^(?:(?:the|my|our)\s+)?[^\d]{2,40}?\s+(?:is|are|falls|comes)\s+due\s+(?:(?:on|by)\s+)?(\S.*)$/i;
 const DOES = [
   PLANS,
+  TOLD,
   /^(?:(?:i|we)\s+)?(?:just\s+)?(?:moved?|transferred|transfer|shift(?:ed)?|deposited|deposit(?=.*\s(?:to|into|in)\s)|withdrew|withdraw|drew|took\s+out|atm)\s.*\d/i,
   /^(?:(?:i|we)\s+)?(?:saved?|put|add(?:ed)?(?=.*\sto\s))\s.*\d/i,
   /^(?:(?:(?:private|personal|business|work)\s+)?(?:trip|drove|drive|travell?ed)\b.*\d|\d+(?:[.,]\d+)?\s*km\s+(?:to|from|for|in)\b)/i,
@@ -172,7 +177,7 @@ const isDetail = (text, ctx) => isDay(text, ctx.today) || TAGS.test(text) || Boo
 // ── Cutting ──────────────────────────────────────────────────────────────────
 
 // A quick look first, so that a plain message costs nothing.
-const HAS_CUE = new RegExp(`(?:\\b(?:owes?|skuld|borrowed|${LENT}|${PAID}|refunded|reimbursed|got|received|gekry|settled|split|shared?|halved|halves|half|fifty|dutch|moved?|transfer|shift(?:ed)?|deposit(?:ed)?|withdrew|withdraw|drew|took|atm|saved?|put|add(?:ed)?|trip|drove|drive|travell?ed|balance|have|got|must|need|should|remind|cancell?ed|cancel|stop(?:ped)?|skip|delete|remove|change|edit|fix|correct|update|set|undo|both|all|each|claim(?:able)?|reimbursable|summary|overview|left|owed|debts?|accounts?|bills|budgets?|goals|trips|logbook|recent|salary|pay|wages?)|km)\\b|\\?\\s*$`, 'i');
+const HAS_CUE = new RegExp(`(?:\\b(?:owes?|skuld|borrowed|${LENT}|${PAID}|refunded|reimbursed|got|received|gekry|settled|split|shared?|halved|halves|half|fifty|dutch|moved?|transfer|shift(?:ed)?|deposit(?:ed)?|withdrew|withdraw|drew|took|atm|saved?|put|add(?:ed)?|trip|drove|drive|travell?ed|balance|have|got|must|need|should|remind|cancell?ed|cancel|stop(?:ped)?|skip|delete|remove|change|edit|fix|correct|update|set|undo|both|all|each|claim(?:able)?|reimbursable|earn|spend|due|summary|overview|left|owed|debts?|accounts?|bills|budgets?|goals|trips|logbook|recent|salary|pay|wages?)|km)\\b|\\?\\s*$`, 'i');
 // These read a list by themselves, or have "and" in a name.
 const IS_ONE = /^(?:(?:set|new|add|create|show|my|a|an|the|personal|always)\s+)*(?:budgets?|(?:limit|cap)(?=\s\D*\s)|goals?|bills?|subscriptions?|categor(?:y|ies)|rules?|search|find|compare|export|excel|report|pdf|import|household|join|forget|help|call\s+me|my\s+name|notes?)\b/i;
 
@@ -219,6 +224,8 @@ async function readPart(text, ctx, look) {
   const about = aboutSomebody(text);
   if (about && await isSomebody(about.who, ctx, look)) return about.isMine && isPlain && await look.isBill(about.who) ? { kind: 'plain', text } : { kind: 'said', text, about };
   if (HOLDS.test(text)) return { kind: 'holds', text };
+  const [, due] = text.match(IS_DUE) || [];
+  if (due && isWhen(due, ctx.today)) return { kind: 'said', text };
   if (DOES.some(rule => rule.test(text)) || isRoute(text) || (SHARED.test(text) && extractAmount(text.replace(WAYS, ' ')))) return { kind: 'said', text };
   // A bill that is paid is found by its name when it is saved.
   if (PAYS.test(text)) return { kind: isPlain && await look.isBill(entries[0].merchant) ? 'plain' : 'said', text };
@@ -334,7 +341,7 @@ function isLimit(line, { custom }) {
 async function lineByLine(said, ctx, look) {
   const lines = said.split(/\s*\n\s*/).filter(Boolean);
   if (/^(?:set\s+)?(?:my\s+)?budgets?\b/i.test(lines[0]) && lines.slice(1).every(line => isLimit(line, ctx))) return null;
-  const isOwn = line => IS_ONE.test(line) && /\s\S*\d/.test(line);
+  const isOwn = line => (IS_ONE.test(line) || TOLD.test(line)) && /\s\S*\d/.test(line);
   const days = lines.filter(line => isDay(line, ctx.today));
   if (lines.length < 2 || !(lines.some(isOwn) || (days.length > 1 && isDay(lines[0], ctx.today)))) return null;
   const clauses = [];

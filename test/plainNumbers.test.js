@@ -133,7 +133,7 @@ test('a message made to be slow is still read in no time', async () => {
     assert.ok(performance.now() - started < 1500, `${words}: ${Math.round(performance.now() - started)} ms`);
   }
   const zeros = `${'0'.repeat(1360)}${','.repeat(1360)}among\n0`;
-  for (const text of [`taxi monday 12 jan 1${'22 jan 1'.repeat(34)}`, `taxi 2 sat${' & 20 fri'.repeat(30)} & 0n`, zeros, `coffee 45 ${zeros}`, `coffee 45 REMINDER${', '.repeat(1500)}${' CREATE REMINDER'.repeat(60)}`]) {
+  for (const text of [`taxi monday 12 jan 1${'22 jan 1'.repeat(34)}2x`, `taxi 2 sat${' & 20 fri'.repeat(30)} & 0n`, zeros, zeros.replace(/among.*$/s, ' split it with'), `coffee 45 ${zeros}`, `coffee 45 REMINDER${', '.repeat(1500)}${' CREATE REMINDER'.repeat(60)}`]) {
     for (const send of [() => app.say(user, text), () => app.photo(user, slip(), { caption: text })]) {
       const started = performance.now();
       await send();
