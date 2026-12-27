@@ -53,7 +53,7 @@ test('what was bought gets another name, and a shop keeps its own', async () => 
   for (const [first, text, name, category] of [
     ['milk 35', 'it was juice', 'Juice', 'groceries'], ['coffee 35', 'tea not coffee', 'Tea', 'dining'], ['coffee 35', 'change coffee to tea', 'Tea', 'dining'],
     ['petrol 35', 'no diesel', 'Diesel', 'gas'], ['cofee 35', 'coffee*', 'Coffee', 'dining'], ['cofee 35', 'it was coffee', 'Coffee', 'dining'],
-    ['takies 35', 'takkies*', 'Takkies', 'other'], ['takies 35', 'i mean takkies', 'Takkies', 'other'],
+    ['takies 35', 'takkies*', 'Takkies', 'shopping'], ['takies 35', 'i mean takkies', 'Takkies', 'shopping'],
     ['nandos 35', 'it was lunch', "Nando's", 'dining'], ['pizza 35', 'it was lunch', 'Pizza', 'dining'], ['doll 35', 'it was a present', 'Doll', 'gifts'],
   ]) {
     await newUser();

@@ -215,6 +215,12 @@ async function sameWithAmount(ctx, note, text) {
   return `${old.before}${money.amount}${currency && currency !== ctx.user.currency ? ` ${currency}` : ''}${old.after}`;
 }
 
+/** "Yesterday" and nothing more, or a day further back. */
+function isDay(ctx, text) {
+  const { date, rest } = extractDate(text, ctx.today);
+  return Boolean(date) && date <= ctx.today && !/[\p{L}\d]/u.test(rest);
+}
+
 /** The answer to a question that came with buttons, when it is typed. A string is what to read in its place. */
 async function answerTyped(ctx, { kind, buttons, messageId, last, replyTo }, text) {
   if (!buttons || (ctx.replyTo && ctx.replyTo !== messageId)) return false;
@@ -256,6 +262,7 @@ export async function continueFlow(ctx, text) {
     }
     const answered = await answerTyped(ctx, session.data, text);
     if (answered) return answered;
+    if (session.data.asksDay && !ctx.replyTo && isDay(ctx, text)) return `${session.data.asksDay} ${text}`;
     const other = await sameWithAmount(ctx, session.data, text) || await sameWithPerson(ctx, session.data, text);
     if (other) return other;
     // "Make it private" after a budget is about that budget.

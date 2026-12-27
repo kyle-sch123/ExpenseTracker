@@ -18,6 +18,16 @@ const GROUPS = { food: ['groceries', 'dining'], 'food and drink': ['groceries', 
 const SAID_AS = [[/\b(?:eat(?:ing|en)? out|ate out|uit ?eet)\b/g, 'dining'], [/\bwhat(?:'?s| is| was)\b/g, 'what']];
 const BUSINESS = /\b(?:for (?:my |the )?(?:work|business)|(?:work|business)(?: expenses?)?)\b/;
 
+// "What did I buy yesterday?" asks for the expenses themselves, and "when did I last buy petrol?" for the last time.
+const WHICH_ONES = /^(?:what|which)(?:\s+(?:things?|stuff|items?|expenses?|purchases?|all))?\s+(?:did|have)\s+(?:i|we)\s+(?:all\s+)?(?:buy|bought|get|got|order(?:ed)?|log(?:ged)?)\b/;
+const LAST_TIME = new RegExp(`^(?:${[
+  'when\\s+did\\s+(?:i|we)\\s+last',
+  'when\\s+last\\s+(?:did|have|was)\\s+(?:i|we)',
+  'when\\s+was\\s+(?:the|my|our)\\s+last(?:\\s+time\\s+(?:that\\s+)?(?:i|we))?',
+  'how\\s+long\\s+(?:ago\\s+)?(?:(?:is|has)\\s+it\\s+(?:been\\s+)?)?(?:since|did|was)\\s+(?:(?:i|we)(?:\\s+last)?|(?:the|my|our)\\s+last(?:\\s+time\\s+(?:that\\s+)?(?:i|we))?)',
+].join('|')})\\s+(?:(?:buy|bought|pay|paid|go|went|get|got|eat|ate|had|have|fill(?:ed)?(?:\\s+up)?|put\\s+in|visit(?:ed)?|see|saw|use|used|order(?:ed)?)\\s+)?`);
+const always = today => ({ start: fromYmd('2000-01-01'), end: fromYmd(addDays(today, 1)), label: 'all time', kind: 'all' });
+
 // In a household: "I" and "my" ask about the person, "we" and "our" about everybody.
 const WHO = [['me', /\b(?:i|my|me|myself)\b/], ['home', /\b(?:we|our|us)\b/]];
 
@@ -40,7 +50,10 @@ export function findCategories(text, custom = []) {
 export function parseQuestion(text, { today, custom = [] }) {
   let input = String(text).slice(0, 300).toLowerCase().replace(/[’`]/g, "'").replace(/[?!.]+\s*$/g, '').trim();
   for (const [said, meant] of SAID_AS) input = input.replace(said, meant);
-  const looksRight = /\b(?:how much|how many|how often|spend|spent|spending|cost|total|biggest|largest|highest|average|expensive|earn|earned|income|hoeveel|dining)\b/.test(input);
+  const [isList, isLast] = [WHICH_ONES.test(input), LAST_TIME.test(input)];
+  if (isLast) input = input.replace(LAST_TIME, 'i ');
+  if (isList) input = input.replace(WHICH_ONES, words => words.match(/\b(?:i|we)\b/)[0]);
+  const looksRight = isList || isLast || /\b(?:how much|how many|how often|spend|spent|spending|cost|total|biggest|largest|highest|average|expensive|earn|earned|income|hoeveel|dining)\b/.test(input);
   if (!looksRight) return null;
   if (/\b(?:compare|compared|versus|vs|than|save|afford|should|budget|why|predict|will)\b/.test(input)) return null;
   // "We ended up spending two hundred rand at Spar" tells, it does not ask.
@@ -51,13 +64,14 @@ export function parseQuestion(text, { today, custom = [] }) {
   if (/\b(?:average|usually)\b/.test(input)) metric = /\b(?:(?:per|a|each) day|daily)\b/.test(input) ? 'daily' : 'average';
   if (/\b(?:biggest|largest|highest|most expensive|top)\b/.test(input)) metric = 'largest';
   if (/\b(?:earn|earned|income|make|made)\b/.test(input)) metric = 'income';
+  if (isList || isLast) metric = isList ? 'list' : 'last';
 
   const tag = input.match(/(?:^|\s)#([\p{L}\d][\p{L}\d_-]*)/u);
   if (tag) input = input.replace(tag[0], ' ');
   const period = extractPeriod(input, today);
   if (period) input = period.rest;
   // A tag is for a trip or a party, which does not end with the month.
-  const query = { metric, ...(period || (tag ? { start: fromYmd('2000-01-01'), end: fromYmd(addDays(today, 1)), label: 'all time', kind: 'all' } : defaultPeriod(today))) };
+  const query = { metric, ...(period || (tag || isLast ? always(today) : defaultPeriod(today))) };
   delete query.rest;
   if (tag) query.tag = tag[1];
   const view = WHO.find(([, words]) => words.test(input))?.[0];
@@ -67,7 +81,7 @@ export function parseQuestion(text, { today, custom = [] }) {
   const paid = words.findIndex(w => paymentMethod(w));
   if (paid >= 0) query.paymentMethod = paymentMethod(words.splice(paid, 1)[0]);
   const subject = words.join(' ').replace(/^(?:and|&)\s+|\s+(?:and|&)$/g, '');
-  if (!subject) return query;
+  if (!subject) return isLast ? null : query;
 
   const merchant = findMerchant(subject, { isName: true });
   // "transport and fuel": each part its own category.
@@ -105,7 +119,7 @@ export function queryFromAi(ai, { today }) {
       kind: wholeMonth ? 'month' : 'custom',
     };
   };
-  const query = { metric: ai.metric, ...(range(ai.from, ai.to) || defaultPeriod(today)) };
+  const query = { metric: ai.metric, ...(range(ai.from, ai.to) || (ai.metric === 'last' ? always(today) : defaultPeriod(today))) };
   if (ai.category) query.category = ai.category;
   if (ai.merchant) query.merchant = oneLine(ai.merchant, 80);
   if (ai.item) query.word = oneLine(ai.item, 80);
@@ -147,7 +161,7 @@ export async function answerQuestion(user, query, { today, custom = [] }) {
   const whole = word && query.category && !income ? totals(await loadEntries(user, { ...filters, category: query.category })).spent : 0;
   const also = whole && whole !== sums.spent ? `\n\n_All of ${group}: ${money(whole)}._` : '';
 
-  if (!relevant.length) return `🔍 Nothing found: ${title}.${also}${query.hint ? `\n\n${query.hint}` : ''}`;
+  if (!relevant.length && metric !== 'compare') return `🔍 Nothing found: ${title}.${also}${query.hint ? `\n\n${query.hint}` : ''}`;
   const line = e => `• ${e.merchant}: ${money(costOf(e))} (${relativeDay(e.date, today)})`;
   const largest = () => [...relevant].sort((a, b) => costOf(b) - costOf(a)).slice(0, Math.min(query.limit || 5, 20)).map(line).join('\n');
 
@@ -167,8 +181,12 @@ export async function answerQuestion(user, query, { today, custom = [] }) {
     }
     case 'largest':
       return `🔝 *Biggest expenses*, ${title}\n\n${largest()}`;
+    case 'last': {
+      const [latest, ...earlier] = [...relevant].sort((a, b) => b.date - a.date);
+      return `🕐 The last time${subject ? `, ${subject}` : ''}: *${relativeDay(latest.date, today)}*\n${line(latest)}${earlier.length ? `\n\nBefore that:\n${earlier.slice(0, 4).map(line).join('\n')}` : ''}`;
+    }
     case 'list':
-      return `🧾 *${relevant.length} expenses, ${money(sums.spent)}*, ${title}\n\n${relevant.slice(0, 10).map(line).join('\n')}${relevant.length > 10 ? `\n…and ${relevant.length - 10} more` : ''}`;
+      return `🧾 *${relevant.length} ${relevant.length === 1 ? 'expense' : 'expenses'}, ${money(sums.spent)}*, ${title}\n\n${relevant.slice(0, 10).map(line).join('\n')}${relevant.length > 10 ? `\n…and ${relevant.length - 10} more` : ''}`;
     case 'by_merchant':
       return `🏪 *${money(sums.spent)}*, ${title}\n\n${byMerchant(entries).slice(0, 8).map(m => `• ${m.label}: ${money(m.total)} (${m.count}×)`).join('\n')}`;
     case 'by_month': {

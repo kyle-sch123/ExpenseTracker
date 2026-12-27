@@ -87,8 +87,9 @@ async function surpriseNote(user, entry) {
  * @param {Object} [options]
  * @param {(entry: Object) => Promise<string>} [options.share] - shares it with somebody once it is saved, and tells how
  * @param {string} [options.note] - to say with it
+ * @param {boolean} [options.mayBeThere] - whether they may have logged the same purchase themselves
  */
-export async function saveEntries(ctx, entries, { source = 'text', share = null, note = null } = {}) {
+export async function saveEntries(ctx, entries, { source = 'text', share = null, note = null, mayBeThere = false } = {}) {
   const { user, today, custom } = ctx;
   if (entries.length > MOST_AT_ONCE) throw new UserError(`That is ${entries.length} at once, and I take up to ${MOST_AT_ONCE} in one message, so I saved nothing yet. Please send it in shorter parts.`);
 
@@ -124,7 +125,7 @@ export async function saveEntries(ctx, entries, { source = 'text', share = null,
   }
 
   const batchId = nanoid(12);
-  const { results, alerts } = await createEntries(user, single.map(({ bill, isPart, repeats, ...input }) => ({ input, bill, isPart })), { source, batchId, today, findDuplicates: 'home' });
+  const { results, alerts } = await createEntries(user, single.map(({ bill, isPart, repeats, ...input }) => ({ input, bill, isPart })), { source, batchId, today, findDuplicates: mayBeThere || 'home' });
   const saved = results.map(r => r.entry);
   const claimed = saved.flatMap((entry, i) => (single[i].claimFrom && entry.type === 'expense'
     ? [claimNote({ person: single[i].claimFrom, amount: entry.paidBack, left: share ? undefined : round2(entry.homeTotal - entry.paidBack) }, entry, user, { isOneOfMany: saved.length > 1 })] : []));
@@ -157,7 +158,9 @@ export async function saveEntries(ctx, entries, { source = 'text', share = null,
     : await ctx.reply(paragraphs(card, notes), [
       { id: `undo:${batchId}`, title: '↩️ Undo all' }, { id: 'cmd:summary', title: '📊 This month' },
     ]);
-  await Promise.all([ctx.remember([id, ctx.messageId], saved), ctx.done('entries', { batchId, bills: undoBills, messageId: id, ...(buttons && saved.length === 1 && { buttons }) })]);
+  await Promise.all([ctx.remember([id, ctx.messageId], saved), ctx.done('entries', {
+    batchId, bills: undoBills, messageId: id, ...(buttons && saved.length === 1 && { buttons }), ...(single.some(e => e.isSomeDay) && { asksDay: saved.length > 1 ? 'they were' : 'it was' }),
+  })]);
   return id;
 }
 

@@ -288,7 +288,8 @@ async function wereThere(ctx, expense, names) {
 
 const HALVES = '(?:half(?:[\\s-]?(?:half|each|sies))?|halves|fifty[\\s-]fifty|50\\s?[/-]\\s?50|dutch|equally|evenly)';
 const SPLIT = '(?:split(?:ting)?|shar(?:e|ed|ing)|halved)';
-const EVEN = `(?:\\s+(?:it|this|that|equally|evenly|50\\s?[/-]\\s?50|${HALVES}))*`;
+// Each word in it can be read in one way only: "half half half…" kept the bot busy for seconds.
+const EVEN = '(?:\\s+(?:it|this|that|half(?:-?(?:half|each|sies))?|each|halves|fifty[\\s-]fifty|50\\s?[/-]\\s?50|dutch|equally|evenly)){0,5}';
 const NAMES = "(\\p{L}[\\p{L}\\s,&'-]*?)";
 const ME = '(?:i|me)';
 const isBetween = word => ({ between: /^(?:between|among)$/i.test(word) });

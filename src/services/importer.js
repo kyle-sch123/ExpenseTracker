@@ -36,6 +36,7 @@ const NOISE = [
   /\b\d{1,2}[ /-]?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*(?:[ /-]?\d{2,4})?\b/gi,
   /\b\d{1,2}:\d{2}(?::\d{2})?\b/g,
   /\b\d{5,}\b/g,
+  /\b(?:ccn|yoco|ik|sq|sumup|payfast|paygate|payu|peach|ozow|zapper|snapscan|paypal)\s?\*\s?/gi, // who took the payment for the shop: "Yoco *Bean There"
 ];
 
 /** The shop or person in one bank text, or null when it only says what kind of payment it was. */
@@ -174,6 +175,12 @@ function toRow({ date, amount, texts, mainTexts = texts, isFee, category }, cust
     amount: round2(type === 'income' ? amount : -amount),
     category: categorise(full, merchant, type === 'income', custom, rules, category),
   };
+}
+
+/** The shop and the category in one text from the bank. A name that says nothing about the category gets none. */
+export function nameBankLine(text, amount, custom) {
+  const { merchant, category } = toRow({ amount, texts: [text] }, custom, new Map());
+  return { merchant, category: ['other', 'other-income'].includes(category) ? null : category };
 }
 
 // ── Already logged? ──────────────────────────────────────────────────────────

@@ -18,7 +18,7 @@ const WORD = [...UNITS.keys(), ...TENS.keys(), 'hundred', 'honderd', 'thousand',
 const DIGITS = '\\d{1,3}(?:[.,]\\d{1,3})?';
 const BIG = 'hundred|honderd|thousand|duisend|grand|million|miljoen|mil';
 const RUN = new RegExp(`(?<![\\p{L}\\d.,-])(?:(?:a|an|${DIGITS})\\s+(?=(?:${BIG})\\b))?(?:${WORD}|mil)(?:(?:\\s+(?:and|en)\\s+|[\\s-]+)(?:${WORD}))*(?![\\p{L}\\d])`, 'giu');
-const MONEY = /^\s*(?:rands?|bucks|zar|dollars?|euros?|pounds?|cents?|km|kms|kilomet\w+)\b/i;
+const MONEY = /^\s*(?:rands?|bucks|zar|dollars?|euros?|pounds?|cents?|km|kms|kilomet\w+|per\s?cent)\b/i;
 const VAGUE = /\b(?:few|half|halwe|couple(?:\s+of)?|paar|several|some|many|and\s+a\s+quarter)\s*$/i; // "a few hundred", "eight and a half thousand"
 // What can come behind an amount. Behind the name of a place or a thing there is another word: "Fifty Shades 200".
 const GOES_ON = /^\s*(?:$|[,.;!?\n)]|(?:for|on|to|from|at|with|and|en|vir|van|by|in|each|cash|card|back|yesterday|today|vandag|gister|more|less|extra|tip|off|split)\b)/i;

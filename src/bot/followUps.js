@@ -41,7 +41,7 @@ const MIXED = new Set(['groceries', 'shopping', 'home', 'pharmacy', 'gas', 'othe
 function fits(ctx, entry, said) {
   const sum = said.isAll ? sumOf(entry) : partOf(entry, said);
   if (sum === null || (entry.total < 0 && !['less', 'more'].includes(said.kind))) return false; // a refund itself
-  if (said.kind === 'tip') return (Boolean(ctx.replyTo) || said.isNamed || TIPPED.has(entry.category)) && (!said.isWas || sum < sumOf(entry));
+  if (said.kind === 'tip') return (Boolean(ctx.replyTo) || said.isNamed || TIPPED.has(entry.category)) && (!said.isWas || said.canBeAll || sum < sumOf(entry));
   if (['less', 'part'].includes(said.kind) || said.how === 'in') return sum < sumOf(entry);
   return said.kind !== 'back' || sum <= sumOf(entry);
 }
@@ -76,6 +76,8 @@ const ACTIONS = {
   /** It comes on top. A tip that was there takes the new amount, and "the tip was 60" otherwise says how much of the total it was. */
   tip(ctx, entry, said) {
     const had = Math.abs(entry.tip || 0);
+    // "Including tip 700", for a dinner of 640: that is all of it.
+    if (said.canBeAll && partOf(entry, said) >= sumOf(entry)) return change(ctx, entry, { total: partOf(entry, said) }, said);
     if (said.isWas && !(had && ['text', 'voice'].includes(entry.source))) {
       return change(ctx, entry, { tip: said.percent ? round2(sumOf(entry) * said.percent / (100 + said.percent)) : partOf(entry, said) }, said);
     }

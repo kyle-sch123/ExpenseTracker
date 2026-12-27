@@ -77,7 +77,7 @@ test('numbers next to the amount: which one it was, how many, and the price of o
     ['petrol 95 600', '✅ *Petrol 95*: *R 600.00*'],
     ['shoes size 7 899', '✅ *Shoes Size 7*: *R 899.00*'],
     ['lobola 45 thousand', '✅ *Lobola*: *R 45,000.00*'],
-    ['hotel 800 a night for 3 nights', '✅ *Hotel*: *R 2,400.00*', '📝 800 x 3'],
+    ['hotel 800 a night for 3 nights', '✅ *Hotel*: *R 2,400.00*', '📝 3 x 800'],
     ['coffee 35 x3', '✅ *Coffee*: *R 105.00*', '📝 35 x 3'],
     ['3 muffins 35 each', '✅ *3 Muffins*: *R 105.00*', '📝 3 x 35'],
     ['tyres 4 at 800', '✅ *Tyres*: *R 3,200.00*', '📝 4 x 800'],

@@ -64,7 +64,8 @@ const NUMBER = '(?:(?:r|[$€£])\\s?)?(?:\\d{1,3}(?:\\s\\d{3})+(?:[.,]\\d{1,2})
 // "was 50 not 45": the first number is right. "45 should be 54", "not 45, 54": the second is.
 const FIRST_IS_RIGHT = new RegExp(`^(?:it\\s+|that\\s+)?(?:was\\s+)?(${NUMBER})\\s*,?\\s+not\\s+(${NUMBER})$`, 'i');
 const SECOND_IS_RIGHT = new RegExp(`^(?:(${NUMBER})\\s+(?:should\\s+be|should\\s+have\\s+been|must\\s+be)|not\\s+(${NUMBER})\\s*,?(?:\\s+but)?|change\\s+(${NUMBER})\\s+to)\\s+(${NUMBER})$`, 'i');
-const PRICE = new RegExp(`^(?:price|cost)\\s*:?\\s*(${NUMBER})$`, 'i');
+const IN_ALL = '(?:in\\s+total|total|altogether|all\\s+together|all\\s+in|in\\s+all|(?:with|incl(?:uding|\\.)?)\\s+(?:the\\s+|a\\s+)?tip)';
+const PRICE = new RegExp(`^(?:(?:price|cost)\\s*:?\\s*(${NUMBER})|(?:(?:so|that'?s)\\s+)?(?:(${NUMBER})\\s+${IN_ALL}|(?:in\\s+total|altogether|all\\s+together)\\s*[:,]?\\s*(${NUMBER})))$`, 'i');
 // "Got it for 800", "only paid 800", "they charged me 800", "800 in the end".
 const ONLY = '(?:(?:only|actually|just|then|even)\\s+)*';
 const PAID_FOR_IT = new RegExp(`^(?:${[
@@ -273,8 +274,8 @@ export function parseCorrection(input, { today, custom = [], accounts = [], repl
   // ── Splits and repeats ─────────────────────────────────────────────────────
   // "Share it" can also be said of what was kept private, see applyChange() in entries.js.
   const isShare = /^shared?\b/i.test(text) && { isShare: true };
-  if (/^share\s+(?:it|this|that)$/i.test(text)) return { action: 'split', people: [], ...isShare };
-  if ((m = text.match(/^(?:split|shared?)\s+(?:(?:this|it|that)\s+)?(?:(\d{1,2})\s*ways?\s*)?(?:with\s+(?!(?:every(?:one|body)|the\s+(?:household|family|others))$)(.+))?$/i)) && (m[1] || m[2])) {
+  if (/^(?:(?:i|we)\s+)?(?:split|shared?)(?:\s+(?:it|this|that|the\s+(?:bill|cost)))$|^split$/i.test(text)) return { action: 'split', people: [], ...isShare };
+  if ((m = text.match(/^(?:split|shared?)\s+(?:(?:this|it|that|the\s+(?:bill|costs?))\s+)?(?:(\d{1,2})\s*ways?\s*)?(?:with\s+(?!(?:every(?:one|body)|the\s+(?:household|family|others))$)(.+))?$/i)) && (m[1] || m[2])) {
     const { people = [], shares, ways = m[1] } = m[2] ? readPeople(m[2], today) : {};
     const count = m[2]?.match(/^(\d{1,2})\s+(?:(?:other|of\s+my)\s+)?\p{L}+$/u); // "with 2 friends": their names are asked
     const isNames = !count && people.every(name => !/\d/.test(name));
@@ -617,7 +618,7 @@ function readFields(input, { today, custom, accounts }) {
   const fields = {};
   // "50 rand not dollars", "60 for 2": the last words only explain the number.
   let text = input.trim().replace(/\s+not\s+(?:in\s+)?\S+$/i, '').replace(/\s+for\s+\d{1,2}(?:\s+(?:people|of\s+us))?$/i, '')
-    .replace(/\s+(?:(?:incl(?:uding|\.)?|with)\s+(?:the\s+|a\s+)?tip|(?:in\s+)?total|altogether|all\s+together|in\s+all)$/i, '');
+    .replace(/\s+(?:(?:incl(?:uding|\.)?|with)\s+(?:the\s+|a\s+)?tip|(?:in\s+)?total|altogether|all\s+together|all\s+in|in\s+all)$/i, '');
 
   const { date, rest } = extractDate(text, today);
   if (date) { fields.date = date; text = rest; }

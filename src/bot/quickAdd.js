@@ -9,7 +9,7 @@ import { SPAN_OF_TIME, addDays, addMonths, extractDate, findAhead, findDate, nea
 import { parseNumber, round2 } from '../utils/money.js';
 import { wordsToDigits } from '../utils/numberWords.js';
 import { cut } from '../utils/text.js';
-import { findMerchant, normalizeMerchant } from '../config/merchants.js';
+import { findMerchant, inOneWord, normalizeMerchant } from '../config/merchants.js';
 import { categoryLabel, isIncomeCategory, matchCategory } from '../config/categories.js';
 import { spellOut } from './emoji.js';
 import { takeNumbers } from './longNumbers.js';
@@ -60,23 +60,35 @@ const AMOUNT = new RegExp(
   'giu'
 );
 // Numbers that describe something other than money: "2l milk", "10gb", "x2", "15%".
-const UNIT_AFTER = /^\s?(?:%|x\b|kg|kilos?\b|g\b|gr\b|grams?|mg|ml|l\b|lt\b|litres?|liters?|gb|mb|km|kms|cm|mm|m\b|min\b|mins|minutes?\b|hours?|hrs?|days?\b|weeks?\b|months?\b|years?\b|pack\b|packs\b|cases?\b|pcs|pieces|people|pax|st\b|nd\b|rd\b|th\b|am\b|pm\b|units\b|kwh|ppm\b|ways?\b|stars?\b|degrees\b|sleeps\b)/i;
+const UNIT_AFTER = /^\s?(?:%|x\b|kg|kilos?\b|g\b|gr\b|grams?|mg|ml|l\b|lt\b|litres?|liters?|gb|mb|km|kms|cm|mm|m\b|min\b|mins|minutes?\b|hours?|hrs?|days?\b|weeks?\b|months?\b|years?\b|pack\b|packs\b|cases?\b|pcs|pieces?|pc|people|pax|st\b|nd\b|rd\b|th\b|am\b|pm\b|units\b|kwh|ppm\b|ways?\b|stars?\b|degrees\b|sleeps\b)/i;
 
+// "3 nights 2400", "2 adults 1 kid 320", "airbnb 2400 3 nights": how many, next to what it cost.
+const COUNTED = '(?:nights?|days?|bottles?|cans?|tins?|loaves|cups?|glasses|plates?|slices?|pieces?|trays?|box(?:es)?|bags?|packs?|packets?|cases?|crates?|rooms?|tickets?|seats?|lines?|games?|rounds?|rides?|lessons?|sessions?|classes|adults?|kids?|child(?:ren)?|people|persons?|guests?|students?|pensioners?|large|medium|small)\\b';
+const DISCOUNT = '(?:discount|off|voucher|coupon|(?:xtra\\s+)?savings?|smart\\s+shopper|points|loyalty)';
+const IS_DISCOUNT = new RegExp(`^\\s*${DISCOUNT}\\b`, 'i');
+const COUNTED_AFTER = new RegExp(`^\\s+${COUNTED}`, 'i');
+const ONLY_COUNTS = new RegExp(`^\\D*(?:\\b(?:\\d|1[0-2])\\s+${COUNTED}\\D*)+$`, 'i');
 // Numbers that belong to a name. Their digits are hidden before amounts are looked for.
 const NAMED_NUMBERS = [
   /\b(?:unleaded|petrol|ulp)\s+9[35]\b|\b9[35]\s+(?:unleaded|octane)\b/gi,
   // "shoes size 7 899", "school fees grade 4 950": the first number says which one, the second what it cost.
-  /\b(?:size|grade|gr|stage|level|room|flat|unit|table|gate|block|class|bus|route|platform|channel|episode|season|page|chapter|windows|iphone|galaxy|playstation)\s+\d{1,3}(?=\s+\d)/gi,
+  /\b(?:size|grades?|gr|stage|level|term|year|room|flat|unit|house|shop|door|bay|lot|table|gate|block|class|bus|route|platform|channel|episode|season|page|chapter|windows|iphone|galaxy|playstation)\s+(?:[a-z]\s+)?\d{1,3}(?:\s*(?:and|&|to|-)\s*\d{1,3})?(?=\s+(?:r\s?)?\d)/gi,
+  /\b(?:stand|erf|plot|policy|account|acc|meter|invoice|order|ref|reference)\s+(?:(?:number|no|nr)\.?\s+)?#?\d{1,9}(?=\s+(?:r\s?)?\d)/gi,
+  /\b(?:tray|box|pack|packet|bag|case|crate|set|carton)s?\s+of\s+\d{1,3}\b/gi,
+  /\b9[35]\s+petrol\b(?=\s+(?:for\s+)?(?:r\s?)?\d{2,}[\d.,]*\s*(?:$|[,;]))/gi,
   /\bstreetwise\s+\d\b/gi,
   /\b702\s+(?:radio|talk)\b|\bradio\s+702\b|\b94[.,]7\b|\b5\s?fm\b/gi,
   /\b7\s+up\b|\b7\s+eleven\b|\broute\s+66\b|\bxbox\s+360\b|\bsixty\s+60\b|\bformula\s+1\b/gi,
   /\b\d\s+colou?rs?\b/gi,
+  /\b(?:card|account|acc|number)\s+ending\s+(?:(?:in|on|with)\s+)?\d{3,4}\b/gi,
   /\b\d\s+for\s+\d\b/gi, // "3 for 2"
   /\b\d{1,2}\s+to\s+\d{1,2}\b/gi, // "9 to 5"
   /\b\d{1,5}[a-z]?\s+(?:\p{L}+\s+){1,2}(?:road|rd|street|str|st|avenue|ave|drive|dr|lane|close|crescent|way|straat|weg)\b/giu,
 ];
 // "bus 201 fare 18", "table 4 dinner 850": next to a real amount, the number after these is a label.
-const LABEL_BEFORE = /\b(?:room|flat|unit|stage|grade|size|level|platform|channel|block|erf|class|gate|table|hp|bus|route|job|invoice|quote|order|ref|reference|number|nr|model|version|day|week|episode|season|page|chapter|windows|iphone|galaxy|covid|playstation)\s+$/i;
+const LABEL_BEFORE = /\b(?:room|flat|unit|stage|grade|size|level|platform|channel|block|erf|class|gate|table|hp|bus|route|job|invoice|quote|order|ref|reference|number|nr|model|version|day|week|episode|season|page|chapter|windows|iphone|galaxy|covid|playstation|stand|erf|plot|units|token)\s+(?:[a-z]\s+)?$/i;
+// "House 2 levy 900", "policy 123456 premium 450", but "house 1200 garden 300"
+const isLabel = (before, value) => LABEL_BEFORE.test(before) || (value < 100 && /\b(?:house|shop|term|door|lot|bay|year)\s+$/i.test(before)) || (value >= 10_000 && /\b(?:policy|account|acc|contract|member|case)\s+$/i.test(before));
 
 // "dad ewallet me 300": the way it was sent is used as the word for sending it.
 const GAVE = '(?:sent|gave|paid|e-?wallet(?:ed)?|transferred|refunded|eft(?:\'?d|ed)?|payshap(?:ped)?|cash\\s?sen[dt]|deposited)';
@@ -128,7 +140,7 @@ const NOT_SPENDING = [
   /^(?:(?:no|nope|nee|ja|ag|sorry|oops|eish|askies|jammer)[\s,!.]+)+(?:it|that|dit)\s+(?:was|is)\b/i,
 ];
 // Could be spending, could be something else: a second opinion first.
-const WORKED_OUT = /\d\s+(?:less|minus)\s+r?\s?\d[\d.,]*(?:\s?%|\s+(?:discount|off|voucher|coupon)\b)|\btip\s+(?:(?:of|was|is)\s+)?\d[\d.,]*\s?%|\d\s?%\s*tip\b/gi; // readMoney() works these out
+const WORKED_OUT = new RegExp(`\\d\\s+(?:less|minus)\\s+r?\\s?\\d[\\d.,]*(?:\\s?%|\\s+${DISCOUNT}\\b)|\\btip\\s+(?:(?:of|was|is)\\s+)?\\d[\\d.,]*\\s?%|\\d\\s?%\\s*tip\\b`, 'gi'); // readMoney() works these out
 const UNSURE_CUES = [
   /\b(?:withdrew|withdrawal|withdraw|drew|took out|atm)\b(?!\s+(?:fees?|charges?)\b)/i, // moving money is not spending it
   /\b(?:job|quote|quotation)\b/i, // money in or money out?
@@ -137,13 +149,14 @@ const UNSURE_CUES = [
   /\b(?:double|half)(?![- ]yearly)(?=\s*(?:$|[,.;]|r?\s?\d)|\s+(?:of|the|that|this|what|it|is|was|my|for|from|to|by|with|on)\b)/i,
   /\b(?:because|and then|after that|but)\b/i, // a story
   /\d\s?%/,
+  /=\s*(?:r\s?)?\d/i, // a sum that does not add up
 ];
 
 const FILLER = new Set([
   'i', 'we', 'ive', "i've", 'just', 'have', 'had', 'spent', 'spend', 'spending', 'paid', 'pay', 'paying', 'payed',
   'bought', 'buy', 'buying', 'got', 'get', 'purchased', 'purchase', 'cost', 'costs', 'costing', 'for', 'on', 'of', 'the',
   'a', 'an', 'my', 'our', 'some', 'was', 'were', 'is', 'it', 'its', "it's", 'this', 'that', 'to', 'in', 'with', 'by', 'via', 'using', 'and',
-  'at', 'from', 'worth', 'total', 'came', 'about', 'around', 'approx', 'roughly', 'today', 'expense', 'expenses',
+  'at', 'from', 'worth', 'total', 'altogether', 'came', 'about', 'around', 'approx', 'roughly', 'today', 'expense', 'expenses',
   'add', 'log', 'record', 'please', 'pls', 'also', 'then', 'me', 'received', 'receive', 'income', 'earned', 'been',
   'betaal', 'vir', 'gekoop', 'het', 'ek', 'die', "'n", 'refund', 'refunded', 'repaid', 'reimbursed', 'wait', 'gave', 'sent', 'put', 'back',
   'yoh', 'eish', 'haibo', 'sho', 'ngithenge', 'ngikhokhe', 'took', 'transferred', 'into', 'onto', 'towards', 'actually', 'really', 'already',
@@ -165,7 +178,7 @@ const BASE = { week: 'weekly', month: 'monthly', year: 'yearly' };
 const FREQUENCY_RULES = [
   [new RegExp(`\\b(?:every|each)(?=\\s+(?:\\d{1,2}(?:st|nd|rd|th)?\\s+)?${MONTH}\\b)`, 'i'), () => ({ frequency: 'yearly', keep: 'on' })],
   // "By month end" is a deadline for one payment, which dates.js reads.
-  [/(?<!\b(?:by|before|until|till)\s+(?:the\s+)?)(?:\b(?:(?:on|at)\s+)?(?:the\s+)?(?:last\s+day|end)\s+of\s+(?:the\s+|every\s+|each\s+)?month\b|\b(?:(?:at|on)\s+)?month[- ]?end\b)/i, () => ({ frequency: 'monthly', day: 31 })],
+  [/(?<!\b(?:by|before|until|till)\s+(?:the\s+)?)(?:\b(?:(?:on|at)\s+)?(?:the\s+)?(?:last\s+day|end)\s+of\s+(?:the\s+|every\s+|each\s+)?month\b|\b(?:(?:at|on)\s+)?month[- ]?end\b(?!\s+(?:(?:food|grocery)\s+)?(?:shop(?:ping)?|groceries)\b))/i, () => ({ frequency: 'monthly', day: 31 })],
   [new RegExp(`\\b(?:every|each)\\s+${COUNT}\\s+${WEEKDAY}\\b`, 'i'), m => every('weekly', count(m[1]), { weekday: m[2].toLowerCase() })],
   [new RegExp(`\\b(?:every|each)\\s+${COUNT}\\s+(week|month|year)s?\\b`, 'i'), m => every(BASE[m[2].toLowerCase()], count(m[1]))],
   // "weekly on fridays", "every week on friday" and just "on fridays"
@@ -179,10 +192,11 @@ const FREQUENCY_RULES = [
   [/\b(?:is\s+|are\s+)?due\s+(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)\b(?:\s+(?:of\s+)?(?:the|every|each)\s+month)?(?!\s+(?:of\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))/i, m => ({ frequency: 'monthly', day: Number(m[1]) })],
   [/\b(?:every|each)\s+(?:month\s+)?(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:\s+(?:of\s+)?(?:the\s+|every\s+|each\s+)?month)?\b(?!\s*(?:day|week|month|year))/i, m => ({ frequency: 'monthly', day: Number(m[1]) })],
   [/\b(?:on\s+)?the\s+(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(?:every|each)\s+month\b/i, m => ({ frequency: 'monthly', day: Number(m[1]) })],
+  // "Monthly shopping 3500" is what they bought for the month.
   // "pm" only straight after the amount: "rent 8000 pm". After "at 6" it is a time, which is removed before this.
-  [/(?:\b(?:every\s+month|each\s+month|monthly|per\s+month|(?<!\b(?:for|over)\s+)a\s+month|p\/m)|\/\s?month|(?<=\d\s?)pm)\b(?!\s+ago\b)(?:\s+on\s+the\s+(\d{1,2})(?:st|nd|rd|th)?)?/i, m => ({ frequency: 'monthly', day: m[1] ? Number(m[1]) : null })],
+  [/(?:\b(?:every\s+month|each\s+month|monthly(?!\s+(?:(?:food|grocery)\s+)?(?:shop(?:ping)?|groceries)\b)|per\s+month|(?<!\b(?:for|over)\s+)a\s+month|p\/m)|\/\s?month|(?<=\d\s?)pm)\b(?!\s+ago\b)(?:\s+on\s+the\s+(\d{1,2})(?:st|nd|rd|th)?)?/i, m => ({ frequency: 'monthly', day: m[1] ? Number(m[1]) : null })],
   [new RegExp(`\\b(?:every|each)\\s+${WEEKDAY}\\b`, 'i'), m => ({ frequency: 'weekly', weekday: m[1].toLowerCase() })],
-  [/\b(?:every\s+week|each\s+week|weekly|per\s+week|(?<!\b(?:for|over)\s+)a\s+week|p\/w)\b(?!\s+ago\b)/i, () => ({ frequency: 'weekly' })],
+  [/\b(?:every\s+week|each\s+week|weekly(?!\s+(?:(?:food|grocery)\s+)?(?:shop(?:ping)?|groceries)\b)|per\s+week|(?<!\b(?:for|over)\s+)a\s+week|p\/w)\b(?!\s+ago\b)/i, () => ({ frequency: 'weekly' })],
   [/\b(?:every\s+year|each\s+year|yearly|annually|per\s+year|(?<!\b(?:for|over)\s+)a\s+year|per\s+annum|p\.?a\.?|p\/a)\b(?!\s+ago\b)/i, () => ({ frequency: 'yearly' })],
 ];
 const FREQUENCY_WORDS = /\b(?:monthly|every\s+month|each\s+month|per\s+month|a\s+month|p\/m)\b/i;
@@ -410,6 +424,25 @@ function scanNumbers(text) {
   return found;
 }
 
+const IS_TOTAL = /(?:=|\b(?:total|altogether|in\s+all))\s*[:=]?\s*$/i;
+
+/**
+ * Every amount in a sentence that we could not read as a whole, with the words that say what it was for.
+ * @returns {Array<{ name: string, amount: number, currency: string|null, isTotal: boolean }>} isTotal: what they add up to
+ */
+export function amountsIn(typed, today) {
+  let text = typed;
+  for (let day = findDate(text, today); day.date && day.found; day = findDate(text, today)) text = text.replace(day.found, found => ','.padEnd(found.length));
+  const masked = NAMED_NUMBERS.reduce((s, named) => s.replace(named, m => m.replace(/\d/g, '_')), text);
+  const all = scanNumbers(masked).filter(t => t.marked || !(UNIT_AFTER.test(text.slice(t.end)) || COUNTED_AFTER.test(text.slice(t.end)) || isLabel(text.slice(0, t.index), t.value)));
+  const tokens = all.filter(t => !isCount(t) || all.every(isCount));
+  return tokens.map((t, i) => {
+    const [before, behind] = [text.slice(tokens[i - 1]?.end ?? 0, t.index).split(/[,;.:](?:\s|$)/).pop(), text.slice(t.end, tokens[i + 1]?.index).split(/[,;.:](?:\s|$)/)[0]];
+    const name = cleanName(before.replace(PUNCTUATION, ' ')) || cleanName(behind.replace(PUNCTUATION, ' '));
+    return { name: paymentMethod(name) ? '' : titleCase(name), amount: t.value, currency: t.currency, isTotal: i > 0 && IS_TOTAL.test(before) };
+  });
+}
+
 /** Best money amount in the text: a currency mark wins, otherwise the largest. */
 export function extractAmount(text) {
   const found = scanNumbers(text).filter(f => f.marked || !UNIT_AFTER.test(text.slice(f.end)));
@@ -478,7 +511,7 @@ export function readMoney(input) {
     const percent = after(b).match(/^\s?%/);
     const value = round2(a.value - (percent ? a.value * b.value / 100 : b.value));
     if (value > 0) {
-      const why = after(b).slice(percent?.[0].length || 0).match(/^\s*(?:discount|off|voucher|coupon)\b/i);
+      const why = after(b).slice(percent?.[0].length || 0).match(IS_DISCOUNT);
       tokens.splice(reduced, 2, { ...a, value, currency: a.currency || b.currency, marked: a.marked || b.marked, end: b.end + (percent?.[0].length || 0) + (why?.[0].length || 0), product: true });
     }
   }
@@ -513,7 +546,9 @@ export function readMoney(input) {
     if (!/^\s+\p{L}/u.test(after(t)) || /^\s+(?:for|on|with|and)\b/i.test(after(t))) cuts.push([before(t).search(/\bat\s+$/i), t.end]);
     return false;
   });
-  if (tokens.length > 1) tokens = tokens.filter(t => t.marked || t.product || !LABEL_BEFORE.test(before(t)));
+  if (tokens.length > 1) tokens = tokens.filter(t => t.marked || t.product || !isLabel(before(t), t.value));
+  const isHowMany = t => isCount(t) && COUNTED_AFTER.test(after(t));
+  tokens = tokens.filter(t => !isHowMany(t));
 
   const tipped = !percentTip && tokens.length > 1 ? tokens.findIndex(isTip) : -1;
   const [plainTip] = tipped >= 0 ? tokens.splice(tipped, 1) : [];
@@ -525,14 +560,22 @@ export function readMoney(input) {
     tokens = tokens.filter(t => {
       if (!isCount(t)) return true;
       const next = after(t).match(NEXT_WORD)?.[1].toLowerCase();
-      const leads = !cleanName(before(t).replace(VERBS, ' ').replace(/[^\p{L}\s']/gu, ' '));
+      const name = cleanName(before(t).replace(VERBS, ' ').replace(/[^\p{L}\s']/gu, ' '));
+      const leads = !name || Boolean(findMerchant(name, { isName: true })); // "steers 2 burgers 69", and not "apples 8 bananas 12"
       const cued = /\b(?:for|with|of)\s+$/i.test(before(t));
       return !((leads && next && !FILLER.has(next)) || (cued && (next ? !FILLER.has(next) : !after(t).trim())));
     });
   }
-  // "sold 20 vetkoek for 200": what stands behind "for" at the end is the price of them all.
-  if (tokens.length === 2 && /\bfor\s+$/i.test(before(tokens[1])) && !after(tokens[1]).trim() && !tokens[0].marked && !tokens[0].product
-    && Number.isInteger(tokens[0].value) && !FILLER.has(after(tokens[0]).match(NEXT_WORD)?.[1].toLowerCase() ?? 'a')) tokens.shift();
+  // "sold 20 vetkoek for 200", "burgers 2 for 120": what stands behind "for" at the end is the price of them all.
+  if (tokens.length === 2 && /\bfor\s+$/i.test(before(tokens[1])) && !tokens[0].marked && !tokens[0].product && Number.isInteger(tokens[0].value)) {
+    const [count, price] = tokens;
+    const isLast = !after(price).trim();
+    const isBundle = (isLast || /^\s+(?:at|from)\s+\p{L}/iu.test(after(price))) && count.value <= 24 && price.value > 2 * count.value && /\p{L}/u.test(before(count)) && /^\s+for\s+$/i.test(text.slice(count.end, price.index));
+    if (isBundle) {
+      cuts.push([count.index, count.end]);
+      tokens = [{ ...price, how: `${count.value} for ${price.value}` }];
+    } else if (isLast && !FILLER.has(after(count).match(NEXT_WORD)?.[1].toLowerCase() ?? 'a')) tokens.shift();
+  }
   // "I have 2 kids", "6 eggs": things, not rands.
   if (tokens.length === 1 && isCount(tokens[0]) && /^\s+(?:\p{L}+\s+)?\p{L}{3,}s\b/u.test(after(tokens[0]))) return null;
 
@@ -913,6 +956,9 @@ function parseSegment(input, context) {
   }
   text = text.replace(/\(([^)]*[a-z][^)]*)\)/i, (_, note) => { entry.note ??= note.trim(); return ' '; });
 
+  if (SOME_DAY.test(text)) [text, entry.isSomeDay] = [text.replace(SOME_DAY, ' '), true];
+  text = text.replace(/(?<=\s)some\s?time\s+(?=(?:last|this)\s)|(?<=\s(?:last|this)\s+(?:week|month))\s+some\s?time(?=\s)/i, '');
+
   const business = /\b(?:for (?:work|business|the business)|work expense|business expense)\b|\bbusiness\s*$/i;
   entry.isBusiness = business.test(text) || entry.tags.some(t => t === 'business' || t === 'work');
   // "petrol 600 at 45210km", "at 23.45/l": worth keeping, but no shop. "Checkers 450 with a 100 voucher" is 450 at Checkers.
@@ -1074,7 +1120,7 @@ function parseSegment(input, context) {
 }
 
 // "Overcharged", "it was", "they said". "IT support" and "Will" are names.
-const IS_SENTENCE = /(?:^|\s)(?:i|i'm|i've|we|he|she|they|them|him|was|were|is|are|am|had|has|have|did|does|went|came|gave|paid|bought|spent|cost|(?:over)?charged|took|needed|wanted|thought|think|know|knew|said|told|asked|forgot|should|would|could|must|because|when|if|until|still|already|very|which|never|brought|owes?|while|cashed)(?=\s|$)|\s(?:it|us|will|can|you|so|not)(?=\s|$)/i;
+const IS_SENTENCE = /(?:^|\s)(?:i|i'm|i've|we|he|she|they|them|him|was|were|is|are|am|had|has|have|did|does|went|came|gave|paid|bought|spent|cost|(?:over)?charged|took|needed|wanted|thought|think|know|knew|said|told|asked|forgot|should|would|could|must|because|when|if|until|still|already|very|which|never|brought|owes?|while|cashed)(?=\s(?!by\s)|$)|\s(?:it|us|will|can|you|so|not|pays)(?=\s|$)/i;
 
 /** More than what something is called: "the plumber overcharged". */
 export const isSentence = name => IS_SENTENCE.test(name);
@@ -1101,7 +1147,10 @@ const HOW = new RegExp(`^(?:(?:i|we|i've|ive)\\s+)?(?:(?:just|also|then|quickly|
   'went\\s+(?:to|for|out\\s+for)|popped\\s+(?:into|in\\s+(?:at|to)|out\\s+for|by)|stopped\\s+(?:at|by|for)|loaded(?=\\s+(?:some\\s+)?(?:electricity|airtime|data|prepaid))',
 ].join('|')})(?:\\s+|$)`, 'i');
 // "Bread on the way home", "domestic for this week", "tickets for everyone"
-const TAIL = /\s+(?:on\s+(?:the|my)\s+way\s+(?:home|back|to\s+work)|for\s+(?:this\s+week|today|every(?:one|body)|all\s+of\s+us|us|me|myself))$/i;
+const TAIL = /\s+(?:on\s+(?:the|my)\s+way\s+(?:home|back|to\s+work)|(?:for\s+)?this\s+week|for\s+(?:today|every(?:one|body)|all\s+of\s+us|us|me|myself))$/i;
+// "The other day", "a few days ago": not today, and which day is still to be said.
+const SOME_DAY = /(?<=^|[\s,])(?:the\s+other\s+(?:day|night|week)|(?:(?:a\s+)?few|some|several|(?:a\s+)?couple\s+of)\s+(?:days|weeks)\s+(?:ago|back)|a\s+while\s+(?:ago|back)|some\s?time\s+(?:ago|back)|recently|earlier\s+(?:on\s+)?(?:this|in\s+the)\s+week)(?=$|[\s,])/i;
+
 /** Drop filler words from both ends, keep the ones in the middle. */
 function cleanName(text) {
   const words = squeeze(text.replace(ASIDE, ' ')).replace(INTERJECTION, '').replace(/^((?:i|we)\s+)?(?:just\s+)?(?:re)?pa(?:id|y)\s+off\s+/i, '')
@@ -1113,9 +1162,14 @@ function cleanName(text) {
 
 // ── Several at once ──────────────────────────────────────────────────────────
 
-/** "coffee 45 lunch 120": a list without commas, when every part has its own category or shop. */
-function splitRun(line, custom) {
-  if (NAMED_NUMBERS.some(named => line.search(named) >= 0)) return null;
+// "45 coffee 30 taxi 120 lunch"
+const AMOUNTS_FIRST = /^(?:r?\d+(?:[.,]\d{1,2})?\s+\p{L}[\p{L}'-]*(?:\s+\p{L}[\p{L}'-]*){0,2}(?:\s+(?=r?\d)|$)){2,}$/iu;
+
+/** "coffee 45 lunch 120": a list without commas, when every part has its own category or shop, or when it is long. */
+function splitRun(typed, custom) {
+  const isTurned = AMOUNTS_FIRST.test(typed.trim());
+  const line = isTurned ? typed.trim().replace(/(r?\d+(?:[.,]\d{1,2})?)\s+(\D+?)(?=\s+r?\d|$)/gi, '$2 $1') : typed;
+  if (NAMED_NUMBERS.some(named => typed.search(named) >= 0)) return null;
   const parts = [];
   let words = [];
   const all = line.trim().split(/\s+/);
@@ -1127,10 +1181,13 @@ function splitRun(line, custom) {
     words = [];
   }
   if (words.length || parts.length < 2) return null;
+  const isKnown = name => Boolean(matchCategory(name, custom) || findMerchant(name));
+  // "meat 420 ice 40 wood 60"
+  const isList = !isTurned && parts.length > 2 && parts.some(p => isKnown(p.name)) && parts.every(p => Number(p.amount.replace(/^r|,\d+$/gi, '')) > 12 && /^\p{L}[\p{L}'-]*(?:\s\p{L}[\p{L}'-]*)?$/u.test(p.name) && !isSentence(p.name) && !paymentMethod(p.name));
   const separate = parts.every(({ name, amount }, i) => {
     const next = parts[i + 1]?.name.split(' ')[0] || '';
     const counts = /^\d+$/.test(amount) && Number(amount) <= 12 && /^\p{L}{3,}s$/u.test(next); // "steers 2 burgers 69"
-    return !counts && !/\s(?:for|at|of|x)$/i.test(name) && !LABEL_BEFORE.test(`${name} `) && Boolean(matchCategory(name, custom) || findMerchant(name));
+    return !counts && !/\s(?:for|at|of|x)$/i.test(name) && !LABEL_BEFORE.test(`${name} `) && !(isTurned && Number(amount) <= 12) && (isList || isKnown(name));
   });
   return separate ? parts.map(p => `${p.name} ${p.amount}`) : null;
 }
@@ -1155,7 +1212,7 @@ function splitSegments(typed, { today, custom }) {
   if (parts.length < 2) return splitRun(line, custom) || [line];
   const complete = parts.every(p => {
     const money = extractAmount(extractDate(p, today).rest);
-    return money && /\p{L}{2,}/u.test(money.rest);
+    return money && /\p{L}{2,}/u.test(money.rest) && !paymentMethod(money.rest) && !ONLY_COUNTS.test(p); // "zoo 2 adults and 3 kids 320"
   });
   // "petrol 500 and coffee 35 at engen": one shop at the end is where all of it was bought.
   const shop = complete ? parts.at(-1).match(SHOP_AT_END) : null;
@@ -1223,9 +1280,9 @@ function dated(entries, sharedDate, today) {
 const GREETING = /^(?:(?:hi|hey|hello|hallo|howzit|heita|sawubona|molo|dumelang?|good\s+(?:morning|afternoon|evening|day)|goeie\s+(?:m[oô]re|middag|naand))\b(?:\s+there\b)?[\s,!.]*)+(?=\S)/i;
 const SMILEY = /(?<=\s)[:;=]-?[)(DPp]+(?=\s|$)/g;
 // "Oops, forgot to add lunch 80": it is about the lunch. "I forgot to pay the rent 5000" is no payment.
-export const FORGOT = /^(?:(?:oh|oops|sorry|ag|eish|actually|wait|no)[\s,!.]+)*(?:i(?:'ve)?\s+)?(?:(?:also|nearly|almost|completely|totally)\s+)*(?:forgot|forgotten)\s+(?:(?:to\s+(?:add|log|say|mention|send|put\s+in|tell\s+you)(?:\s+about)?|about)\s+)?(?!to\s)(?:(?:the|my|a)\s+)?(?=.*\d)/i;
+export const FORGOT = /^(?:(?:oh|oops|sorry|ag|eish|actually|wait|no)[\s,!.]+)*(?:i(?:'ve)?\s+)?(?:(?:also|nearly|almost|completely|totally)\s+)*(?:forgot|forgotten)[\s,:]+(?:(?:to\s+(?:add|log|say|mention|send|put\s+in|tell\s+you)(?:\s+about)?|about)\s+)?(?!to\s)(?:(?:the|my|a)\s+)?(?=.*\d)/i;
 const THANKS = /[\s,.!]+(?:thanks|thank\s+you|thanx|thx|dankie|ngiyabonga|please|pls)[\s.!]*$/i;
-export const tidyMessage = text => text.trim().replace(GREETING, '').replace(FORGOT, '').replace(SMILEY, ' ').replace(THANKS, '').trim();
+export const tidyMessage = text => inOneWord(text.trim()).replace(GREETING, '').replace(FORGOT, '').replace(SMILEY, ' ').replace(THANKS, '').trim();
 
 // "domestic worker 350 every tuesday and friday": a bill has one rhythm, so these are two bills.
 const TWO_DAYS = new RegExp(`\\b((?:every|each)\\s+)${WEEKDAY}s?(?:\\s*(?:,|and|&|en)\\s*${WEEKDAY}s?)(?:\\s*(?:,|and|&|en)\\s*${WEEKDAY}s?)?\\b`, 'i');
@@ -1349,6 +1406,18 @@ function readTyped(text, { today, custom = [], accounts = [], asBill = false, on
   if (front && findMerchant(front[1], { isName: true })) {
     [, shop, , lines[0]] = front;
     total ??= front[2] ? extractAmount(front[2])?.amount ?? null : null;
+  }
+  // "Lunch 205: burger 120, coke 85" is one lunch, when it adds up.
+  const plate = front?.[2] && !shop && round2(scanNumbers(front[3]).reduce((n, t) => n + t.value, 0)) === extractAmount(front[2])?.amount
+    ? parseSegment(`${front[1]} ${front[2]}`, { today, custom, accounts, asBill, once, toPay }) : null;
+  if (plate && !plate.recurring) {
+    const items = splitSegments(front[3], { today, custom }).map(s => parseSegment(s, { today, custom, accounts }));
+    if (items.length > 1 && items.every(e => e?.merchant && !e.recurring && !e.isOdd)) {
+      const said = key => items.find(e => e[key])?.[key];
+      return dated([{
+        ...plate, date: plate.date || said('date'), paymentMethod: plate.paymentMethod || said('paymentMethod') || null, items: items.map(e => ({ name: e.merchant, total: e.amount })), ...(allPrivate && { isPrivate: true }),
+      }], sharedDate, today);
+    }
   }
 
   const bare = lines.map(l => l.replace(PRIVATE_UP_TO_HERE, ''));

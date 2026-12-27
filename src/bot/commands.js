@@ -128,10 +128,22 @@ async function search(ctx, term) {
   return ctx.reply(`🔍 *"${term}"*: ${entries.length} found, ${money(ctx, spent)}\n\n${entries.slice(0, 10).map(e => entryLine(e, ctx.user, ctx.today, ctx.custom)).join('\n')}${entries.length > 10 ? `\n…and ${entries.length - 10} more on your dashboard` : ''}`);
 }
 
+/** "Compare with october", "compare groceries in october and november" */
+async function comparePeriods(ctx, subject) {
+  const periods = [];
+  let rest = ` ${subject} `;
+  for (let found; periods.length < 2 && (found = extractPeriod(rest, ctx.today)); rest = ` ${found.rest} `) periods.push(found);
+  const name = rest.replace(/\b(?:with|to|and|against|vs\.?|versus|in|of|my|the|spending|expenses|month|this)\b/gi, ' ').replace(/[^\p{L}\d&' -]/gu, ' ').trim().replace(/\s+/g, ' ');
+  const category = name ? findCategories(name, ctx.custom) : null;
+  if (!periods.length || (name && !category)) return false;
+  const [other, newest = { ...currentMonth(ctx.today), label: 'this month', kind: 'month' }] = periods.sort((a, b) => a.start - b.start);
+  return ctx.reply(await answerQuestion(ctx.user, { metric: 'compare', ...newest, compare: other, ...(category && { category }) }, ctx));
+}
+
 async function compare(ctx, subject) {
   const { user, today, custom } = ctx;
   const category = subject ? matchCategory(subject, custom, { exact: true }) : null;
-  if (subject && !category) return false;
+  if (subject && !category) return comparePeriods(ctx, subject);
   const now = currentMonth(today);
   const previous = previousPeriod(now, 'month', today);
   const [entries, before] = await Promise.all([
@@ -552,15 +564,18 @@ async function trip(ctx, text, options) {
   ].filter(Boolean).join('\n'), [{ id: `trip:del:${saved.id}`, title: '↩️ Undo' }, { id: 'cmd:export logbook', title: '📤 Logbook' }]);
 }
 
-async function showLogbook(ctx) {
-  const range = currentTaxYear(ctx.user);
-  const book = await logbook(ctx.user, range);
-  if (!book.trips.length) return ctx.reply('🚗 No trips yet. Send for example *trip 45km from office to Sandton for client meeting*.');
+/** "Trips", "logbook last month". A year is a tax year here. */
+async function showLogbook(ctx, when) {
+  const said = clean(when)?.replace(/^(?:(?:for|in)\s+)?(?:(?:the\s+)?((?:last|previous|this)\s+)year|(20\d{2}))$/i, (_, which, year) => `${which || ''}tax year ${year || ''}`.trim());
+  const period = said ? extractPeriod(said, ctx.today) : null;
+  if (said && (!period || period.rest)) return false;
+  const book = await logbook(ctx.user, period || currentTaxYear(ctx.user));
+  if (!book.trips.length) return ctx.reply(period ? `🚗 No trips, ${period.label}.` : '🚗 No trips yet. Send for example *trip 45km from office to Sandton for client meeting*.');
   return ctx.reply([
-    `🚗 *Travel logbook, ${taxYearOf(ctx.today)} tax year*`,
+    `🚗 *Travel logbook, ${period?.label || `${taxYearOf(ctx.today)} tax year`}*`,
     `Business: *${book.businessKm} km*, worth ${formatMoney(book.claimValue)}\nPrivate: ${book.privateKm} km${book.isRateMissing ? `\n${RATE_NOTE}` : ''}`,
     book.trips.slice(-5).reverse().map(t => `• ${formatDay(t.date, { today: ctx.today })}: ${t.km} km${t.destination ? ` to ${t.destination}` : ''}${t.reason ? ` (${t.reason})` : ''}`).join('\n'),
-    !book.opening && 'SARS wants your odometer reading on the first and last day of the tax year. Send *odometer 45210*.',
+    !book.opening && !period && 'SARS wants your odometer reading on the first and last day of the tax year. Send *odometer 45210*.',
   ].filter(Boolean).join('\n\n'), [{ id: 'cmd:export logbook', title: '📤 Excel' }]);
 }
 
@@ -816,11 +831,17 @@ async function setSetting(ctx, data) {
 }
 
 /** @param {{ only?: boolean }} [options] - only: nothing else may be said, as in "I earn 25000 a month" */
+const TOGETHER = /\b(?:together|combined|between\s+(?:us|the\s+two\s+of\s+us)|as\s+a\s+(?:couple|family)|in\s+total)\b/i;
+
 async function setIncome(ctx, text, { only = false } = {}) {
   if (/\b(?:came|come|coming|arrived|landed|received|deposited|cleared|got|went|(?:is|was|been)\s+(?:in|paid)|today|yesterday|this\s+morning|het\s+ingekom)\b/i.test(text)) return false; // it is there: an income to log
   const every = PER_MONTH.find(([pattern]) => pattern.test(text));
-  const said = extractAmount(text.replace(every?.[0] || '', ' '));
+  const said = extractAmount(text.replace(every?.[0] || '', ' ').replace(TOGETHER, ' '));
   if (!said || (only && clean(said.rest).replace(/\b(?:after tax|before tax|net|gross|now)\b/gi, '').trim())) return false;
+  if (ctx.user.householdId && TOGETHER.test(text)) {
+    await ctx.refuse('💰 Everyone at home has their own income here, because *left* looks at what you spend yourself. What do *you* earn? For example: *I earn 25000*');
+    return true;
+  }
   const own = await inOwnMoney(ctx, said);
   const perMonth = every?.[1] || 1;
   const amount = perMonth === 1 ? own.amount : Math.round(own.amount * perMonth);
@@ -960,7 +981,7 @@ const COMMANDS = [
   [/^((?:(?:private|personal|business|work)\s+)?(?:trip|drove|drive|travell?ed)\s*:?\s+.+)$/i, (ctx, m) => trip(ctx, m[1])],
   [/^(\d+(?:[.,]\d+)?\s*km\b.*)$/i, (ctx, m) => trip(ctx, m[1], { bare: true })],
   [/^from\s.+$/i, (ctx, m) => (isRoute(m[0]) ? trip(ctx, m[0]) : false)],
-  [/^(?:trips|logbook|log ?book|mileage|travel logbook)$/i, showLogbook],
+  [/^(?:trips|logbook|log ?book|mileage|travel logbook)(?:\s+(.+))?$/i, (ctx, m) => showLogbook(ctx, m[1])],
   [/^odo(?:meter)?\s*(?:is|reading)?\s*:?\s*([\d\s.,]+)(?:\s*km)?(?:\s+(?:on\s+)?(.+))?$/i, async (ctx, m) => {
     const date = m[2] ? extractDate(m[2], ctx.today).date : ctx.today;
     const saved = await recordOdometer(ctx.user, m[1].replace(/[\s,]/g, ''), date || ctx.today);
@@ -1005,7 +1026,7 @@ const COMMANDS = [
   [/^(?:(?:my|expected|monthly)\s+)+(?:income|salary|pay)\s*(?:is|=|:)?\s*(.+)$/i, (ctx, m) => setIncome(ctx, m[1])],
   [/^(?:income|salary)\s+is\s+(.+)$/i, (ctx, m) => setIncome(ctx, m[1])],
   [new RegExp(`^${CHANGE}\\s+(?:my\\s+|the\\s+)?(?:(?:monthly|expected)\\s+)*income\\s+to\\s+(\\S*\\d.*)$`, 'i'), (ctx, m) => setIncome(ctx, m[1])],
-  [/^i\s+(?:earn|make|get paid|take home)\s+(\S*\d.*)$/i, (ctx, m) => setIncome(ctx, m[1], { only: true })],
+  [/^(?:i|we)\s+(?:earn|make|get paid|take home)\s+(\S*\d.*)$/i, (ctx, m) => setIncome(ctx, m[1], { only: true })],
   [/^(?:set\s+|change\s+)?currency\s+(?:to\s+)?([a-z]{3})$/i, async (ctx, m) => {
     const before = ctx.user.currency;
     const user = await changeCurrency(ctx.user, m[1]);

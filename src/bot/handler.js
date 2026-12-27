@@ -19,6 +19,7 @@ import { withMedia } from '../services/whatsapp.js';
 import { runAdminCommand } from './admin.js';
 import { tryAllOfThem } from './allOfThem.js';
 import { IS_NO, IS_YES } from './answers.js';
+import { tryBankMessage } from './bankMessages.js';
 import { runCommand } from './commands.js';
 import { createContext } from './context.js';
 import { isAboutLast } from './corrections.js';
@@ -28,9 +29,10 @@ import { tryCashBack, tryDiscount, tryFollowUp, tryReturned } from './followUps.
 import { takeNumbers } from './longNumbers.js';
 import { changeByName } from './named.js';
 import { answerQuestionAtHome, askAboutPerson, askWhoGotIt } from './people.js';
+import { sumsIn } from './plainNumbers.js';
 import { inPlainWords } from './plainWords.js';
 import { severalThings } from './several.js';
-import { findAmount, looksLikeQuestion, looksPrivate, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
+import { amountsIn, findAmount, isSentence, looksLikeQuestion, looksPrivate, parseQuickAdd, paymentMethod, takePrivate } from './quickAdd.js';
 import { isPhrase, isWhatTheySaid, needsYes } from './theirWords.js';
 
 // Longer than any amount, so without one there is nothing to save.
@@ -105,10 +107,18 @@ async function handleText(ctx, input, heard) {
   const typed = String(input || '').replace(/[^\S\n]+/g, ' ').replace(/ ?\n\s*/g, '\n').trim();
   if (!typed) return;
   if (typed.length > MAX_TEXT && !heard) { await ctx.reply(TOO_LONG); return; }
-  const text = inPlainWords(wordsToDigits(typed));
+  const instead = !heard && await tryBankMessage(ctx, typed);
+  if (instead === true) return;
+  const inDigits = wordsToDigits(typed);
+  const text = instead || inPlainWords(inDigits);
+  if (text !== inDigits) ctx.sums = inDigits.split('\n').flatMap(sumsIn);
   const answer = await continueFlow(ctx, text);
   if (answer !== true) await readText(ctx, answer || text, { heard }); // `answer`: what to read in its place
 }
+
+/** What is asked with the answer, as far as it matters: "coffee -45" is how some write what they spent, and others what they got back. */
+const isStillOpen = ({ isMinus, isSomeDay }, _, { length }) => (isMinus && length === 1 ? '_Did you get this money back? Reply *refund*._'
+  : isSomeDay ? `_Which day was ${length > 1 ? 'that' : 'it'}? Reply for example *tuesday*._` : null);
 
 /**
  * What our own rules make of it.
@@ -142,11 +152,12 @@ async function followRules(ctx, input, how = {}) {
   const entries = parseQuickAdd(input, ctx);
   // A transcript is read by Gemini, except bills: those need dates our own parser knows best.
   if (heard && !entries?.some(e => e.recurring) && await useInterpretation(ctx, heard, source)) return null;
+  // "Groceries 350 + 120" is 470, and says how.
+  for (const e of entries || []) e.note ??= ctx.sums?.find(s => s.value === Math.abs(e.amount))?.how || null;
   const save = async () => {
     if (entries.length === 1 && !entries[0].merchant) await askWhatFor(ctx, entries[0]);
     else if (entries.length === 1 && !heard && await askAboutPerson(ctx, text, entries[0])) return;
-    // "Coffee -45" is how some write what they spent, and others what they got back.
-    else await saveEntries(ctx, entries, { source, ...(entries.length === 1 && entries[0].isMinus && { note: '_Did you get this money back? Reply *refund*._' }) });
+    else await saveEntries(ctx, entries, { source, note: entries.map(isStillOpen).find(Boolean) });
   };
   if (entries && !entries.some(e => e.isOdd || (e.unsure && !heard))) { await save(); return null; }
   const query = entries ? null : parseQuestion(text, ctx);
@@ -181,15 +192,36 @@ async function readText(ctx, input, { heard, mayAsk = !heard } = {}) {
   await (findAmount(text) ? ctx.refuse(HINT) : ctx.reply(HINT));
 }
 
-/** An amount in a sentence that nobody understands: they say whether they spent it. */
+/** An amount in a sentence that nobody understands: they say whether they spent it, or which one. */
 async function askIfSpent(ctx, text, entries) {
-  const sums = listOf(entries.map(e => `*${formatMoney(Math.abs(e.amount), e.currency || ctx.user.currency)}*`));
+  const show = ({ amount, currency }) => formatMoney(Math.abs(amount), currency || ctx.user.currency);
+  const which = whichOfThem(ctx, text, entries);
+  if (which) {
+    const [{ date, paymentMethod }] = entries;
+    const line = a => [a.name, `${a.amount}${a.currency ? ` ${a.currency}` : ''}`, paymentMethod?.toLowerCase(), date !== ctx.today && `on ${date}`].filter(Boolean).join(' ');
+    const titled = a => [`${a.name} ${show(a)}`.trim(), show(a)].find(title => title.length <= 20) || `${a.amount}`;
+    const all = which.every(a => a.name) && { id: `log:${which.map(line).join('\n')}`, title: which.length > 2 ? '✅ All of them' : '✅ Both', also: 'both|all(?: of (?:it|them))?|everything', isYes: true };
+    return ctx.refuse('🤔 I\'m not sure what you mean, so I saved nothing. What did you spend?', [
+      ...(all && all.id.length <= 200 ? [all] : []), ...which.map(a => ({ id: cut(`log:${line(a)}`, 200), title: titled(a), also: `(?:only |just )?(?:the )?(?:r ?)?${a.amount}` })), { id: 'never-mind', title: 'Nothing', also: 'neither|none(?: of them)?', isNo: true },
+    ]);
+  }
+  const sums = listOf(entries.map(e => `*${show(e)}*`));
   const did = entries.every(e => e.type === 'income') ? 'get' : 'spend';
   const again = text.length <= 250 ? text : entries.map(e => `${e.merchant} ${e.amount}${e.currency ? ` ${e.currency}` : ''}`).join('\n');
   if (again.length > 250) return ctx.refuse(HINT);
   return ctx.refuse(`🤔 I'm not sure what you mean, so I saved nothing. Did you ${did} ${sums}?`, [
-    { id: `log:${again}`, title: '✅ Yes, save it', also: `i ${did === 'get' ? 'got' : 'spent'} it`, isYes: true }, { id: 'never-mind', title: 'No', isNo: true },
+    { id: `log:${again}`, title: '✅ Yes, save it', also: `i ${did === 'get' ? 'got' : 'spent'} it${entries.length === 1 ? `|(?:r ?)?${entries[0].amount}` : ''}`, isYes: true }, { id: 'never-mind', title: 'No', isNo: true },
   ]);
+}
+
+/** The amounts to choose from, when we did not know what to do with one of them. Null when there is no doubt about how much it was. */
+function whichOfThem(ctx, text, entries) {
+  const found = amountsIn(text, ctx.today);
+  const amounts = found.filter((a, i) => !a.isTotal && found.findIndex(b => b.amount === a.amount) === i);
+  const isUsed = amount => entries.some(e => Math.abs(e.amount) === amount);
+  // An amount that is not in the text was worked out from what is: "450 less 50".
+  const isClear = amounts.length < 2 || amounts.length > 4 || amounts.every(a => isUsed(a.amount)) || entries.some(e => e.type === 'income' || !found.some(a => a.amount === Math.abs(e.amount)));
+  return isClear ? null : amounts.map(a => ({ ...a, name: a.name.length > 30 || isSentence(a.name) ? '' : a.name }));
 }
 
 /** Null when someone used up their AI calls for the day. */

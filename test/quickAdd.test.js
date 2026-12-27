@@ -648,7 +648,7 @@ test('words that look like somebody paying it back are still what was bought', (
 // [the message, what was bought, warranty until, return by, who pays it back, how much of it when not all]
 const WITH_PROMISES = [
   ['tv 8000 at Makro, 3 year warranty', 'Makro', '2029-12-26'],
-  ['fridge 12000 at Hirschs with 2 years warranty', 'Hirschs', '2028-12-26'],
+  ['fridge 12000 at Hirschs with 2 years warranty', "Hirsch's", '2028-12-26'],
   ['kettle 400 (2 year guarantee)', 'Kettle', '2028-12-26'],
   ['kettle 400 yesterday, warranty 24 months', 'Kettle', '2028-12-25'], // from the day it was bought
   ['laptop 15000 warranty until 3 march 2028', 'Laptop', '2028-03-03'],
@@ -656,7 +656,7 @@ const WITH_PROMISES = [
   ['shoes 900 at Zara, can return within 30 days', 'Zara', undefined, '2027-01-25'],
   ['iphone 18000 at istore on 3 dec, 1 year warranty, return by 5 jan', 'iStore', '2027-12-03', '2027-01-05'],
   ['laptop 15000 at Incredible, claim from Acme, warranty 1 year, for work, card', 'Incredible Connection', '2027-12-26', undefined, 'Acme'],
-  ['fridge 12000 at hirschs, 2 year warranty, claim 5000 from Acme', 'Hirschs', '2028-12-26', undefined, 'Acme', 5000],
+  ['fridge 12000 at hirschs, 2 year warranty, claim 5000 from Acme', "Hirsch's", '2028-12-26', undefined, 'Acme', 5000],
   ['flight 2450, claim from Acme, for work', 'Flight', undefined, undefined, 'Acme'],
   ['flight 2450 claim from Acme for work', 'Flight', undefined, undefined, 'Acme'],
 ];

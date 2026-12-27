@@ -81,7 +81,7 @@ test('a tip goes with a meal or a ride, and is an expense of its own otherwise',
 });
 
 test('what the shop gave back is a refund, and says what it cost in the end', async () => {
-  await talk(['takkies 900'], ['got 300 back', '*Takkies*: *-R 300.00*', 'You paid R 900.00, so it cost you *R 600.00* in the end.'], ['undo', 'Removed: 📦 *Takkies*: -R 300.00'], ['undo', 'Remove this one?', '*Takkies*: R 900.00'], ['yes', 'Removed']);
+  await talk(['takkies 900'], ['got 300 back', '*Takkies*: *-R 300.00*', 'You paid R 900.00, so it cost you *R 600.00* in the end.'], ['undo', 'Removed: 🛍️ *Takkies*: -R 300.00'], ['undo', 'Remove this one?', '*Takkies*: R 900.00'], ['yes', 'Removed']);
   assert.deepEqual(await entries(), [], 'one step at a time');
   await each('takkies 900', ['they gave me 300 back', '300 was refunded', 'refund of 300', 'got a refund of 300', 'they refunded me 300', 'partial refund 300', '300 back'], async words => {
     assert.deepEqual(await entries(), [['Takkies', -300], ['Takkies', 900]], words);

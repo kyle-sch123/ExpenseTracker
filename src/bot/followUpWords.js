@@ -52,7 +52,7 @@ const RULES = [
   sumRule('tip', `${WE}tipped\\s+${WAITER}${SUM}`),
   sumRule('tip', `(?:the\\s+)?${TIP}\\s+(?:was|is)\\s+${SUM}`, { isWas: true }),
   sumRule('tip', `(?:incl\\w*\\.?|(?:only\\s+|just\\s+)?${SUM}(?:\\s+of\\s+${IT})?\\s+(?:was|is))\\s+${A}${TIP}`, { isWas: true }),
-  sumRule('tip', `(?:${IT}\\s+)?(?:(?:was|is)\\s+)?incl\\w*\\.?\\s+${A}(?:${SUM}\\s+${TIP}|${TIP}\\s+(?:of\\s+)?${SUM})`, { isWas: true }),
+  sumRule('tip', `(?:${IT}\\s+)?(?:(?:was|is)\\s+)?incl\\w*\\.?\\s+${A}(?:${SUM}\\s+${TIP}|${TIP}\\s+(?:of\\s+)?${SUM})`, { isWas: true, canBeAll: true }),
 
   // Cash that came out of the till.
   rule(`((?:${TOOK}\\s+)*)${SUM}\\s+((?:of\\s+${IT}\\s+)?(?:(?:was|is|in|as)\\s+)*)${CASH_BACK}`, (before, sum, after) => { const said = readSum(sum); return said?.amount && { kind: 'cash', ...said, how: howCash(`${before} ${after}`) }; }),

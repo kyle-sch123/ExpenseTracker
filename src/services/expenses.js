@@ -131,14 +131,14 @@ export async function ownEntry(user, id) {
 // ── Duplicates ───────────────────────────────────────────────────────────────
 
 /** Entries that may be the same purchase: the identical file, and the same amount within a day. */
-function findSimilar(user, { input: { fileHash }, total, currency, ymd }) {
+function findSimilar(user, { input: { fileHash }, type, total, currency, ymd }) {
   const amount = { gte: total - 0.005, lte: total + 0.005 };
   return Promise.all([
     fileHash ? prisma.receipt.findFirst({ where: { userId: user.id, fileHash }, orderBy: { createdAt: 'desc' } }) : null,
     prisma.receipt.findMany({
       where: {
         AND: [visibleTo(user), { OR: [{ slipId: null, total: amount }, { slipTotal: amount }] }],
-        type: 'expense',
+        type,
         currency,
         date: { gte: fromYmd(addDays(ymd, -1)), lte: fromYmd(addDays(ymd, 1)) },
       },
@@ -234,7 +234,7 @@ export const createEntries = inTurn(async (user, wanted, {
   const [ruleFor, values, similar, atHome, bills, accounts, budgets] = await Promise.all([
     findRules(user.id, drafts.filter(d => d.learnedCategory).map(d => d.merchant)),
     Promise.all(drafts.map(d => convert(user, d.total, d.currency, d.ymd))),
-    Promise.all(drafts.map(d => (findDuplicates === true && d.type === 'expense' ? findSimilar(user, d) : null))),
+    Promise.all(drafts.map(d => (findDuplicates === true ? findSimilar(user, d) : null))),
     findDuplicates === 'home' ? findAtHome(user, drafts) : () => [],
     activeBills(user, drafts.map(d => String(d.bill?.id))),
     ownAccounts(user),
