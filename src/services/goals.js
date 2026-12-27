@@ -43,6 +43,7 @@ function describeGoal(goal, today) {
     remaining,
     percent: Math.min(100, Math.floor(goal.saved / goal.target * 100)),
     overdue,
+    months: goal.deadline && !overdue ? monthsLeft(goal.deadline, today) : null,
     perMonth: goal.deadline && remaining && !overdue ? round2(remaining / monthsLeft(goal.deadline, today)) : null,
   };
 }

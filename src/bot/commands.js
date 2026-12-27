@@ -29,12 +29,12 @@ import {
 import { listRecurring } from '../services/recurring.js';
 import { applyRuleToPast, deleteRule, learnRule, listRules } from '../services/rules.js';
 import { taxYearOverview } from '../services/tax.js';
-import { addTrip, currentTaxYear, logbook, recordOdometer } from '../services/trips.js';
+import { addTrip, currentTaxYear, lastTripTo, logbook, recordOdometer } from '../services/trips.js';
 import { resetToken, updateUser } from '../services/userService.js';
 import { answerQuestion, findCategories } from '../services/questions.js';
 import { inOwnMoney, typed } from './amounts.js';
 import { goalDeadline, nameOfPlace, readName } from './corrections.js';
-import { extractAmount } from './quickAdd.js';
+import { extractAmount, takePrivate } from './quickAdd.js';
 import { ACCOUNT_COMMANDS, moved, showAccounts } from './accounts.js';
 import { BILL_COMMANDS, stopBill } from './bills.js';
 import { CARD_COMMANDS } from './cards.js';
@@ -86,7 +86,7 @@ async function summary(ctx, period, view) {
   return ctx.reply([
     `📊 *${title}*`,
     [
-      sums.spent < 0 ? `*${money(ctx, -sums.spent)} more came back* than you spent` : `Spent: *${money(ctx, sums.spent)}* in ${plural(sums.count, 'expense')}`,
+      sums.spent < 0 ? `*${money(ctx, -sums.spent)} more came back* than you spent` : sums.count ? `Spent: *${money(ctx, sums.spent)}* in ${plural(sums.count, 'expense')}` : 'Spent: nothing yet',
       percent !== null && `${percent > 0 ? '▲' : percent < 0 ? '▼' : '='} ${Math.abs(percent)}% against ${versus}`,
       sums.income > 0 && `Received: ${money(ctx, sums.income)}`,
       sums.getBack > 0 && `Not counted: ${money(ctx, sums.getBack)} that others pay back`,
@@ -198,6 +198,14 @@ async function onTrack(ctx) {
   ].filter(Boolean).join('\n\n'));
 }
 
+/** The tags of the last year, with what was spent under each. */
+async function showTags(ctx) {
+  const entries = (await loadEntries(ctx.user, { start: fromYmd(`${Number(ctx.today.slice(0, 4)) - 1}${ctx.today.slice(4)}`) })).filter(e => e.type === 'expense');
+  const tags = [...new Set(entries.flatMap(e => e.tags))].map(tag => ({ tag, ...totals(entries.filter(e => e.tags.includes(tag))) })).sort((a, b) => b.spent - a.spent);
+  if (!tags.length) return ctx.reply('🏷️ No tags yet. Add one to an expense like this: *lunch 85 #durban*. Then *how much on #durban* adds them up.');
+  return ctx.reply(`🏷️ *Your tags*, the last 12 months\n\n${tags.slice(0, 20).map(t => `• #${t.tag}: ${money(ctx, t.spent)} (${t.count}×)`).join('\n')}\n\n_Ask *how much on #${tags[0].tag}* to see what is in one._`);
+}
+
 async function showInsights(ctx) {
   const notes = await insights(ctx.user, { today: ctx.today });
   return ctx.reply(notes.length ? `💡 *Worth knowing*\n\n${notes.map(n => `• ${n.text}`).join('\n')}` : '💡 I need a bit more history first. Keep logging and ask again in a week or two.');
@@ -207,18 +215,28 @@ async function showInsights(ctx) {
 
 const TOTAL_WORDS = /^(?:total|overall|everything|all|month|monthly|per month|spending|total spending|whole month|)$/i;
 
+const budgetWords = text => clean(text).replace(/^(?:(?:for|of|to|on|is|at|now|the|my|our|=)(?:\s+|$))+|\s+(?:to|of|at|is|now|=)$/gi, '');
+
+/** The category a budget is for. An array when the word stands for several, such as "food". */
 function budgetCategory(ctx, text) {
-  const name = clean(text).replace(/^(?:(?:for|of|to|on|is|at|now|=)(?:\s+|$))+|\s+(?:to|of|at|is|now|=)$/gi, '');
+  const name = budgetWords(text);
   if (TOTAL_WORDS.test(name)) return 'total';
-  const key = matchCategory(name, ctx.custom, { exact: true });
-  return key && !isIncomeCategory(key) ? key : null;
+  const key = findCategories(name, ctx.custom);
+  return key && ![key].flat().some(isIncomeCategory) ? key : null;
+}
+
+/** "Food" is groceries and eating out, and a budget is for one category: a guess would watch the wrong one. */
+function askWhichBudget(ctx, categories, text, amount) {
+  const word = budgetWords(amount.rest);
+  const choice = key => ({ id: cut(`cmd:budget ${text.replace(new RegExp(`\\b${word}\\b`, 'i'), budgetName(key).toLowerCase())}`, 256), title: cut(`${categoryEmoji(key, ctx.custom)} ${budgetName(key)}`, 20) });
+  return ctx.refuse(`A budget is for one category, and ${word} can be ${categories.map(key => `*${budgetName(key)}*`).join(' or ')}. Which one is the ${money(ctx, amount.amount, 0)} for?`, categories.slice(0, 3).map(choice));
 }
 
 async function showBudgets(ctx, only) {
-  const budgets = (await budgetStatus(ctx.user, ctx.today)).filter(b => !only || b.category === only);
+  const budgets = (await budgetStatus(ctx.user, ctx.today)).filter(b => !only || [only].flat().includes(b.category));
   if (!budgets.length) {
     return ctx.reply(only
-      ? `There is no budget for ${budgetName(only)} yet. Set one with *budget ${budgetName(only).toLowerCase()} 3000*.`
+      ? `There is no budget for ${budgetName([only].flat()[0])} yet. Set one with *budget ${budgetName([only].flat()[0]).toLowerCase()} 3000*.`
       : '🎯 No budgets yet. Set one like this: *budget groceries 3000* or *budget total 15000*. I will warn you at 80% and 100%.');
   }
   return ctx.reply(`🎯 *Budgets this month*\n\n${budgets.map(b => `${describeBudget(b, ctx.user.currency, ctx.custom)}\n${bar(b.percent)}${b.carried ? ` (${b.carried > 0 ? '+' : '-'}${money(ctx, Math.abs(b.carried), 0)} from before)` : ''}`).join('\n\n')}`);
@@ -232,40 +250,57 @@ const PER_MONTH = [
   [/\b(?:a|per|every|each)\s+year\b|\/\s?year\b|\byearly\b/i, 1 / 12, 'a year'],
 ];
 
+/** "Groceries 3000, petrol 1500": each part with its category and amount. Null when it is not a list of those. */
+function budgetList(ctx, input) {
+  const parts = input.split(/\s*[,;\n]\s*|\s+(?:and|&)\s+|(?<=\d\S{0,6})\s+(?=\p{L})/u).map(part => extractAmount(part));
+  if (parts.length < 2 || !parts.every(part => part && typeof budgetCategory(ctx, part.rest) === 'string')) return null;
+  return parts.map(part => ({ category: budgetCategory(ctx, part.rest), amount: part }));
+}
+
 async function budget(ctx, text) {
-  const personal = /^(?:my|personal)\s+/i.test(text);
+  const own = takePrivate(text.replace(/^(?:my|personal)\s+(?!care\b)/i, 'private '));
+  const personal = own.isPrivate;
   const rollover = /\broll(?:s|ing)?[ -]?over\b/i.test(text);
   const every = PER_MONTH.find(([pattern]) => pattern.test(text));
-  let input = text.replace(/^(?:my|personal)\s+/i, '').replace(/\b(?:with\s+|no\s+)?roll(?:s|ing)?[ -]?over\b/i, '').replace(every?.[0] || '', ' ');
+  let input = own.rest.replace(/\b(?:with\s+|no\s+)?roll(?:s|ing)?[ -]?over\b/i, '').replace(every?.[0] || '', ' ');
   // "budget 5000 for december": there is one budget, for every month.
   const month = input.match(/\s+(?:for|in)\s+(?!\d)(\S+(?:\s+(?:month|20\d{2}))?)$/i);
   const named = month && extractPeriod(month[0], ctx.today);
   if (named?.kind === 'month' && !clean(named.rest)) input = input.slice(0, month.index);
-  const amount = extractAmount(input);
-  if (!amount && /\s0(?:[.,]0+)?$/.test(input)) return ctx.refuse(`A budget has to be more than zero. To take it away, send *remove budget ${clean(input.replace(/\s0(?:[.,]0+)?$/, ''))}*.`);
-  const category = budgetCategory(ctx, amount ? amount.rest : input);
-  if (!category) {
+  const several = budgetList(ctx, input);
+  const amount = several ? null : extractAmount(input);
+  if (!several && !amount && /\s0(?:[.,]0+)?$/.test(input)) return ctx.refuse(`A budget has to be more than zero. To take it away, send *remove budget ${clean(input.replace(/\s0(?:[.,]0+)?$/, ''))}*.`);
+  const category = several ? null : budgetCategory(ctx, amount ? amount.rest : input);
+  if (!several && !category) {
     const name = nameOfPlace(clean(amount ? amount.rest : input));
     return ctx.refuse(`I don't have a category called "${name}". Send *categories* to see them, or *add category ${name}* first.`);
   }
-  if (!amount) return showBudgets(ctx, category);
+  if (!several && !amount) return showBudgets(ctx, category);
+  if (Array.isArray(category)) return askWhichBudget(ctx, category, text, amount);
   const perMonth = every?.[1] || 1;
-  const own = await inOwnMoney(ctx, amount);
-  const { earlier, ...saved } = await setBudget(ctx.user, {
-    category, amount: perMonth === 1 ? own.amount : Math.round(own.amount * perMonth), ...(rollover && { rollover: !/\bno\s+roll/i.test(text) }), ...(personal && { shared: false }),
-  });
-  const status = (await budgetStatus(ctx.user, ctx.today)).find(b => b.id === saved.id);
-  const before = earlier && {
-    category, amount: earlier.amount, rollover: earlier.rollover, shared: Boolean(earlier.householdId),
-    carry: { carryFrom: earlier.carryFrom, carried: earlier.carried },
-  };
-  await ctx.done('budget', { id: saved.id, before });
+  const set = [];
+  for (const one of several || [{ category, amount }]) {
+    const said = await inOwnMoney(ctx, one.amount);
+    const { earlier, ...saved } = await setBudget(ctx.user, {
+      category: one.category, amount: perMonth === 1 ? said.amount : Math.round(said.amount * perMonth), ...(rollover && { rollover: !/\bno\s+roll/i.test(text) }), ...(personal && { shared: false }),
+    });
+    const before = earlier && {
+      category: one.category, amount: earlier.amount, rollover: earlier.rollover, shared: Boolean(earlier.householdId),
+      carry: { carryFrom: earlier.carryFrom, carried: earlier.carried },
+    };
+    set.push({ id: saved.id, before, said });
+  }
+  const now = await budgetStatus(ctx.user, ctx.today);
+  const statuses = set.map(one => now.find(b => b.id === one.id));
+  const [first, ...others] = set.map(({ id, before }) => ({ id, before }));
+  await ctx.done('budget', { ...first, ...(others.length && { others }) });
+  const [status] = statuses;
   return ctx.reply([
-    `🎯 *Budget set${status.shared ? ' for the household' : ''}*`,
-    describeBudget(status, ctx.user.currency, ctx.custom),
-    own.note,
+    `🎯 *${several ? `${set.length} budgets` : 'Budget'} set${status.shared ? ' for the household' : personal && ctx.user.householdId ? ', only for you' : ''}*`,
+    ...statuses.map(b => describeBudget(b, ctx.user.currency, ctx.custom)),
+    ...set.map(one => one.said.note),
     status.rollover && 'What you do not use moves to next month.',
-    perMonth !== 1 && `Budgets run by the month, so I turned ${money(ctx, own.amount, 0)} ${every[2]} into this.`,
+    perMonth !== 1 && `Budgets run by the month, so I turned ${money(ctx, set[0].said.amount, 0)} ${every[2]} into this.`,
     named && 'It holds for every month, until you change it.',
   ].filter(Boolean).join('\n'));
 }
@@ -300,7 +335,9 @@ export async function changePlan(ctx, name, amount) {
 
 async function dropBudget(ctx, text) {
   const category = budgetCategory(ctx, text);
-  const match = category && (await budgetStatus(ctx.user, ctx.today)).find(b => b.category === category);
+  const fitting = category ? (await budgetStatus(ctx.user, ctx.today)).filter(b => [category].flat().includes(b.category)) : [];
+  if (fitting.length > 1) return ctx.reply(`Which one: ${fitting.map(b => `*remove budget ${b.label.toLowerCase()}*`).join(' or ')}?`);
+  const [match] = fitting;
   if (!match) return ctx.reply('I could not find that budget. Send *budgets* to see them.');
   await removeBudget(ctx.user, match.id);
   await ctx.done('final', { text: `Send *budget ${match.label.toLowerCase()} ${match.amount}* to set it again.` });
@@ -332,7 +369,7 @@ async function deleteByName(ctx, said) {
 const goalLine = (ctx, g) => [
   `${g.completedAt ? '🎉' : '🐖'} *${g.name}*: ${money(ctx, g.saved, 0)} of ${money(ctx, g.target, 0)} (${g.percent}%)`,
   bar(g.percent),
-  g.perMonth && `${money(ctx, g.perMonth, 0)} a month to get there by ${formatDay(g.deadline)}`,
+  g.perMonth && (g.months > 1 ? `${money(ctx, g.perMonth, 0)} a month to get there by ${formatDay(g.deadline)}` : `${money(ctx, g.remaining, 0)} to go by ${formatDay(g.deadline)}`),
   g.overdue && `The date was ${formatDay(g.deadline)}`,
 ].filter(Boolean).join('\n');
 
@@ -386,7 +423,7 @@ async function save(ctx, text, sign = 1, loose = false) {
   const amount = extractAmount(text);
   if (!amount) return false;
   const said = clean(amount.rest);
-  const name = said.replace(/^(?:for|to|towards|into|in|from|my|the)\s+/gi, '').replace(/^(?:my|the|a)\s+/i, '');
+  const name = said.replace(/^(?:for|to|towards|into|in|from|my|the)\s+/gi, '').replace(/^(?:my|the|our|a)\s+/i, '').replace(/\s+(?:money|fund|goal)$/i, '');
   const goals = await listGoals(ctx.user, ctx.today);
   const target = name ? await findGoal(ctx.user, name) : (goals.filter(g => !g.completedAt).length === 1 ? goals[0] : null);
   if (!target) {
@@ -401,7 +438,9 @@ async function save(ctx, text, sign = 1, loose = false) {
   const updated = await contribute(ctx.user, target.id, sign * own.amount);
   await ctx.done('saving', { id: target.id, amount: sign * own.amount });
   const [status] = (await listGoals(ctx.user, ctx.today)).filter(g => g.id === target.id);
-  return ctx.reply(`${updated.justCompleted ? '🎉 *You reached your goal!*' : `✅ ${sign > 0 ? 'Added' : 'Took out'} ${money(ctx, own.amount)}`}\n${goalLine(ctx, status)}${own.note ? `\n${own.note}` : ''}`);
+  // "Used 500 of the holiday money" says that it is gone, but not on what.
+  const spent = sign < 0 && loose ? `\n\n_It is out of the goal, but not counted as spent yet. Send what it was for, like *flights ${typed(ctx, amount)}*._` : '';
+  return ctx.reply(`${updated.justCompleted ? '🎉 *You reached your goal!*' : `✅ ${sign > 0 ? 'Added' : 'Took out'} ${money(ctx, own.amount)}`}\n${goalLine(ctx, status)}${own.note ? `\n${own.note}` : ''}${spent}`);
 }
 
 async function dropGoal(ctx, name) {
@@ -414,7 +453,23 @@ async function dropGoal(ctx, name) {
 
 // ── Travel ───────────────────────────────────────────────────────────────────
 
-/** "45km from office to Sandton for client meeting yesterday" */
+// Going to the place you work at is private for SARS, whatever it feels like.
+const WORKPLACE = /^(?:(?:my|the)\s+)?(?:work|office|job)$/i;
+const HOME = /^(?:(?:my|the|our)\s+)?(?:home|house|flat)$/i;
+const FOR_WORK = /\b(?:work|office|clients?|customers?|meetings?)\b/i;
+
+/** Whether the words of a trip say that it was for work. Null when they do not say. */
+function tripPurpose({ origin, destination, reason }, words) {
+  const ends = [origin, destination].filter(Boolean);
+  const isCommute = !reason && ends.some(place => WORKPLACE.test(place)) && ends.every(place => WORKPLACE.test(place) || HOME.test(place));
+  if (isCommute) return { isBusiness: false, isCommute };
+  return { isBusiness: FOR_WORK.test(words) ? true : null };
+}
+
+/**
+ * "45km from office to Sandton for client meeting yesterday"
+ * @returns {Object|null} `isBusiness` is null when nothing says what the trip was for
+ */
 function parseTrip(input, today, { bare = false } = {}) {
   const { date, rest } = extractDate(input, today);
   const km = rest.match(/(\d+(?:[.,]\d+)?)\s*(?:km|kms|kilomet(?:er|re)s?|k's)\b/i);
@@ -422,9 +477,10 @@ function parseTrip(input, today, { bare = false } = {}) {
   let text = clean(`${rest.slice(0, km.index)} ${rest.slice(km.index + km[0].length)}`).replace(/\s{2,}/g, ' ');
   // "5km run entry 150" and "10 km taxi 30" are expenses that mention a distance.
   if (bare && /\d/.test(text)) return null;
-  const isBusiness = !/\b(?:private|personal)\b/i.test(text);
-  text = text.replace(/\b(?:private|personal|business|work|trip|drive|drove|travell?ed)\b/gi, ' ').replace(/\s{2,}/g, ' ').trim();
-  const trip = { km: Number(km[1].replace(',', '.')), date: date || today, isBusiness };
+  // "Work trip" says what it was for; "to work" and "for work" say where to and why, so those words stay.
+  const said = text.match(/\b(?:(private|personal)|business)\b|^work\s+(?:trip|drive)\b/i);
+  text = text.replace(/^work\s+(?=trip|drive)/i, '').replace(/\b(?:private|personal|business|trip|drive|drove|travell?ed)\b/gi, ' ').replace(/\s{2,}/g, ' ').trim();
+  const trip = { km: Number(km[1].replace(',', '.')), date: date || today };
   const route = text.match(/^(?:from\s+(.+?)\s+)?to\s+(.+?)(?:\s+(?:for|because|re|about)\s+(.+)|\s*[:,-]\s*(.+))?$/i);
   if (route) {
     trip.origin = clean(route[1]) || null;
@@ -433,24 +489,53 @@ function parseTrip(input, today, { bare = false } = {}) {
   } else {
     trip.reason = clean(text.replace(/^(?:for|:|-)\s*/i, '')) || null;
   }
-  return trip;
+  return { ...trip, ...(said ? { isBusiness: !said[1] } : tripPurpose(trip, text)) };
 }
 
 const RATE_NOTE = 'I do not know the SARS rate for this tax year yet, so this uses the last one.';
+const TRIP_LEAD = /^(?:(?:private|personal|business|work)\s+)?(?:trip|drove|drive|travell?ed)\s*:?\s+/i;
+
+/** "From home to client 45km" is a trip of its own, and not another shop for the expense before it. */
+export const isRoute = text => /^from\s[^\d]{3,80}\d+(?:[.,]\d+)?\s*km\b/i.test(text);
+
+/** Nothing says what the trip was for, and a guess puts private driving into a tax claim: ask, and save nothing. */
+function askTripPurpose(ctx, parsed, text) {
+  const words = cut(clean(text).replace(TRIP_LEAD, ''), 200);
+  const where = parsed.destination ? ` to ${parsed.destination}` : parsed.reason ? ` (${parsed.reason})` : '';
+  return ctx.refuse(`🚗 *${parsed.km} km*${where}: was that for business, or private?\n_Only business trips count for tax. Driving between home and work is private._`, [
+    { id: `cmd:business trip ${words}`, title: '💼 Business' }, { id: `cmd:private trip ${words}`, title: '🏠 Private' },
+  ]);
+}
+
+/** "Business" or "private", typed as the answer to that question. False when it is not one. */
+export async function answerTripPurpose(ctx, asked, text) {
+  const answer = clean(text).match(/^(?:(?:it|that) was\s+|it's\s+|for\s+)?(?:(business|work)|private|personal)$/i);
+  const isTrip = answer && asked && [TRIP_LEAD, /^\d+(?:[.,]\d+)?\s*km\b/i].some(pattern => pattern.test(asked));
+  if (!isTrip || parseTrip(asked, ctx.today)?.isBusiness !== null) return false;
+  ctx.said = `${answer[1] ? 'business' : 'private'} trip ${clean(asked).replace(TRIP_LEAD, '')}`;
+  return (await trip(ctx, ctx.said)) !== false;
+}
 
 async function trip(ctx, text, options) {
   const parsed = parseTrip(text, ctx.today, options);
   if (!parsed) return false;
-  const saved = await addTrip(ctx.user, parsed);
+  // The same place as before is for the same thing, so a daily trip is asked about once.
+  const place = parsed.destination || parsed.reason;
+  const before = parsed.isBusiness === null && place ? await lastTripTo(ctx.user, place) : null;
+  if (parsed.isBusiness === null && !before) return askTripPurpose(ctx, parsed, text);
+  const saved = await addTrip(ctx.user, { ...parsed, isBusiness: before ? before.isBusiness : parsed.isBusiness });
   await ctx.done('trip', { id: saved.id });
   const year = await logbook(ctx.user, currentTaxYear(ctx.user));
   const missing = saved.isBusiness && [!saved.origin && 'where from', !saved.destination && 'where to', !saved.reason && 'the reason'].filter(Boolean);
+  const other = saved.isBusiness ? 'private' : 'business';
   return ctx.reply([
     `🚗 *${saved.km} km* ${saved.isBusiness ? 'for business' : 'private'} (${relativeDay(saved.date, ctx.today)})`,
     [saved.origin, saved.destination].filter(Boolean).join(' → '),
     saved.reason,
     saved.isBusiness && `Worth ${formatMoney(saved.km * saved.ratePerKm)} at R ${saved.ratePerKm.toFixed(2)} per km. This tax year: ${year.businessKm} km, ${formatMoney(year.claimValue)}.${year.isRateMissing ? ` ${RATE_NOTE}` : ''}`,
     missing?.length && `SARS also wants ${missing.join(' and ')}. For example: *trip 45km from office to Sandton for client meeting*`,
+    parsed.isCommute && '_Driving between home and work is private for SARS, so it is not in your claim. Was it for work after all? Send *undo* and then the same with *business trip* in front._',
+    before && `_${saved.isBusiness ? 'For business' : 'Private'}, like your last trip there. If this one was ${other}, send *undo* and then the same with *${other} trip* in front._`,
   ].filter(Boolean).join('\n'), [{ id: `trip:del:${saved.id}`, title: '↩️ Undo' }, { id: 'cmd:export logbook', title: '📤 Logbook' }]);
 }
 
@@ -487,12 +572,37 @@ async function sendClaim(ctx, format, text) {
 /** "tax 2026", "tax last year". Without a year it is the one we are in. */
 const taxYearIn = (ctx, text = '') => Number(text.match(/\b20\d{2}\b/)?.[0]) || taxYearOf(ctx.today) - (/\b(?:last|previous)\b/i.test(text) ? 1 : 0);
 
+const ALL_TIME = { start: fromYmd('2000-01-01'), end: fromYmd('2100-01-01'), label: 'everything', kind: 'all' };
+
+/**
+ * What an export is narrowed to by the words that are no period: a category, a shop or a tag.
+ * @returns {{ filters: Object, label: string }|null} null when the words say something else
+ */
+function exportOnly(ctx, text) {
+  const tag = text.match(/(?:^|\s)#([\p{L}\d][\p{L}\d_-]*)/u);
+  const words = clean(tag ? text.replace(tag[0], ' ') : text).replace(/^(?:(?:for|of|on|at|from|in)\s+)+/i, '');
+  const category = words && findCategories(words, ctx.custom);
+  const shop = words && !category ? findMerchant(words, { isName: true }) : null;
+  if (words && !category && shop?.alias !== words.toLowerCase()) return null;
+  return {
+    filters: { ...(tag && { tag: tag[1].toLowerCase() }), ...(category && { category }), ...(shop && { merchant: shop.name }) },
+    label: [category && [category].flat().map(categoryLabel).join(' and '), shop?.name, tag && `#${tag[1].toLowerCase()}`].filter(Boolean).join(', '),
+  };
+}
+
 async function sendExport(ctx, format, text = '') {
   let rest = text;
+  if (/^(?:all\s+)?my\s+data$/i.test(clean(rest))) return false; // everything they stored, further down
   if (/\bpdf\b/i.test(rest)) { format = 'pdf'; rest = rest.replace(/\bpdf\b/i, ' '); }
   const claim = rest.match(/\bclaims?\b(.*)$/i);
   if (claim) return sendClaim(ctx, format, claim[1]);
-  rest = rest.replace(/\b(?:excel|xlsx|csv|as|to|my|expenses|data|everything|spreadsheet)\b/gi, ' ');
+  // The photos are too many files for a chat: the dashboard packs them in one.
+  if (/^(?:(?:all|my|the)\s+)*(?:slips|receipts|photos)$/i.test(clean(rest))) {
+    return ctx.link('🧾 I cannot send the slips themselves here: they are too many files for a chat. On your dashboard, under Reports, you download them all in one go.', 'Open dashboard', dashboardUrl(ctx.user));
+  }
+  const asCsv = /\bcsv\b/i.test(rest);
+  const everything = /\b(?:everything|all(?:\s+time)?|ever)\b/i.test(rest);
+  rest = rest.replace(/\b(?:excel|xlsx|csv|as|to|my|expenses|data|everything|all(?:\s+time)?|ever|spreadsheet)\b/gi, ' ');
   if (/\b(?:logbook|trips?|travel|mileage)\b/i.test(rest)) {
     const range = currentTaxYear(ctx.user);
     const file = await buildLogbook(ctx.user, { ...range, label: `${taxYearOf(ctx.today)} tax year` });
@@ -503,11 +613,20 @@ async function sendExport(ctx, format, text = '') {
     const file = await buildExport(ctx.user, format, { ...taxYearRange(year), kind: 'taxyear', label: `${year} tax year` }, { tax: true });
     return ctx.document({ ...file, caption: `🗂️ For tax, ${year} tax year: ${plural(file.count, 'expense')}. The slips themselves are on your dashboard under Reports.` });
   }
-  const period = periodOf(ctx, rest);
-  if (!period) return false;
-  const label = period.label === 'this month' ? formatDay(period.start).split(' ').slice(1).join(' ') : period.label;
-  const file = await buildExport(ctx.user, format, { ...period, label });
-  return ctx.document({ ...file, caption: `📤 ${label}: ${file.count} ${file.count === 1 ? 'entry' : 'entries'}${format === 'xlsx' ? '. The slips themselves are on your dashboard under Reports.' : ''}` });
+  const words = clean(rest).replace(/^(week|month|year)$/i, 'this $1');
+  const named = extractPeriod(words, ctx.today);
+  const only = exportOnly(ctx, named ? named.rest : words);
+  if (!only) return false;
+  // A tag is for a trip or a party, which does not end with the month.
+  const period = named || (everything || only.filters.tag ? ALL_TIME : currentMonth(ctx.today));
+  const when = period.label === 'this month' ? formatDay(period.start).split(' ').slice(1).join(' ') : period.label;
+  const label = [only.label, when].filter(Boolean).join(', ');
+  const file = await buildExport(ctx.user, format, { ...period, label }, only.filters);
+  const notes = [
+    format === 'xlsx' && 'The slips themselves are on your dashboard under Reports.',
+    asCsv && 'This is an Excel file, because a chat cannot carry a CSV. The dashboard has the CSV, under Reports.',
+  ].filter(Boolean).join(' ');
+  return ctx.document({ ...file, caption: `📤 ${label.replace(/^./, c => c.toUpperCase())}: ${file.count} ${file.count === 1 ? 'entry' : 'entries'}${notes ? `. ${notes}` : ''}` });
 }
 
 async function tax(ctx, text) {
@@ -516,7 +635,7 @@ async function tax(ctx, text) {
   return ctx.reply([
     `🗂️ *${year} tax year* (1 March ${year - 1} to end February ${year})`,
     [
-      `💼 Business: *${money(ctx, t.business.total)}* in ${plural(t.business.count, 'expense')}, VAT ${money(ctx, t.business.vat)}`,
+      t.business.count ? `💼 Business: *${money(ctx, t.business.total)}* in ${plural(t.business.count, 'expense')}, VAT ${money(ctx, t.business.vat)}` : '💼 Business: no expenses marked for work yet',
       t.business.paidBack > 0 && `   ${money(ctx, t.business.paidBack)} of it is paid back by others. If that is not income for you, leave it out.`,
       ...t.others.map(o => `🗂️ ${o.label}: ${money(ctx, o.total)}`),
       t.travel.km > 0 && `🚗 Travel: ${t.travel.km} km, worth ${formatMoney(t.travel.value)}${t.travel.isRateMissing ? `. ${RATE_NOTE}` : ''}`,
@@ -677,12 +796,17 @@ Reminders: *${user.reminders ? 'on' : 'off'}* (*${user.reminders ? 'stop' : 'sta
 
 const NOT_A_NAME = /^(?:later|maybe|back|now|soon|today|tonight|tomorrow|please|pls|when|if|asap|on|at|after|before|in|a|an|the|crazy|old|stupid|lazy)\b|\b(?:later|please|back|asap|tomorrow|tonight)$/i;
 
-async function setIncome(ctx, text) {
-  const said = extractAmount(text);
-  if (!said) return false;
-  const { amount, note } = await inOwnMoney(ctx, said);
+/** @param {{ only?: boolean }} [options] - only: nothing else may be said, as in "I earn 25000 a month" */
+async function setIncome(ctx, text, { only = false } = {}) {
+  const every = PER_MONTH.find(([pattern]) => pattern.test(text));
+  const said = extractAmount(text.replace(every?.[0] || '', ' '));
+  if (!said || (only && clean(said.rest).replace(/\b(?:after tax|before tax|net|gross|now)\b/gi, '').trim())) return false;
+  const own = await inOwnMoney(ctx, said);
+  const perMonth = every?.[1] || 1;
+  const amount = perMonth === 1 ? own.amount : Math.round(own.amount * perMonth);
   await updateUser(ctx.user, { monthlyIncome: amount });
   ctx.user.monthlyIncome = amount;
+  const note = [own.note, perMonth !== 1 && `That is ${money(ctx, own.amount, 0)} ${every[2]}.`].filter(Boolean).join(' ');
   return ctx.reply(`💰 Monthly income set to *${money(ctx, amount, 0)}*.${note ? ` ${note}` : ''} Send *left* to see what you can still spend.`);
 }
 
@@ -705,14 +829,17 @@ async function priceOf(ctx, item) {
 async function warranties(ctx) {
   const entries = await prisma.receipt.findMany({
     where: { userId: ctx.user.id, OR: [{ warrantyUntil: { gte: fromYmd(ctx.today) } }, { returnBy: { gte: fromYmd(ctx.today) } }] }, orderBy: { warrantyUntil: 'asc' }, take: 20,
+    include: { items: { select: { name: true }, orderBy: { total: 'desc' }, take: 2 } },
   });
+  // The shop alone does not say which of the things from there it is.
+  const what = e => cut(e.note || e.items.map(i => i.name).join(', '), 60);
   if (!entries.length) return ctx.reply('🛠️ No warranties yet. Reply *warranty 2 years* to a slip and I will remind you before it ends.');
-  return ctx.reply(`🛠️ *Warranties and returns*\n\n${entries.map(e => `• *${e.merchant}* (${formatMoney(e.total, e.currency)}): ${[e.warrantyUntil && `warranty until ${formatDay(e.warrantyUntil)}`, e.returnBy && toYmd(e.returnBy) >= ctx.today && `return by ${formatDay(e.returnBy, { today: ctx.today })}`].filter(Boolean).join(', ')}`).join('\n')}`);
+  return ctx.reply(`🛠️ *Warranties and returns*\n\n${entries.map(e => `• *${e.merchant}*${what(e) ? `, ${what(e)}` : ''} (${formatMoney(e.total, e.currency)}): ${[e.warrantyUntil && `warranty until ${formatDay(e.warrantyUntil)}`, e.returnBy && toYmd(e.returnBy) >= ctx.today && `return by ${formatDay(e.returnBy, { today: ctx.today })}`].filter(Boolean).join(', ')}`).join('\n')}`);
 }
 
-async function topShops(ctx) {
+async function topShops(ctx, count = 10) {
   const range = currentMonth(ctx.today);
-  const shops = byMerchant(await loadEntries(ctx.user, { start: range.start, end: range.end })).slice(0, 10);
+  const shops = byMerchant(await loadEntries(ctx.user, { start: range.start, end: range.end })).slice(0, count);
   if (!shops.length) return ctx.reply('Nothing logged this month yet.');
   return ctx.reply(`🏪 *Where your money went this month*\n\n${shops.map((s, i) => `${i + 1}. ${s.label}: ${money(ctx, s.total)} (${s.count}×)`).join('\n')}`);
 }
@@ -742,13 +869,21 @@ const COMMANDS = [
   [/^(?:(?:what'?s |what is )?(?:my |the )?(?:(?:current|account) )*balance)\??$/i, async ctx => (await showAccounts(ctx)) || left(ctx, { asked: 'balance' })],
   [/^(?:(?:am i|are we)(?: still)? on track|on track|how (?:am i|are we) doing|forecast)\??$/i, onTrack],
   [/^(?:insights?|tips?)$/i, showInsights],
-  [/^(?:top|shops|top shops|merchants)$/i, topShops],
+  [/^(?:top|shops|top shops|merchants)$/i, ctx => topShops(ctx)],
+  [/^top\s+(1?\d|20)(?:\s+(?:shops|merchants|places))?$/i, (ctx, m) => topShops(ctx, Number(m[1]) || 10)],
+  [/^(?:top|biggest|largest)\s+(1?\d|20)\s+(?:expenses|purchases)$/i, async (ctx, m) => ctx.reply(await answerQuestion(ctx.user, { metric: 'largest', limit: Number(m[1]), ...currentMonth(ctx.today) }, ctx))],
+  [/^(?:(?:my\s+)?daily\s+average|average\s+(?:per|a|each)\s+day|per\s+day)$/i, async ctx => ctx.reply(await answerQuestion(ctx.user, { metric: 'daily', ...currentMonth(ctx.today) }, ctx))],
+  [/^(?:my\s+)?(?:hash)?tags$/i, showTags],
   [/^(?:review|check|to check)$/i, ctx => showReview(ctx)],
 
   [/^budgets?$/i, ctx => showBudgets(ctx)],
+  [/^(?:how\s+much\s+)?(?:is\s+left\s+(?:for|of|on|in)\s+([\p{L} &-]{3,30}?)(?:\s+budget)?|([\p{L} &-]{3,30}?)\s+(?:budget|(?:budget\s+)?left))\??$/iu, (ctx, m) => {
+    const category = budgetCategory(ctx, m[1] || m[2]);
+    return category ? showBudgets(ctx, category) : false;
+  }],
   [/^(?:remove|delete|stop|clear|cancel)\s+(?:(.+?)\s+budget|budget\s+(?:for\s+)?(.+))$/i, (ctx, m) => dropBudget(ctx, m[1] || m[2])],
   [new RegExp(`^(?:${CHANGE}\\s+)?(?:the\\s+|our\\s+)?(?:(.+?)\\s+)?budget(?:\\s+(?:for|of|on)\\s+(.+?))?\\s+(?:to|should\\s+be|must\\s+be)\\s+(\\S*\\d.*)$`, 'i'), (ctx, m) => budget(ctx, `${m[1] || ''} ${m[2] || ''} ${m[3]}`.trim())],
-  [/^(?:set\s+)?(?:a\s+)?(?:(my|personal)\s+)?budget\s+(.+)$/i, (ctx, m) => budget(ctx, `${m[1] || ''} ${m[2]}`.trim())],
+  [/^(?:set\s+)?(?:a\s+)?(?:(my|personal)\s+)?budget\s*:?\s+(.+)$/i, (ctx, m) => budget(ctx, `${m[1] || ''} ${m[2]}`.trim())],
   [/^(?:set\s+)?((?:my\s+)?[\p{L} &-]+?)\s+budget\s+(?:to\s+|of\s+|is\s+)?(\S.*)$/iu, (ctx, m) => (extractAmount(m[2]) ? budget(ctx, `${m[1]} ${m[2]}`) : false)],
 
   [/^(?:i\s+)?(?:(?:have|just)\s+)*invoiced\s+(.+)$/i, (ctx, m) => invoiced(ctx, m[1])],
@@ -773,13 +908,16 @@ const COMMANDS = [
   [/^put\s+(.+)$/i, (ctx, m) => save(ctx, m[1], 1, true)],
   [/^add\s+(.*\d.*?)\s+to\s+(.+)$/i, (ctx, m) => save(ctx, `${m[1]} ${m[2]}`, 1, true)],
   [/^(?:withdraw|withdrew|take|took)\s+(.+?)\s+(?:out\s+)?(?:of|from)\s+(.+)$/i, (ctx, m) => save(ctx, `${m[1]} ${m[2]}`, -1)],
+  [/^(?:i\s+)?(?:used?|spent|spend)\s+(\S*\d\S*(?:\s\d{3})*)\s+(?:out\s+)?(?:of|from)\s+(.+)$/i, (ctx, m) => save(ctx, `${m[1]} ${m[2]}`, -1, true)],
 
   ...ACCOUNT_COMMANDS,
 
   ...PEOPLE_COMMANDS,
+  [/^(?:who(?:m)?\s+do\s+(?:i|we)\s+owe|(?:what|how\s+much)\s+(?:does|do)\s+\S+(?:\s\S+)?\s+owe)\??$/i, ctx => runCommand(ctx, 'owed')],
 
   [/^((?:(?:private|personal|business|work)\s+)?(?:trip|drove|drive|travell?ed)\s*:?\s+.+)$/i, (ctx, m) => trip(ctx, m[1])],
   [/^(\d+(?:[.,]\d+)?\s*km\b.*)$/i, (ctx, m) => trip(ctx, m[1], { bare: true })],
+  [/^from\s.+$/i, (ctx, m) => (isRoute(m[0]) ? trip(ctx, m[0]) : false)],
   [/^(?:trips|logbook|log ?book|mileage|travel logbook)$/i, showLogbook],
   [/^odo(?:meter)?\s*(?:is|reading)?\s*:?\s*([\d\s.,]+)(?:\s*km)?(?:\s+(?:on\s+)?(.+))?$/i, async (ctx, m) => {
     const date = m[2] ? extractDate(m[2], ctx.today).date : ctx.today;
@@ -825,7 +963,7 @@ const COMMANDS = [
   [/^(?:(?:my|expected|monthly)\s+)+(?:income|salary|pay)\s*(?:is|=|:)?\s*(.+)$/i, (ctx, m) => setIncome(ctx, m[1])],
   [/^(?:income|salary)\s+is\s+(.+)$/i, (ctx, m) => setIncome(ctx, m[1])],
   [new RegExp(`^${CHANGE}\\s+(?:my\\s+|the\\s+)?(?:(?:monthly|expected)\\s+)*income\\s+to\\s+(\\S*\\d.*)$`, 'i'), (ctx, m) => setIncome(ctx, m[1])],
-  [/^i\s+(?:earn|make|get paid)\s+(\S*\d.*?)\s+(?:a|per|every|each)\s+month$/i, (ctx, m) => setIncome(ctx, m[1])],
+  [/^i\s+(?:earn|make|get paid|take home)\s+(\S*\d.*)$/i, (ctx, m) => setIncome(ctx, m[1], { only: true })],
   [/^(?:set\s+|change\s+)?currency\s+(?:to\s+)?([a-z]{3})$/i, async (ctx, m) => {
     const user = await changeCurrency(ctx.user, m[1]);
     return ctx.reply(`💱 Everything is now shown in *${user.currency}*, converted at the rate on each day.\nYour income, budgets, goals and what people owe went over at today's rate, so give them a look: *budgets*, *goals*, *settings*.`);
@@ -877,20 +1015,25 @@ const COMMANDS = [
 
   // A period by itself: "last week", "november", "today"
   [/^.{3,40}$/, (ctx, m) => {
-    const period = extractPeriod(/^(?:week|month|year)$/i.test(m[0]) ? `this ${m[0]}` : m[0], ctx.today);
+    const said = m[0].replace(/^so far\s+|\s+so far$/i, '');
+    const period = extractPeriod(/^(?:week|weekend|month|year)$/i.test(said) ? `this ${said}` : said, ctx.today);
     // "24/7" and "10/10" are not dates here.
     return period && !clean(period.rest) && !/\d{1,2}(?:st|nd|rd|th)\b|^\d{1,2}\/\d{1,2}$/i.test(m[0]) ? summary(ctx, period) : false;
   }],
-  // "groceries" or "fuel last month" without an amount: show that category
+  // "groceries", "fuel last month" or "show checkers" without an amount: show that category or shop
   // A bare year is an amount here ("groceries 2000"); a year needs "in" to be a period.
-  [/^[\p{L} &'-]{3,40}(?:\s(?:in|for|during)\s20\d{2})?$/u, async (ctx, m) => {
-    const period = extractPeriod(m[0], ctx.today);
-    const category = findCategories(period ? period.rest : m[0], ctx.custom);
-    if (!category) return false;
+  [/^(show\s+(?:me\s+)?(?:my\s+)?)?([\p{L} &'-]{3,40}(?:\s(?:in|for|during)\s20\d{2})?)\??$/u, async (ctx, m) => {
+    const period = extractPeriod(m[2], ctx.today);
+    const words = clean(period ? period.rest : m[2]).replace(/\s+(?:in|for|during)$/i, '');
+    const category = findCategories(words, ctx.custom);
+    // A shop by itself is an expense without its amount, so it needs "show" or a period.
+    const shop = !category && (m[1] || period) ? findMerchant(words, { isName: true }) : null;
+    if (!category && shop?.alias !== words.toLowerCase()) return false;
     const hint = 'To log one now, just send the amount, like *45*.';
-    const answer = await answerQuestion(ctx.user, { metric: 'total', category, ...(period || { ...currentMonth(ctx.today), hint }) }, ctx);
+    const asked = !period && !m[1];
+    const answer = await answerQuestion(ctx.user, { metric: 'total', ...(category ? { category } : { merchant: shop.name }), ...(period || { ...currentMonth(ctx.today), ...(asked && { hint }) }) }, ctx);
     // It may also be an expense without its amount, so a number right after it logs one.
-    if (!period) await setSession(ctx.user.phone, 'how-much', { what: m[0], asked: answer.endsWith(hint) });
+    if (asked) await setSession(ctx.user.phone, 'how-much', { what: m[0], asked: answer.endsWith(hint) });
     await ctx.reply(answer);
     return true;
   }],

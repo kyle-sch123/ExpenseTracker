@@ -46,7 +46,7 @@ test('money that comes in is not counted as spent', async () => {
     'tenant paid 4500 rent', 'tenant rent 4500', 'got rent from tenant 4500', 'kids dad paid 1500 maintenance', 'sold 20 vetkoek for 200',
   ];
   for (const message of received) await talk([message, '💰', 'Other income']);
-  await talk(['summary', 'Spent: *R 0.00*', 'Received: R 23,400.00'], ['bread from spar 20', '✅ *Spar*: *R 20.00*']);
+  await talk(['summary', 'Spent: nothing yet', 'Received: R 23,400.00'], ['bread from spar 20', '✅ *Spar*: *R 20.00*']);
 });
 
 test('a part of an amount is never added on top of it', async () => {

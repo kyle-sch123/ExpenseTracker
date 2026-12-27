@@ -119,6 +119,28 @@ export async function loadEntries(user, filters, { take, orderBy = [{ date: 'des
   return entries.map(e => ({ ...e, cost: round2(e.homeTotal - paidBackOf(user, filters, e)) }));
 }
 
+/**
+ * What was spent on one thing, such as milk or taxis. An expense with the word in its name or note
+ * counts in full; of a slip that only has it on some lines, those lines count.
+ * @returns {Promise<Object[]>} like loadEntries(), with the lines in the name where it was a part of a slip
+ */
+export async function spentOn(user, word, filters) {
+  const one = String(word).trim().replace(/(?<=.{3})(?<![su])s$/i, ''); // "taxis" also finds "taxi"; "gas" and "bus" stay
+  const has = new RegExp(`(?<![\\p{L}\\d])${one.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:e?s)?(?![\\p{L}\\d])`, 'iu');
+  const found = await prisma.receipt.findMany({
+    where: { AND: [buildWhere(user, { ...filters, type: 'expense' }), { OR: [{ merchant: like(one) }, { note: like(one) }, { items: { some: { name: like(one) } } }] }] },
+    select: { ...FIELDS, note: true, items: { select: { name: true, total: true } } }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
+  });
+  return found.flatMap(({ note, items, ...entry }) => {
+    const cost = round2(entry.homeTotal - paidBackOf(user, filters, entry));
+    if (has.test(entry.merchant) || has.test(note || '')) return [{ ...entry, cost }];
+    const lines = items.filter(item => has.test(item.name));
+    if (!lines.length || !entry.total) return [];
+    // The lines are in the money of the slip, and others may pay a part of the whole slip back.
+    return [{ ...entry, merchant: `${lines.map(l => l.name).join(', ')} at ${entry.merchant}`, cost: round2(sum(lines, l => l.total) * cost / entry.total) }];
+  });
+}
+
 /** Group entries and add up each group, largest first. */
 function groupTotals(entries, keyOf, labelOf = key => key) {
   const total = sum(entries);

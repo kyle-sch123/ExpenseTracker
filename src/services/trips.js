@@ -40,6 +40,12 @@ export const addTrip = inTurn(async (user, input) => {
   }));
 });
 
+/** The latest trip to a place (or, without one, for a reason) in the same words. Null when there is none. */
+export function lastTripTo(user, place) {
+  const same = { equals: text(place), mode: 'insensitive' };
+  return prisma.trip.findFirst({ where: { userId: user.id, OR: [{ destination: same }, { destination: null, reason: same }] }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] });
+}
+
 export const deleteTrip = inTurn(async (user, id) => {
   const { count } = await prisma.trip.deleteMany({ where: { id: String(id), userId: user.id } });
   if (!count) throw new UserError('That trip was not found.', { status: 404, code: 'NOT_FOUND' });

@@ -590,3 +590,26 @@ test('another main currency converts the limit too', async () => {
   await call('PATCH', '/me', { currency: 'USD' });
   assert.deepEqual((await cards()).map(c => c.slice(1, 3)), [[-100, 1000]]);
 });
+
+test('chat: a balance without a name is the bank, and never the card, the loan or the savings they keep alone', async () => {
+  const alone = async (first, expected) => {
+    await app.reset(); user = await app.user();
+    await app.talk(user, [[first], ['balance 12000', '🏦 *Bank account*: R 12,000.00', 'From now on what you log moves it']], { single: true });
+    assert.deepEqual(await balances(), { 'Bank account': 12000, ...expected }, first);
+    await app.talk(user, [['undo', 'Removed the account Bank account']]);
+    assert.deepEqual(await balances(), expected, `undo after ${first}`);
+  };
+  await alone('balance credit card 3000', { 'Credit card': -3000 });
+  await alone('balance home loan 900000', { 'Home loan': -900000 });
+  await alone('balance savings 5000', { Savings: 5000 });
+
+  // Cash they pay from may be meant, so it asks, and each button does one of the two.
+  await app.reset(); user = await app.user();
+  await app.talk(user, [
+    ['balance cash 500'], ['i have 450', '💵 *Cash*: R 450.00'], ['overdrawn 200', '🏦 *Bank account*: -R 200.00'], ['undo'],
+    ['balance 12000', 'what you have in *cash*, or what is in your bank?'], ['[In cash]', '💵 *Cash*: R 12,000.00', '*R 11,550.00 more*'],
+    ['accounts', 'Send *balance cash 5000*'], ['undo', '💵 *Cash*: R 450.00'],
+    ['balance 12000'], ['[In the bank]', '🏦 *Bank account*: R 12,000.00'], ['balance 11000', '🏦 *Bank account*: R 11,000.00', '*R 1,000.00 less*'],
+  ], { single: true });
+  assert.deepEqual(await balances(), { 'Bank account': 11000, Cash: 450 });
+});

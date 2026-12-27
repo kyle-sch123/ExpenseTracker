@@ -76,6 +76,31 @@ test('removing a budget', async () => {
   assert.equal(await app.prisma.budget.count(), 0);
 });
 
+test('several budgets in one message are each set, and undo takes all of them back', async () => {
+  const budgets = async () => (await app.prisma.budget.findMany({ orderBy: { category: 'asc' } })).map(b => [b.category, b.amount]);
+  await say('budget transport 400');
+  for (const message of ['budget groceries 3000, petrol 1500', 'budget: groceries 3000, petrol 1500', 'budget groceries 3000 and petrol 1500', 'budget groceries 3000\npetrol 1500']) {
+    assert.match(await say(message), /\*2 budgets set\*[^]*Groceries[^]*Fuel/, message);
+    assert.deepEqual(await budgets(), [['gas', 1500], ['groceries', 3000], ['transport', 400]], message);
+    assert.match(await say('undo'), /2 budgets are as they were before/);
+    assert.deepEqual(await budgets(), [['transport', 400]], `undo ${message}`);
+  }
+  assert.match(await say('budget transport 500, groceries 3000'), /2 budgets set/);
+  await say('undo');
+  assert.deepEqual(await budgets(), [['transport', 400]], 'one that was there goes back to what it was');
+  assert.match(await say('budget transport and fuel 2000'), /don't have a category called "transport and fuel"/);
+  assert.match(await say('budget personal care 300'), /Budget set[^]*Personal care/);
+});
+
+test('a budget is taken away by its name, with or without "the"', async () => {
+  for (const message of ['delete the groceries budget', 'remove budget for groceries', 'remove my groceries budget']) {
+    await say('budget groceries 1000');
+    assert.match(await say(message), /Removed the budget for Groceries/, message);
+    assert.equal(await app.prisma.budget.count(), 0, message);
+  }
+  assert.match(await say('delete the groceries budget'), /could not find that budget/);
+});
+
 // ── Bills ────────────────────────────────────────────────────────────────────
 
 test('paying a bill logs it, moves the due date and notices a new price', async () => {
@@ -151,6 +176,34 @@ test('saving towards a goal until it is reached', async () => {
   assert.equal((await app.prisma.goal.findFirst()).completedAt, null);
 });
 
+test('money used from a goal comes out of it, and is not made up as an expense', async () => {
+  await say('goal holiday 10000');
+  await say('save 2000 holiday');
+  assert.match(await say('used 500 of the holiday money'), /Took out R 500\.00[^]*R 1,500 of R 10,000[^]*not counted as spent yet/);
+  assert.match(await say('undo'), /Holiday stands at R 2,000/);
+  assert.match(await say('spent 300 from my holiday fund'), /Took out R 300\.00[^]*R 1,700 of R 10,000/);
+  assert.equal(await app.prisma.receipt.count(), 0);
+  assert.match(await say('used 50 of my airtime'), /R 50\.00/); // no goal of that name: an expense as before
+  assert.deepEqual([(await app.prisma.goal.findFirst()).saved, await app.prisma.receipt.count()], [1700, 1]);
+});
+
+test('a goal that is due within a month says what is still to go, not an amount a month', async () => {
+  const soon = day(20);
+  await app.prisma.goal.create({ data: { userId: user.id, name: 'Holiday', target: 10000, deadline: new Date(`${soon}T00:00:00Z`) } });
+  const text = await say('goals');
+  if (soon.slice(0, 7) === day(0).slice(0, 7)) assert.match(text, /R 10,000 to go by /);
+  assert.doesNotMatch(text, /R 10,000 a month/);
+  await app.prisma.goal.create({ data: { userId: user.id, name: 'Car', target: 10000, deadline: new Date(`${day(150)}T00:00:00Z`) } });
+  assert.match(await say('goals'), /R 2,[05]00 a month to get there by/);
+});
+
+test('"put 1000 in savings" goes to the savings account when no goal is called that', async () => {
+  await say('balance 5000');
+  await say('balance savings 5000');
+  assert.match(await say('put 1000 in savings'), /\*R 1,000\.00\* from Bank account to Savings/);
+  assert.deepEqual((await app.prisma.transfer.findMany()).map(t => t.amount), [1000]);
+});
+
 test('splitting, part payments and settling', async () => {
   await say('dinner 300 split with Sam and Thandi');
   assert.match(await say('owed'), /Sam.*R 100\.00[\s\S]*Thandi.*R 100\.00/);
@@ -210,6 +263,38 @@ test('the travel logbook: trips, odometer and value', async () => {
   assert.equal((await app.prisma.odometer.findFirst()).reading, 50000);
   const [book] = await app.say(user, 'export logbook');
   assert.match(book.document.filename, /travel-logbook/);
+});
+
+test('a trip is only for business when it says so: otherwise it asks, and remembers the place', async () => {
+  const trips = async () => (await app.prisma.trip.findMany({ orderBy: { createdAt: 'asc' } })).map(t => [t.km, t.isBusiness, t.origin, t.destination, t.reason]);
+  const talk = (...lines) => app.talk(user, lines, { single: true });
+  for (const message of ['trip 30km to church', 'drove 30km to church', '30km church', 'trip 80km']) await talk([message, 'was that for business, or private?']);
+  assert.deepEqual(await trips(), [], 'nothing is saved before the answer');
+  await talk(
+    ['trip 30km to church', 'was that for business, or private?'], ['[Private]', '*30 km* private'], ['undo', 'Trip removed'],
+    ['drove 31km to church yesterday'], ['private', '*31 km* private (Yesterday)'],
+    ['trip 32km to church', '*32 km* private', 'like your last trip there'],
+    ['30km site visit'], ['it was business', '*30 km* for business', 'site visit'],
+    ['33km site visit', '*33 km* for business', 'like your last trip there'],
+  );
+  // What the words say is kept. Home to work is private for SARS.
+  await talk(
+    ['trip 12km to work', '*12 km* private', 'Driving between home and work is private for SARS'],
+    ['trip 14km from the office to home', '*14 km* private'],
+    ['drove to pretoria for work 62km', '*62 km* for business'],
+    ['from home to client 45km', '*45 km* for business', 'home → client'],
+    ['work trip 20km to midrand', '*20 km* for business'],
+    ['business trip 9km to church', '*9 km* for business'],
+    ['trip 8km to the mall private', '*8 km* private'],
+  );
+  assert.deepEqual(await trips(), [
+    [31, false, null, 'church', null], [32, false, null, 'church', null], [30, true, null, null, 'site visit'], [33, true, null, null, 'site visit'],
+    [12, false, null, 'work', null], [14, false, 'the office', 'home', null], [62, true, null, 'pretoria', 'work'], [45, true, 'home', 'client', null],
+    [20, true, null, 'midrand', null], [9, true, null, 'church', null], [8, false, null, 'the mall', null],
+  ]);
+  // The question is not an expense: the next "private" is about what came after it.
+  await talk(['trip 5km to gym'], ['coffee 45'], ['private', 'Coffee']);
+  assert.equal(await app.prisma.trip.count(), 11);
 });
 
 test('the tax overview adds up what was kept for tax', async () => {
@@ -317,6 +402,13 @@ test('a shared budget counts everyone and tells the others', async () => {
   assert.match(await say('coffee 10'), /———[\s\S]*Groceries.*90%/);
 });
 
+test('a budget that is "just for me" is not shared with the household', async () => {
+  const { partner } = await makeHousehold();
+  for (const message of ['budget petrol 1000 just for me', 'my budget transport 500', 'budget pets 200 private']) assert.match(await say(message), /Budget set, only for you/, message);
+  assert.deepEqual((await app.prisma.budget.findMany({ orderBy: { amount: 'desc' } })).map(b => [b.category, b.amount, b.householdId]), [['gas', 1000, null], ['transport', 500, null], ['pets', 200, null]]);
+  assert.match(await say('budgets', partner), /No budgets yet/);
+});
+
 test('leaving takes your own expenses along and closes an empty household', async () => {
   const { partner, code } = await makeHousehold();
   await say('coffee 45');
@@ -405,6 +497,39 @@ test('exports arrive as files', async () => {
     if (text === 'my data' && !file) { assert.match(sent[0].text + (sent[0].link || ''), /dashboard|http/); continue; }
     assert.match(file.document.filename, name, text);
   }
+});
+
+test('an export says what is in it: the period, the category, the shop or the tag', async () => {
+  await add({ merchant: 'Old', total: 70, category: 'groceries', date: new Date('2020-05-05T00:00:00Z') });
+  for (const message of ['groceries 300', 'coffee 40 #braai', 'checkers 90']) await say(message);
+  const sent = async text => { const [m] = await app.say(user, text); return m.document?.caption || m.text; };
+  assert.match(await sent('export'), /: 3 entries/);
+  assert.match(await sent('export everything'), /^📤 Everything: 4 entries/);
+  assert.match(await sent('export all'), /Everything: 4 entries/);
+  assert.match(await sent('export groceries'), /^📤 Groceries, .*: 2 entries/);
+  assert.match(await sent('export all groceries'), /Groceries, everything: 3 entries/);
+  assert.match(await sent('export checkers'), /Checkers, .*: 1 entry/);
+  assert.match(await sent('export #braai'), /#braai, everything: 1 entry/);
+  assert.match(await sent('export week'), /This week: 3 entries/);
+  assert.match(await sent('export csv'), /3 entries.*This is an Excel file, because a chat cannot carry a CSV/);
+  const [slips] = await app.say(user, 'export my slips');
+  assert.match(slips.text, /cannot send the slips themselves here/);
+  assert.ok(slips.link, 'with the way to the dashboard');
+  assert.match(await sent('export my data'), /Everything you logged/);
+  assert.match(await sent('export unicorns'), /didn't get that/);
+});
+
+test('the list of warranties says what the thing is, and not only the shop', async () => {
+  await say('tv 8000 at makro');
+  await say('warranty 2 years');
+  assert.match(await say('warranties'), /\*Makro\*, tv \(R 8,000\.00\): warranty until/);
+});
+
+test('a month with only money coming in has no "0 expenses"', async () => {
+  await say('salary 20000');
+  const text = await say('summary');
+  assert.match(text, /Spent: nothing yet\nReceived: R 20,000\.00/);
+  assert.doesNotMatch(`${text}${await say('tax')}`, /0 expenses/);
 });
 
 test('erasing everything needs the exact words and removes all traces', async () => {

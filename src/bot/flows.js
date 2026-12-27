@@ -19,7 +19,7 @@ import { handleAccountAction } from './accounts.js';
 import { handleAdminAction } from './admin.js';
 import { isWhen, moveBill, newBill, payBills, skipOne } from './bills.js';
 import { PAID_CARD, answerCard } from './cards.js';
-import { leaveNow, ownBudget, runCommand } from './commands.js';
+import { answerTripPurpose, isRoute, leaveNow, ownBudget, runCommand } from './commands.js';
 import { isUndo, parseCorrection, parseNamedChange } from './corrections.js';
 import { answerEdit, answerSlip, askWhatFor, claimFor, dueNote, handleEntryAction, saveEntries, splitNote } from './entries.js';
 import { changeByName } from './named.js';
@@ -218,7 +218,8 @@ export async function continueFlow(ctx, text) {
     const paid = text.match(/^paid\s+(.+)$/i)?.[1].toLowerCase(); // "bill credit card 3000", "paid credit card"
     const isPayment = PAID_CARD.test(text) || (paid && session.data.said?.toLowerCase().includes(paid));
     const failed = session.data.kind === 'failed';
-    if ((failed || REDO.has(session.data.kind)) && session.data.said && !ctx.replyTo && !isPayment && ['patch', 'ask'].includes(parseCorrection(text, ctx)?.action)) {
+    if (failed && !ctx.replyTo && await answerTripPurpose(ctx, session.data.said, text)) return true;
+    if ((failed || REDO.has(session.data.kind)) && session.data.said && !ctx.replyTo && !isPayment && !isRoute(text) && ['patch', 'ask'].includes(parseCorrection(text, ctx)?.action)) {
       await setSession(ctx.user.phone, 'done', session.data);
       const again = failed ? 'Nothing was saved, so please send all of it again.' : 'Send *undo*, and then all of it again the right way.';
       await ctx.reply(`Do you mean *${session.data.said}*? ${again}\n_To change an expense, reply to the message about it._`);

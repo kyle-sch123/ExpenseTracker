@@ -237,10 +237,10 @@ For an older expense, reply to my message about it, or say its name: *change cof
   ['tax', /^(?:tax(?:es)?|work|business|exports?|trips?|travel|vat)$/, '🧾 Work and tax', 'Business, km, Excel and PDF', `🧾 *Work and tax*
 
 *lunch 340 for work*: a business expense
-*trip 45km to client*: your logbook
+*trip 45km to client*: your logbook. *private trip 20km* stays out of the claim
 *tax*: business costs, deductions and travel this tax year
 *report for tax*: that as a PDF, for whoever does your return
-*export* or *report*: this month as Excel or PDF, also *export last month*
+*export* or *report*: this month as Excel or PDF, also *export last month*, *export groceries* or *export everything*
 
 Send me the CSV or PDF of a bank statement, and I log what is on it.`],
 ];

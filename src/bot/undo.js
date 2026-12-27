@@ -111,9 +111,9 @@ const REVERSE = {
     const goal = await contribute(ctx.user, id, -amount);
     return `↩️ Taken back. ${goal.name} stands at ${formatMoney(goal.saved, ctx.user.currency, { decimals: 0 })}.`;
   },
-  async budget(ctx, { id, before }) {
-    if (before) await setBudget(ctx.user, before);
-    else await removeBudget(ctx.user, id);
+  async budget(ctx, { id, before, others = [] }) {
+    for (const one of [{ id, before }, ...others]) await (one.before ? setBudget(ctx.user, one.before) : removeBudget(ctx.user, one.id));
+    if (others.length) return `↩️ Those ${others.length + 1} budgets are as they were before.`;
     return before ? `↩️ The budget is back at ${formatMoney(before.amount, ctx.user.currency, { decimals: 0 })}.` : '↩️ Budget removed.';
   },
   async trip(ctx, { id }) { await deleteTrip(ctx.user, id); return '↩️ Trip removed.'; },

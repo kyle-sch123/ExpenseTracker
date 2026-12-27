@@ -403,6 +403,12 @@ export function extractPeriod(text, today) {
   }
   if ((m = text.match(/\b(?:this|current)\s+year\b/i))) return make(m, `${year}-01-01`, `${year + 1}-01-01`, String(year), 'year');
   if ((m = text.match(/\b(?:last|previous)\s+year\b/i))) return make(m, `${year - 1}-01-01`, `${year}-01-01`, String(year - 1), 'year');
+  // Both days of the weekend that is running or was last. Asked on a Monday, "last weekend" is the one that just ended.
+  if ((m = text.match(/\b(?:(?:on|over|during)\s+)?(last|past|this|the)\s+weekend\b/i))) {
+    const sinceSaturday = (fromYmd(today).getUTCDay() + 1) % 7;
+    const saturday = addDays(today, -sinceSaturday - (/last|past/i.test(m[1]) && sinceSaturday < 2 ? 7 : 0));
+    return make(m, saturday, addDays(saturday, 2), `${formatDay(saturday, { today })} – ${formatDay(addDays(saturday, 1), { today })}`, 'custom');
+  }
   // One day: "on 3 dec", "on monday", "5/11".
   const day = findDate(text, today);
   if (day.date && day.date <= today) {

@@ -50,13 +50,21 @@ function misspelt(accounts, name) {
 }
 
 /**
+ * "Balance 12000", without a name: the account they pay from, otherwise the bank. Never the only
+ * one they happen to keep, because for a credit card, a loan or savings it would say something else.
+ */
+function unnamed(accounts) {
+  const banks = accounts.filter(a => a.kind === 'bank');
+  return accounts.find(a => a.isMain) || (banks.length === 1 ? banks[0] : { kind: 'bank', name: 'Bank account' });
+}
+
+/**
  * The account someone means. One they do not keep here comes without an `id`.
  * @returns {Object|null} null when it is no account at all, such as "Sam" or "gifts"
  */
 function meant(accounts, text) {
   const name = tidy(text);
-  const main = accounts.find(a => a.isMain);
-  if (!name) return main || accounts[0] || { kind: 'bank', name: 'Bank account' };
+  if (!name) return unnamed(accounts);
   // "In the bank" with several bank accounts is the main one.
   const found = /^(?:bank|main)$/i.test(name) ? accounts.find(a => a.kind === 'bank') : findAccount(accounts, name);
   if (found) return found;
@@ -100,7 +108,7 @@ export async function showAccounts(ctx, name = '') {
     !one && '🏦 *Your accounts*',
     shown.map(about).join('\n'),
     shown.length > 1 && `Together: *${money(ctx, together(shown))}*`,
-    `_Not right? Send *balance ${shown[0].isMain ? '' : `${shown[0].name.toLowerCase()} `}5000* with what it really is._`,
+    `_Not right? Send *balance ${shown[0].isMain && shown[0].kind === 'bank' ? '' : `${shown[0].name.toLowerCase()} `}5000* with what it really is._`,
   ].filter(Boolean).join('\n\n'), [{ id: 'cmd:left', title: '💵 Left to spend' }]);
 }
 
@@ -123,11 +131,12 @@ export async function startAccount(ctx, input, balance, { quiet = false, note = 
  * Someone says what an account holds: "balance 12000", "20000 in savings".
  * For a credit card or a loan that is what they owe.
  */
-async function hold(ctx, name, text, { owes = false } = {}) {
+async function hold(ctx, name, text, { owes = false, asksWhich = false } = {}) {
   const said = readAmount(text);
   const account = said && meant(await listAccounts(ctx.user), `${name} ${said.rest}`);
   if (!account || (owes && !isOwed(account))) return false;
   const { amount, note } = await inOwnMoney(ctx, said);
+  if (asksWhich && account.kind === 'cash' && !tidy(`${name} ${said.rest}`)) return askCashOrBank(ctx, account, `${said.sign === '-' ? '-' : ''}${amount}`);
   const value = (isOwed(account) ? said.sign !== '+' : said.sign === '-') ? -amount : amount;
   if (!account.id) return startAccount(ctx, account, value, { note });
 
@@ -147,9 +156,16 @@ async function hold(ctx, name, text, { owes = false } = {}) {
   ]);
 }
 
+/** They only keep their cash here, and "balance" is the word for the bank everywhere else: one of the two is 12,000 off after a guess. */
+function askCashOrBank(ctx, cash, amount) {
+  return ctx.refuse(`Is ${money(ctx, Number(amount))} what you have in *${cash.name.toLowerCase()}*, or what is in your bank?`, [
+    { id: `cmd:balance ${cash.name.toLowerCase()} ${amount}`, title: '💵 In cash' }, { id: `cmd:balance bank ${amount}`, title: '🏦 In the bank' },
+  ]);
+}
+
 /** "balance bike 900" can be a bike, "balance easy equities 5000" an account. */
 async function holdOrAsk(ctx, text) {
-  const answer = await hold(ctx, '', text);
+  const answer = await hold(ctx, '', text, { asksWhich: true });
   const said = answer === false && readAmount(text);
   const name = said && named(tidy(said.rest));
   if (!name) return answer;
@@ -384,7 +400,7 @@ export const ACCOUNT_COMMANDS = [
   [new RegExp(`^${HAVE}\\s+${SUM}\\s+(?:left\\s+)?(?:in|on)\\s+(.+)$`, 'i'), (ctx, m) => hold(ctx, m[2], m[1])],
   [new RegExp(`^${HAVE}\\s+${SUM}\\s+(?:cash(?:\\s+(?:left|on me))?|on me)$`, 'i'), (ctx, m) => hold(ctx, 'cash', m[1])],
   [new RegExp(`^${HAVE}\\s+${SUM}(?:\\s+left)?$`, 'i'), (ctx, m) => (ctx.accounts.length ? hold(ctx, '', m[1]) : ctx.reply(`Is that what is in your bank? Send *balance ${extractAmount(m[1])?.amount || 5000}*, and I keep track of it from there.`))],
-  [new RegExp(`^(?:(?:i|we)(?:'m|'re|\\s+am|\\s+are)\\s+)?(?:overdrawn\\s+(?:by\\s+)?${SUM}|${SUM}\\s+overdrawn)$`, 'i'), (ctx, m) => hold(ctx, '', `-${(m[1] || m[2]).replace(/^r\s?/i, '')}`)],
+  [new RegExp(`^(?:(?:i|we)(?:'m|'re|\\s+am|\\s+are)\\s+)?(?:overdrawn\\s+(?:by\\s+)?${SUM}|${SUM}\\s+overdrawn)$`, 'i'), (ctx, m) => hold(ctx, 'bank', `-${(m[1] || m[2]).replace(/^r\s?/i, '')}`)],
   [new RegExp(`^there(?:'s|\\s+is)\\s+${SUM}\\s+(?:left\\s+)?(?:in|on)\\s+(.+)$`, 'i'), (ctx, m) => hold(ctx, m[2], m[1])],
   [new RegExp(`^(\\D{2,30}?)\\s+(?:has|holds)\\s+${SUM}(?:\\s+(?:in it|left))?$`, 'i'), (ctx, m) => hold(ctx, m[1], m[2])],
   [new RegExp(`^i\\s+(?:still\\s+)?owe\\s+${SUM}\\s+(?:on|for|off)\\s+(.+)$`, 'i'), (ctx, m) => hold(ctx, m[2], m[1], { owes: true })],
